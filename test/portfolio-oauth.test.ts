@@ -396,3 +396,71 @@ test('HTTP discovery, PKCE, bearer scopes, tools and safe audit logs work togeth
   );
   assert.ok(logs.some((line) => line.includes('"outcome":"success"')));
 });
+
+test('Claude can connect through its exact callback, with or without the resource parameter', async () => {
+  const { provider } = setup();
+  const claudeCallback = 'https://claude.ai/api/mcp/auth_callback';
+  for (const uri of [
+    'https://claude.ai/api/mcp/auth_callback?next=evil',
+    'https://claude.ai/api/mcp/auth_callback#evil',
+    'https://claude.ai/api/mcp/auth_callback/extra',
+    'http://claude.ai/api/mcp/auth_callback',
+    'https://claude.ai.evil.example/api/mcp/auth_callback',
+    'https://evil.claude.ai/api/mcp/auth_callback',
+    'http://localhost:3118/callback',
+  ]) {
+    await assert.rejects(
+      provider.clientsStore.registerClient({
+        redirect_uris: [uri],
+        token_endpoint_auth_method: 'none',
+      }),
+    );
+  }
+  const client = await provider.clientsStore.registerClient({
+    redirect_uris: [claudeCallback],
+    token_endpoint_auth_method: 'none',
+    grant_types: ['authorization_code', 'refresh_token'],
+    response_types: ['code'],
+  });
+  const authorize = async (resource?: URL) => {
+    let consentUrl = '';
+    await provider.authorize(
+      client,
+      {
+        redirectUri: claudeCallback,
+        codeChallenge: challenge,
+        scopes: ['portfolio:read', 'transactions:read'],
+        ...(resource ? { resource } : {}),
+        state: 'claude-state',
+      },
+      { redirect: (value: string) => (consentUrl = value) } as any,
+    );
+    return new URL(consentUrl).searchParams.get('request')!;
+  };
+  await assert.rejects(authorize(new URL('https://example.com/mcp')));
+  const pendingId = await authorize();
+  assert.equal((await provider.getPending(pendingId)).service, 'Claude');
+  const approved = new URL(await provider.approve(pendingId, 'portfolio-shared-access', true));
+  assert.equal(approved.origin + approved.pathname, claudeCallback);
+  assert.equal(approved.searchParams.get('state'), 'claude-state');
+  const code = approved.searchParams.get('code')!;
+  await assert.rejects(
+    provider.exchangeAuthorizationCode(
+      client,
+      code,
+      undefined,
+      claudeCallback,
+      new URL('https://example.com/mcp'),
+    ),
+  );
+  const tokens = await provider.exchangeAuthorizationCode(client, code, undefined, claudeCallback);
+  const auth = await provider.verifyAccessToken(tokens.access_token);
+  assert.equal(auth.resource?.href, MCP_RESOURCE);
+  const refreshed = await provider.exchangeRefreshToken(client, tokens.refresh_token!);
+  assert.ok(await provider.verifyAccessToken(refreshed.access_token));
+  const connections = await provider.listConnections('portfolio-shared-access');
+  assert.deepEqual(
+    connections.map((connection) => connection.service),
+    ['Claude'],
+  );
+});

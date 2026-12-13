@@ -42,21 +42,32 @@ function readEncryptionKey() {
   return createHash('sha256').update(`portfolio-oauth-v1:${secret}`).digest();
 }
 
-function validateRedirect(uri: string) {
+export const CLAUDE_CALLBACK = 'https://claude.ai/api/mcp/auth_callback';
+export type ConnectorService = 'ChatGPT' | 'Claude';
+
+// Only the exact callbacks of ChatGPT and Claude (web, desktop and mobile) may receive codes.
+export function connectorServiceForRedirect(uri: string): ConnectorService {
   const url = new URL(uri);
-  const validPath =
-    url.pathname === '/connector_platform_oauth_redirect' ||
-    /^\/connector\/oauth\/[A-Za-z0-9_-]+$/.test(url.pathname);
-  if (
-    url.origin !== 'https://chatgpt.com' ||
-    !validPath ||
-    url.search ||
-    url.hash ||
-    url.username ||
-    url.password
-  ) {
-    throw new InvalidClientError('Only the registered ChatGPT OAuth callback is supported.');
+  if (!url.search && !url.hash && !url.username && !url.password) {
+    if (url.href === CLAUDE_CALLBACK) return 'Claude';
+    if (
+      url.origin === 'https://chatgpt.com' &&
+      (url.pathname === '/connector_platform_oauth_redirect' ||
+        /^\/connector\/oauth\/[A-Za-z0-9_-]+$/.test(url.pathname))
+    )
+      return 'ChatGPT';
   }
+  throw new InvalidClientError('Only the registered ChatGPT or Claude OAuth callback is supported.');
+}
+
+function validateRedirect(uri: string) {
+  connectorServiceForRedirect(uri);
+}
+
+// This server protects a single resource; a request that names another one is refused.
+function validateResource(resource?: URL) {
+  if (resource && resource.href !== MCP_RESOURCE)
+    throw new InvalidRequestError('The MCP resource is required.');
 }
 
 function validateScopes(scopes: string[]) {
@@ -67,12 +78,25 @@ function validateScopes(scopes: string[]) {
 
 type Grant = {
   clientId: string;
+  service?: ConnectorService;
   scopes: string[];
   resource: string;
   ownerUid: string;
   expiresAt: number;
   createdAt: number;
   revoked: boolean;
+};
+
+type PendingRequest = {
+  clientId: string;
+  redirectUri: string;
+  service?: ConnectorService;
+  codeChallenge: string;
+  state: string;
+  scopes: string[];
+  resource: string;
+  expiresAt: number;
+  used: boolean;
 };
 
 type TokenRecord = {
@@ -157,7 +181,7 @@ export class PortfolioOAuthProvider implements OAuthServerProvider {
     params: AuthorizationParams,
     response: Response,
   ) {
-    validateRedirect(params.redirectUri);
+    const service = connectorServiceForRedirect(params.redirectUri);
     const scopes = params.scopes?.length ? params.scopes : OAUTH_SCOPES;
     validateScopes(scopes);
     if (
@@ -167,12 +191,12 @@ export class PortfolioOAuthProvider implements OAuthServerProvider {
     ) {
       throw new InvalidRequestError('A state parameter and S256 PKCE challenge are required.');
     }
-    if (params.resource?.href !== MCP_RESOURCE)
-      throw new InvalidRequestError('The MCP resource is required.');
+    validateResource(params.resource);
     const pendingId = opaqueToken('request');
     await this.ref('pending', pendingId).create({
       clientId: client.client_id,
       redirectUri: params.redirectUri,
+      service,
       codeChallenge: params.codeChallenge,
       state: params.state ?? '',
       scopes,
@@ -185,10 +209,10 @@ export class PortfolioOAuthProvider implements OAuthServerProvider {
 
   async getPending(pendingId: string) {
     const snapshot = await this.ref('pending', pendingId).get();
-    const pending = snapshot.data();
+    const pending = snapshot.data() as PendingRequest | undefined;
     if (!pending || pending.used || pending.expiresAt <= this.now())
       throw new InvalidGrantError('The authorization request has expired.');
-    return pending;
+    return { ...pending, service: pending.service ?? 'ChatGPT' };
   }
 
   async approve(pendingId: string, ownerUid: string, approved: boolean) {
@@ -204,6 +228,7 @@ export class PortfolioOAuthProvider implements OAuthServerProvider {
       if (approved) {
         transaction.create(this.ref('grant', grantId), {
           clientId: value.clientId,
+          service: value.service ?? 'ChatGPT',
           scopes: value.scopes,
           resource: value.resource,
           ownerUid,
@@ -294,7 +319,7 @@ export class PortfolioOAuthProvider implements OAuthServerProvider {
         value.expiresAt <= this.now() ||
         value.clientId !== client.client_id ||
         value.redirectUri !== redirectUri ||
-        value.resource !== resource?.href
+        (resource && value.resource !== resource.href)
       ) {
         throw new InvalidGrantError('Invalid authorization code.');
       }
@@ -404,6 +429,7 @@ export class PortfolioOAuthProvider implements OAuthServerProvider {
       .filter((grant) => !grant.revoked && grant.expiresAt > this.now())
       .map((grant) => ({
         id: grant.grantId,
+        service: (grant.service ?? 'ChatGPT') as ConnectorService,
         scopes: grant.scopes,
         createdAt: grant.createdAt,
         expiresAt: grant.expiresAt,

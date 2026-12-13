@@ -153,9 +153,9 @@ function buildOAuthApp(readers: Readers, provider = new PortfolioOAuthProvider()
         const pending = await provider.getPending(pendingId);
         response.json({
           scopes: pending.scopes,
-          service: 'ChatGPT',
+          service: pending.service,
           expiresAt: pending.expiresAt,
-          callbackHost: 'chatgpt.com',
+          callbackHost: new URL(pending.redirectUri).host,
         });
       } else {
         response.json({ connections: await provider.listConnections(uid) });

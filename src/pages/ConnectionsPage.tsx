@@ -3,8 +3,14 @@ import { useSearchParams } from 'react-router-dom';
 import { firebaseAuth } from '../lib/firebase/client';
 import { getCurrentPortfolioAccessCode } from '../lib/access/accessCode';
 
-type Connection = { id: string; scopes: string[]; createdAt: number; expiresAt: number };
-type ConnectionData = { scopes?: string[]; connections?: Connection[] };
+type Connection = {
+  id: string;
+  service?: string;
+  scopes: string[];
+  createdAt: number;
+  expiresAt: number;
+};
+type ConnectionData = { scopes?: string[]; service?: string; connections?: Connection[] };
 const scopeNames: Record<string, string> = {
   'portfolio:read': '查看持倉及價格',
   'transactions:read': '查看交易紀錄',
@@ -23,7 +29,7 @@ async function connectionRequest(body?: Record<string, unknown>, requestId?: str
     },
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
-  if (!response.ok) throw new Error('未能完成連接操作。請重新登入，或在 ChatGPT 重新開始授權。');
+  if (!response.ok) throw new Error('未能完成連接操作。請重新登入，或在原本的人工智能服務重新開始授權。');
   return response.json();
 }
 
@@ -81,7 +87,7 @@ export function ConnectionsPage() {
   return (
     <main className="app-auth-shell">
       <section className="app-auth-card" aria-busy={busy || !data}>
-        <h1>{requestId ? '允許 ChatGPT 查看投資組合' : '管理唯讀連接'}</h1>
+        <h1>{requestId ? `允許 ${data?.service ?? '外部服務'} 查看投資組合` : '管理唯讀連接'}</h1>
         {error && (
           <p role="alert" className="status-message status-message-error">
             {error}
@@ -90,7 +96,9 @@ export function ConnectionsPage() {
         {!data && !error && <p>正在確認連接資料…</p>}
         {data && requestId && (
           <>
-            <p>你即將授權 ChatGPT 讀取以下資料，並將查詢結果帶回 ChatGPT 對話。</p>
+            <p>
+              你即將授權 {data.service} 讀取以下資料，並將查詢結果帶回 {data.service} 對話。
+            </p>
             <ul>
               {data.scopes?.map((scope) => (
                 <li key={scope}>{scopeNames[scope]}</li>
@@ -125,7 +133,7 @@ export function ConnectionsPage() {
             {!data.connections?.length && <p>目前沒有有效的外部授權。</p>}
             {data.connections?.map((connection) => (
               <section key={connection.id}>
-                <h2>ChatGPT</h2>
+                <h2>{connection.service ?? 'ChatGPT'}</h2>
                 <ul>
                   {connection.scopes.map((scope) => (
                     <li key={scope}>{scopeNames[scope]}</li>
