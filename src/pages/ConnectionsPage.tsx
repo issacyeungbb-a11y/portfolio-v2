@@ -14,6 +14,7 @@ type ConnectionData = { scopes?: string[]; service?: string; connections?: Conne
 const scopeNames: Record<string, string> = {
   'portfolio:read': '查看持倉及價格',
   'transactions:read': '查看交易紀錄',
+  'transactions:write': '新增買賣交易及修改交易備註',
 };
 
 async function connectionRequest(body?: Record<string, unknown>, requestId?: string) {
@@ -39,9 +40,15 @@ export function ConnectionsPage() {
   const [data, setData] = useState<ConnectionData | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [allowWrite, setAllowWrite] = useState(false);
+  const writeRequested = data?.scopes?.includes('transactions:write') ?? false;
+  const readRequested = data?.scopes?.some((scope) => scope !== 'transactions:write') ?? false;
 
   useEffect(() => {
     let active = true;
+    setData(null);
+    setError('');
+    setAllowWrite(false);
     const referrer = document.createElement('meta');
     referrer.name = 'referrer';
     referrer.content = 'no-referrer';
@@ -63,7 +70,9 @@ export function ConnectionsPage() {
     setBusy(true);
     setError('');
     try {
-      const result = await connectionRequest({ action: 'approve', request: requestId, approved });
+      const result = await connectionRequest({
+        action: 'approve', request: requestId, approved, allowWrite: writeRequested && allowWrite,
+      });
       window.location.assign(result.redirect);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '未能完成授權。');
@@ -87,7 +96,7 @@ export function ConnectionsPage() {
   return (
     <main className="app-auth-shell">
       <section className="app-auth-card" aria-busy={busy || !data}>
-        <h1>{requestId ? `允許 ${data?.service ?? '外部服務'} 查看投資組合` : '管理唯讀連接'}</h1>
+        <h1>{requestId ? `授權 ${data?.service ?? '外部服務'} 連接投資組合` : '管理外部連接'}</h1>
         {error && (
           <p role="alert" className="status-message status-message-error">
             {error}
@@ -96,25 +105,39 @@ export function ConnectionsPage() {
         {!data && !error && <p>正在確認連接資料…</p>}
         {data && requestId && (
           <>
-            <p>
-              你即將授權 {data.service} 讀取以下資料，並將查詢結果帶回 {data.service} 對話。
-            </p>
-            <ul>
-              {data.scopes?.map((scope) => (
-                <li key={scope}>{scopeNames[scope]}</li>
-              ))}
-            </ul>
+            {readRequested && (
+              <>
+                <p>{data.service ?? '外部服務'} 可查閱下列資料，並將查詢結果帶回對話。</p>
+                <ul>
+                  {data.scopes?.filter((scope) => scope !== 'transactions:write').map((scope) => (
+                    <li key={scope}>{scopeNames[scope]}</li>
+                  ))}
+                </ul>
+              </>
+            )}
+            {writeRequested && (
+              <p>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={allowWrite}
+                    disabled={busy}
+                    onChange={(event) => setAllowWrite(event.target.checked)}
+                  />{' '}
+                  允許 {data.service ?? '外部服務'} {scopeNames['transactions:write']}
+                </label>
+              </p>
+            )}
             <p>授權有效期為 30 日，可隨時在此網站撤銷。存取令牌每 10 分鐘更新。</p>
-            <p>此連接只可查閱資料。</p>
             <div className="form-actions">
               <button
                 className="button button-primary"
-                disabled={busy}
+                disabled={busy || (!readRequested && !allowWrite)}
                 onClick={() => {
                   void approve(true);
                 }}
               >
-                允許唯讀存取
+                {allowWrite ? '授權交易寫入' : '允許唯讀存取'}
               </button>
               <button
                 className="button"

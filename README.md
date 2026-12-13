@@ -59,14 +59,16 @@ Push 到 main branch，Vercel 自動部署。
 
 詳見 [docs/cron-schedule.md](./docs/cron-schedule.md)
 
-## 唯讀 MCP 連接（ChatGPT 及 Claude）
+## MCP 連接（ChatGPT 及 Claude）
 
-`/api/mcp` 是唯讀 MCP 伺服器（工具：`get_holdings`、`get_transactions`），以 OAuth 授權，只接受以下回調網址：
+`/api/mcp` 以 OAuth 授權。可查閱持倉及交易。已獨立授權寫入的連接亦可為現有股票、ETF 和債券新增買賣紀錄，或修改交易備註。支援以下回調網址：
 
 - ChatGPT：`https://chatgpt.com/connector/oauth/...` 或 `/connector_platform_oauth_redirect`
 - Claude（網頁版、桌面版、手機版）：`https://claude.ai/api/mcp/auth_callback`（亦接受 `claude.com` 同一路徑）
 
-在 Claude 連接：設定 → 連接器（Connectors）→ 新增自訂連接器，網址填 `https://portfolio-v2-ochre-chi.vercel.app/api/mcp`，進階設定的用戶端編號及密鑰留空（Claude 會自動註冊）。之後會轉到本網站 `/connections` 頁面，登入後按「允許唯讀存取」。授權有效 30 日，可在 `/connections` 隨時撤銷。
+在 Claude 的「設定 → 連接器」新增自訂連接器，網址填 `https://portfolio-v2-ochre-chi.vercel.app/api/mcp`。用戶端編號及密鑰留空，讓 Claude 自動註冊。在本網站的授權頁選擇唯讀，或勾選交易寫入權限。現有唯讀連接可重新授權。授權有效 30 日，可在 `/connections` 撤銷。
+
+寫入時，先用 `prepare_transaction_write` 取得預覽，待用戶確認後，再以同一預覽編號呼叫 `commit_transaction_write`。預覽有效 10 分鐘。重試同一預覽會回傳原有交易編號。
 
 ## 人工智能週期頁面
 

@@ -1,4 +1,4 @@
-import type { AssetTransactionRecordType, AssetTransactionType } from '../../types/portfolio';
+import type { AssetTransactionRecordType, AssetTransactionType, PortfolioAssetInput } from '../../types/portfolio';
 
 // Static rates mirror FX_TO_HKD in src/lib/currency.ts — kept inline to preserve zero imports.
 const FX_TO_HKD: Record<string, number> = { HKD: 1, USD: 7.8, JPY: 0.052 };
@@ -73,6 +73,36 @@ export function computeOpeningBaselineQuantity(
   }, 0);
 
   return currentQuantity - netTradeDelta;
+}
+
+export function buildOpeningLedgerSeed(
+  holding: Pick<PortfolioAssetInput, 'name' | 'symbol' | 'assetType' | 'accountSource' | 'currency' | 'quantity' | 'averageCost'> & { id: string },
+  trades: LedgerEntryForRebuild[],
+  today: string,
+) {
+  if (trades.some((entry) => entry.recordType === 'seed')) return null;
+  const quantity = computeOpeningBaselineQuantity(holding.quantity, trades);
+  if (quantity <= 0) return null;
+
+  const date = trades
+    .filter((entry) => entry.recordType === 'trade')
+    .map((entry) => entry.date)
+    .sort()[0] ?? today;
+  return {
+    assetId: holding.id,
+    assetName: holding.name,
+    symbol: holding.symbol,
+    assetType: holding.assetType,
+    accountSource: holding.accountSource,
+    transactionType: 'buy' as const,
+    quantity,
+    price: holding.averageCost,
+    fees: 0,
+    currency: holding.currency,
+    date,
+    note: '歷史持倉基線',
+    recordType: 'seed' as const,
+  };
 }
 
 export function sortLedgerForRebuild<T extends LedgerSortable>(entries: T[]): T[] {

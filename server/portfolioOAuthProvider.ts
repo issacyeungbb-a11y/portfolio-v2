@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from 'node:crypto';
-import type { Firestore } from 'firebase-admin/firestore';
+import type { Firestore, Transaction } from 'firebase-admin/firestore';
 import type { Response } from 'express';
 import type {
   OAuthServerProvider,
@@ -20,7 +20,9 @@ import {
 } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import { getFirebaseAdminDb } from './firebaseAdmin.js';
 
-export const OAUTH_SCOPES = ['portfolio:read', 'transactions:read'];
+const READ_SCOPES = ['portfolio:read', 'transactions:read'];
+export const TRANSACTIONS_WRITE_SCOPE = 'transactions:write';
+export const OAUTH_SCOPES = [...READ_SCOPES, TRANSACTIONS_WRITE_SCOPE];
 export const ACCESS_TOKEN_SECONDS = 600;
 const GRANT_SECONDS = 30 * 24 * 60 * 60;
 const CODE_SECONDS = 120;
@@ -76,7 +78,7 @@ function validateResource(resource?: URL) {
 
 function validateScopes(scopes: string[]) {
   if (!scopes.length || scopes.some((scope) => !OAUTH_SCOPES.includes(scope))) {
-    throw new InvalidScopeError('Only portfolio and transaction read scopes are supported.');
+    throw new InvalidScopeError('Unsupported portfolio scope.');
   }
 }
 
@@ -98,6 +100,7 @@ type PendingRequest = {
   codeChallenge: string;
   state: string;
   scopes: string[];
+  allowOptionalWrite?: boolean;
   resource: string;
   expiresAt: number;
   used: boolean;
@@ -196,7 +199,8 @@ export class PortfolioOAuthProvider implements OAuthServerProvider {
     response: Response,
   ) {
     const service = connectorServiceForRedirect(params.redirectUri);
-    const scopes = params.scopes?.length ? params.scopes : OAUTH_SCOPES;
+    const requestedScopes = params.scopes ?? [];
+    const scopes = requestedScopes.length ? requestedScopes : READ_SCOPES;
     validateScopes(scopes);
     if (
       !/^[A-Za-z0-9_-]{43}$/.test(params.codeChallenge) ||
@@ -214,6 +218,7 @@ export class PortfolioOAuthProvider implements OAuthServerProvider {
       codeChallenge: params.codeChallenge,
       state: params.state ?? '',
       scopes,
+      allowOptionalWrite: requestedScopes.length === 0,
       resource: MCP_RESOURCE,
       expiresAt: this.now() + 600,
       used: false,
@@ -229,21 +234,26 @@ export class PortfolioOAuthProvider implements OAuthServerProvider {
     return { ...pending, service: pending.service ?? 'ChatGPT' };
   }
 
-  async approve(pendingId: string, ownerUid: string, approved: boolean) {
+  async approve(pendingId: string, ownerUid: string, approved: boolean, allowWrite = false) {
     const code = opaqueToken('code');
     const grantId = opaqueToken('grant');
     const pending = await this.db.runTransaction(async (transaction) => {
       const pendingRef = this.ref('pending', pendingId);
       const snapshot = await transaction.get(pendingRef);
-      const value = snapshot.data();
+      const value = snapshot.data() as PendingRequest | undefined;
       if (!value || value.used || value.expiresAt <= this.now())
         throw new InvalidGrantError('The authorization request has expired.');
+      const eligibleScopes = value.allowOptionalWrite ? OAUTH_SCOPES : value.scopes;
+      const scopes = eligibleScopes.filter(
+        (scope) => scope !== TRANSACTIONS_WRITE_SCOPE || allowWrite,
+      );
+      const granted = approved && scopes.length > 0;
       transaction.update(pendingRef, { used: true });
-      if (approved) {
+      if (granted) {
         transaction.create(this.ref('grant', grantId), {
           clientId: value.clientId,
           service: value.service ?? 'ChatGPT',
-          scopes: value.scopes,
+          scopes,
           resource: value.resource,
           ownerUid,
           createdAt: this.now(),
@@ -256,22 +266,22 @@ export class PortfolioOAuthProvider implements OAuthServerProvider {
           redirectUri: value.redirectUri,
           codeChallenge: value.codeChallenge,
           resource: value.resource,
-          scopes: value.scopes,
+          scopes,
           grantId,
           expiresAt: this.now() + CODE_SECONDS,
           used: false,
         });
       }
-      return value;
+      return { redirectUri: value.redirectUri, state: value.state, scopes, granted };
     });
     const redirect = new URL(pending.redirectUri);
     console.info('[portfolio-oauth]', JSON.stringify({
-      event: approved ? 'grant_created' : 'grant_denied',
-      grantId: approved ? grantId : undefined,
+      event: pending.granted ? 'grant_created' : 'grant_denied',
+      grantId: pending.granted ? grantId : undefined,
       ownerUid,
       scopes: pending.scopes,
     }));
-    redirect.searchParams.set(approved ? 'code' : 'error', approved ? code : 'access_denied');
+    redirect.searchParams.set(pending.granted ? 'code' : 'error', pending.granted ? code : 'access_denied');
     if (pending.state) redirect.searchParams.set('state', pending.state);
     return redirect.href;
   }
@@ -431,6 +441,14 @@ export class PortfolioOAuthProvider implements OAuthServerProvider {
     const token = (await this.ref('token', request.token).get()).data();
     if (token?.clientId === client.client_id)
       await this.ref('grant', token.grantId).update({ revoked: true });
+  }
+
+  async assertTransactionWriteGrant(transaction: Transaction, grantId: string) {
+    const grant = (await transaction.get(this.ref('grant', grantId))).data() as Grant | undefined;
+    if (!grant || grant.revoked || grant.expiresAt <= this.now() ||
+      !grant.scopes.includes(TRANSACTIONS_WRITE_SCOPE)) {
+      throw new InvalidTokenError('Transaction write authorization is no longer valid.');
+    }
   }
 
   async listConnections(ownerUid: string) {

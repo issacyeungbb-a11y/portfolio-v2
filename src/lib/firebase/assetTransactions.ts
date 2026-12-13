@@ -1,8 +1,9 @@
 import {
   deleteField,
   doc,
-  getDoc,
+  getDocFromServer,
   getDocs,
+  getDocsFromServer,
   limit,
   onSnapshot,
   orderBy,
@@ -36,7 +37,7 @@ import {
   getSharedAssetsCollectionRef,
 } from './sharedPortfolio';
 import {
-  computeOpeningBaselineQuantity,
+  buildOpeningLedgerSeed,
   runLedgerRebuild,
   sortLedgerForRebuild,
 } from '../portfolio/transactionRebuild';
@@ -223,43 +224,11 @@ export async function repairMissingArchivedAssetsFromTransactions(
   };
 }
 
-// Builds the "historical baseline" seed that represents the position held before
-// the first recorded trade. The opening quantity reconciles the ledger to the
-// holding's current quantity, so it also backfills legacy holdings whose only
-// records are sells with no preceding buy/seed. Returns null when no positive
-// opening position is implied (e.g. a position built purely from recorded buys).
-function buildSeedPayload(
-  holding: Holding,
-  existingTxs: LedgerTransaction[] = [],
-): LedgerTransaction | null {
-  const openingQuantity = computeOpeningBaselineQuantity(holding.quantity, existingTxs);
-
-  if (openingQuantity <= 0) {
-    return null;
-  }
-
-  const earliestTradeDate = existingTxs
-    .filter((tx) => tx.recordType === 'trade')
-    .reduce<string | null>(
-      (earliest, tx) => (earliest === null || tx.date < earliest ? tx.date : earliest),
-      null,
-    );
-
-  return {
-    assetId: holding.id,
-    assetName: holding.name,
-    symbol: holding.symbol,
-    assetType: holding.assetType,
-    accountSource: holding.accountSource,
-    transactionType: 'buy',
-    quantity: openingQuantity,
-    price: holding.averageCost,
-    fees: 0,
-    currency: holding.currency,
-    date: earliestTradeDate ?? getHongKongDateKey(),
-    note: '歷史持倉基線',
-    recordType: 'seed',
-  };
+function requireUnchangedLedger(expected: unknown, current: unknown) {
+  const unchanged = expected instanceof Timestamp && current instanceof Timestamp
+    ? expected.isEqual(current)
+    : expected === current;
+  if (!unchanged) throw new Error('持倉或交易已更新，請重新核對後再儲存。');
 }
 
 function getTransactionSettlementAccountSource(entry: Pick<LedgerTransaction, 'settlementAccountSource' | 'accountSource'>) {
@@ -289,7 +258,7 @@ async function findCashHoldingForAccount(accountSource: AccountSource, currency:
 }
 
 async function listTransactionsForAsset(assetId: string) {
-  const snapshot = await getDocs(query(getSharedAssetTransactionsCollectionRef(), orderBy('date', 'asc')));
+  const snapshot = await getDocsFromServer(query(getSharedAssetTransactionsCollectionRef(), orderBy('date', 'asc')));
   return sortLedgerTransactions(
     snapshot.docs
       .map((entry) => normalizeAssetTransaction(entry.id, entry.data() as Record<string, unknown>))
@@ -454,6 +423,7 @@ export async function createAssetTransaction(entry: AssetTransactionInput) {
   }
 
   // Collection query: must be outside runTransaction
+  const expectedAssetUpdate = (await getDocFromServer(assetRef)).get('updatedAt');
   const existingTxs = await listTransactionsForAsset(entry.assetId);
   const txCollection = getSharedAssetTransactionsCollectionRef();
   const db = txCollection.firestore;
@@ -494,6 +464,7 @@ export async function createAssetTransaction(entry: AssetTransactionInput) {
     if (!assetSnap.exists()) {
       throw new Error('找不到對應資產，請先確認該資產仍然存在。');
     }
+    requireUnchangedLedger(expectedAssetUpdate, assetSnap.get('updatedAt'));
     if (cashRef && !cashSnap?.exists()) {
       throw new Error(
         `${settlementSource} ${settlementCurrency} 現金帳戶未設定，請先喺資產頁建立對應現金資產，再寫入交易。`,
@@ -504,30 +475,27 @@ export async function createAssetTransaction(entry: AssetTransactionInput) {
     const freshHolding = buildHoldingFromInput(assetSnap.id, assetSnap.data() as unknown as Holding);
     let allTransactions: LedgerTransaction[] = [...existingTxs];
 
-    if (seedRef) {
-      const seedPayload = buildSeedPayload(freshHolding, existingTxs);
-      if (seedPayload) {
-        allTransactions = [{ ...seedPayload, id: seedRef.id }, ...existingTxs];
-      }
+    const seedPayload = seedRef
+      ? buildOpeningLedgerSeed(freshHolding, existingTxs, getHongKongDateKey())
+      : null;
+    if (seedRef && seedPayload) {
+      allTransactions = [{ ...seedPayload, id: seedRef.id }, ...existingTxs];
     }
 
     allTransactions = sortLedgerTransactions([...allTransactions, normalizedEntry]);
     const rebuild = runLedgerRebuild(allTransactions);
 
     // Writes: seed first
-    if (seedRef) {
-      const seedPayload = buildSeedPayload(freshHolding, existingTxs);
-      if (seedPayload) {
-        const seedResult = rebuild.txResults.find((r) => r.id === seedRef.id);
-        transaction.set(seedRef, {
-          ...seedPayload,
-          realizedPnlHKD: seedResult?.realizedPnlHKD ?? 0,
-          quantityAfter: seedResult?.quantityAfter ?? 0,
-          averageCostAfter: seedResult?.averageCostAfter ?? 0,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      }
+    if (seedRef && seedPayload) {
+      const seedResult = rebuild.txResults.find((r) => r.id === seedRef.id);
+      transaction.set(seedRef, {
+        ...seedPayload,
+        realizedPnlHKD: seedResult?.realizedPnlHKD ?? 0,
+        quantityAfter: seedResult?.quantityAfter ?? 0,
+        averageCostAfter: seedResult?.averageCostAfter ?? 0,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
     }
 
     const newTxResult = rebuild.txResults.find((r) => r.id === newTxRef.id);
@@ -581,7 +549,7 @@ export async function updateAssetTransaction(
 
   // Pre-read tx outside transaction to get assetId for collection queries
   const txRef = doc(getSharedAssetTransactionsCollectionRef(), entryId);
-  const txSnapshot = await getDoc(txRef);
+  const txSnapshot = await getDocFromServer(txRef);
 
   if (!txSnapshot.exists()) {
     throw new Error('找不到對應交易記錄。');
@@ -639,6 +607,7 @@ export async function updateAssetTransaction(
   }
 
   // Collection query: must be outside runTransaction
+  const expectedAssetUpdate = (await getDocFromServer(assetRef)).get('updatedAt');
   const existingTxs = await listTransactionsForAsset(existing.assetId);
 
   const txCollection = getSharedAssetTransactionsCollectionRef();
@@ -690,9 +659,12 @@ export async function updateAssetTransaction(
     if (!assetSnap.exists()) {
       throw new Error('找不到對應資產，請先確認該資產仍然存在。');
     }
+    requireUnchangedLedger(expectedAssetUpdate, assetSnap.get('updatedAt'));
     if (!txSnap.exists()) {
       throw new Error('找不到對應交易記錄。');
     }
+
+    requireUnchangedLedger(txSnapshot.get('updatedAt'), txSnap.get('updatedAt'));
 
     // Writes
     const editedResult = rebuild.txResults.find((r) => r.id === entryId);
@@ -738,7 +710,7 @@ export async function deleteAssetTransaction(entryId: string) {
 
   // Pre-read tx outside transaction to get assetId for collection queries
   const txRef = doc(getSharedAssetTransactionsCollectionRef(), entryId);
-  const txSnapshot = await getDoc(txRef);
+  const txSnapshot = await getDocFromServer(txRef);
 
   if (!txSnapshot.exists()) {
     throw new Error('找不到對應交易記錄。');
@@ -766,6 +738,7 @@ export async function deleteAssetTransaction(entryId: string) {
   }
 
   // Collection query: must be outside runTransaction
+  const expectedAssetUpdate = (await getDocFromServer(assetRef)).get('updatedAt');
   const existingTxs = await listTransactionsForAsset(existing.assetId);
   const remainingTxs = existingTxs.filter((tx) => tx.id !== entryId);
   const rebuild = runLedgerRebuild(remainingTxs);
@@ -784,9 +757,11 @@ export async function deleteAssetTransaction(entryId: string) {
     if (!assetSnap.exists()) {
       throw new Error('找不到對應資產，請先確認該資產仍然存在。');
     }
+    requireUnchangedLedger(expectedAssetUpdate, assetSnap.get('updatedAt'));
     if (!txSnap.exists()) {
       throw new Error('找不到對應交易記錄。');
     }
+    requireUnchangedLedger(txSnapshot.get('updatedAt'), txSnap.get('updatedAt'));
     if (cashRef && !cashSnap?.exists()) {
       const settlement = getTransactionSettlementAccountSource(previousEntry);
       throw new Error(

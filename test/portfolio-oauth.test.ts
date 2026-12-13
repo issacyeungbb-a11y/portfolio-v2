@@ -2,45 +2,64 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import test from 'node:test';
-import type { Firestore } from 'firebase-admin/firestore';
+import { FieldValue, Timestamp, type Firestore } from 'firebase-admin/firestore';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import {
   PortfolioOAuthProvider,
   MCP_RESOURCE,
   OAUTH_ORIGIN,
+  TRANSACTIONS_WRITE_SCOPE,
 } from '../server/portfolioOAuthProvider.js';
 import { buildOAuthApp } from '../server/portfolioOAuth.js';
+
+function copyRecord(record: Record<string, any> = {}) {
+  return Object.fromEntries(Object.entries(record).flatMap(([key, value]) => {
+    if (value instanceof FieldValue && value.isEqual(FieldValue.delete())) return [];
+    if (value instanceof FieldValue && value.isEqual(FieldValue.serverTimestamp())) {
+      return [[key, Timestamp.now()]];
+    }
+    return [[key, value instanceof Timestamp ? value : structuredClone(value)]];
+  }));
+}
 
 class MemoryFirestore {
   records = new Map<string, Record<string, any>>();
   private queue: Promise<unknown> = Promise.resolve();
   doc(path: string) {
-    const snapshot = () => ({
-      exists: this.records.has(path),
-      data: () => structuredClone(this.records.get(path)),
-    });
-    return {
+    const snapshot = () => {
+      const record = this.records.get(path);
+      return {
+        id: ref.id,
+        ref,
+        exists: Boolean(record),
+        get: (key: string) => record?.[key],
+        data: () => record && copyRecord(record),
+      };
+    };
+    const ref = {
       path,
+      id: path.split('/').at(-1)!,
       get: async () => snapshot(),
       create: async (value: Record<string, any>) => {
-        assert.ok(!this.records.has(path));
-        this.records.set(path, structuredClone(value));
+        assert.ok(!this.records.has(path), `document already exists: ${path}`);
+        this.records.set(path, copyRecord(value));
       },
       update: async (value: Record<string, any>) => {
         assert.ok(this.records.has(path));
-        this.records.set(path, { ...this.records.get(path), ...structuredClone(value) });
+        this.records.set(path, copyRecord({ ...this.records.get(path), ...value }));
       },
     };
+    return ref;
   }
   collection(name: string) {
     return {
       doc: (id: string) => this.doc(`${name}/${id}`),
       where: (field: string, _operator: string, value: unknown) => ({
         get: async () => ({
-          docs: [...this.records.entries()]
+          docs: await Promise.all([...this.records.entries()]
             .filter(([path, data]) => path.startsWith(`${name}/`) && data[field] === value)
-            .map(([, data]) => ({ data: () => structuredClone(data) })),
+            .map(([path]) => this.doc(path).get())),
         }),
       }),
     };
@@ -58,7 +77,7 @@ class MemoryFirestore {
         update: (ref: ReturnType<MemoryFirestore['doc']>, value: Record<string, any>) =>
           writes.push(() => ref.update(value)),
         set: (ref: ReturnType<MemoryFirestore['doc']>, value: Record<string, any>) =>
-          writes.push(() => this.records.set(ref.path, structuredClone(value))),
+          writes.push(() => this.records.set(ref.path, copyRecord(value))),
       });
       for (const write of writes) await write();
       return result;
@@ -92,6 +111,7 @@ function setup() {
 async function issue(
   provider: PortfolioOAuthProvider,
   scopes = ['portfolio:read', 'transactions:read'],
+  allowWrite = false,
 ) {
   const client = await provider.clientsStore.registerClient({
     redirect_uris: [redirectUri],
@@ -116,7 +136,7 @@ async function issue(
     } as any,
   );
   const pendingId = new URL(consentUrl).searchParams.get('request')!;
-  const approvedUrl = await provider.approve(pendingId, 'portfolio-shared-access', true);
+  const approvedUrl = await provider.approve(pendingId, 'portfolio-shared-access', true, allowWrite);
   assert.equal(new URL(approvedUrl).searchParams.get('state'), 'test-state');
   const code = new URL(approvedUrl).searchParams.get('code')!;
   const tokens = await provider.exchangeAuthorizationCode(
@@ -356,8 +376,10 @@ test('HTTP discovery, PKCE, bearer scopes, tools and safe audit logs work togeth
   );
   t.after(() => client.close());
   assert.deepEqual((await client.listTools()).tools.map((tool) => tool.name).sort(), [
+    'commit_transaction_write',
     'get_holdings',
     'get_transactions',
+    'prepare_transaction_write',
   ]);
   const holdings = await client.callTool({ name: 'get_holdings', arguments: { symbol: 'peng' } });
   assert.equal((holdings.structuredContent?.assets as any[])[0].quantity, 3);
@@ -375,6 +397,12 @@ test('HTTP discovery, PKCE, bearer scopes, tools and safe audit logs work togeth
   assert.equal(transactionReads, 1);
   const write = await client.callTool({ name: 'update_holding', arguments: {} });
   assert.equal(write.isError, true);
+  const deniedWrite = await client.callTool({
+    name: 'prepare_transaction_write',
+    arguments: { input: { action: 'update_note', transactionId: 'example', note: 'test' } },
+  });
+  assert.equal(deniedWrite.isError, true);
+  assert.match(JSON.stringify(deniedWrite._meta), /transactions:write/);
   const limited = await issue(provider, ['portfolio:read']);
   const limitedClient = new Client({ name: 'limited-integration-test', version: '1' });
   await limitedClient.connect(
@@ -468,4 +496,109 @@ test('Claude can connect through its exact callback, with or without the resourc
     connections.map((connection) => connection.service),
     ['Claude'],
   );
+});
+
+test('transaction write scope always requires a separate opt-in', async () => {
+  const { provider } = setup();
+  const defaults = await issue(provider, []);
+  assert.equal(defaults.tokens.scope, 'portfolio:read transactions:read');
+  const optionalWriter = await issue(provider, [], true);
+  assert.equal(optionalWriter.tokens.scope, 'portfolio:read transactions:read transactions:write');
+  const explicitlyReadOnly = await issue(provider, ['transactions:read'], true);
+  assert.equal(explicitlyReadOnly.tokens.scope, 'transactions:read');
+
+  const requested = ['transactions:read', TRANSACTIONS_WRITE_SCOPE];
+  const readOnly = await issue(provider, requested);
+  assert.equal(readOnly.tokens.scope, 'transactions:read');
+  const writer = await issue(provider, requested, true);
+  assert.equal(writer.tokens.scope, requested.join(' '));
+});
+
+test('MCP prepares, records and edits transactions with one atomic commit and replay protection', async (t) => {
+  const { db, provider } = setup();
+  const asset = 'portfolio/app/assets/aapl';
+  const cash = 'portfolio/app/assets/futu-usd';
+  const trades = 'portfolio/app/assetTransactions';
+  db.records.set(asset, {
+    name: 'Apple', symbol: 'AAPL', assetType: 'stock', accountSource: 'Futu',
+    currency: 'USD', quantity: 10, averageCost: 100, currentPrice: 125,
+  });
+  db.records.set(cash, { assetType: 'cash', accountSource: 'Futu', currency: 'USD', currentPrice: 1000 });
+
+  const app = buildOAuthApp({ readHoldings: async () => [] }, provider);
+  const server = createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const url = new URL(`http://127.0.0.1:${address.port}/api/mcp`);
+  const getWriter = async () => {
+    const authorization = await issue(provider, ['transactions:read', TRANSACTIONS_WRITE_SCOPE], true);
+    const client = new Client({ name: 'portfolio-write-test', version: '1' });
+    await client.connect(new StreamableHTTPClientTransport(url, {
+      requestInit: { headers: { Authorization: `Bearer ${authorization.tokens.access_token}` } },
+    }));
+    t.after(() => client.close());
+    return { client, authorization };
+  };
+  const { client, authorization } = await getWriter();
+  const other = (await getWriter()).client;
+  const prepare = (input: Record<string, unknown>) => client.callTool({
+    name: 'prepare_transaction_write', arguments: { input },
+  });
+  const commit = (draftId: unknown, actor = client) => actor.callTool({
+    name: 'commit_transaction_write', arguments: { draftId },
+  });
+  const trade = {
+    action: 'create_trade', symbol: 'AAPL', accountSource: 'Futu',
+    transactionType: 'buy', date: '2026-11-01', currency: 'USD', quantity: 2, price: 120, fees: 1,
+  };
+
+  assert.equal((await prepare({ ...trade, date: '2026-02-31' })).isError, true);
+  assert.equal((await prepare({ ...trade, transactionType: 'sell', quantity: 50 })).isError, true);
+  const staleTrade = (await prepare(trade)).structuredContent!;
+  assert.equal(db.records.get(asset)?.quantity, 10);
+  assert.equal(db.records.get(cash)?.currentPrice, 1000);
+  db.records.get(cash)!.currentPrice = 1010;
+  assert.equal((await commit(staleTrade.draftId)).isError, true);
+
+  const proposal = (await prepare(trade)).structuredContent!;
+  assert.equal((proposal.preview as any).cashDelta, -241);
+  assert.equal((proposal.preview as any).quantityAfter, 12);
+  assert.equal((await commit(proposal.draftId, other)).isError, true);
+
+  const [first, second] = await Promise.all([commit(proposal.draftId), commit(proposal.draftId)]);
+  assert.ok(!first.isError, JSON.stringify(first.content));
+  assert.ok(!second.isError, JSON.stringify(second.content));
+  assert.equal(first.structuredContent?.transactionId, second.structuredContent?.transactionId);
+  assert.deepEqual(new Set([
+    first.structuredContent?.alreadySaved, second.structuredContent?.alreadySaved,
+  ]), new Set([true, false]));
+  const id = first.structuredContent!.transactionId;
+  const savedPath = `${trades}/${id}`;
+  assert.equal(db.records.get(asset)?.quantity, 12);
+  assert.equal(db.records.get(asset)?.averageCost, 1241 / 12);
+  assert.equal(db.records.get(cash)?.currentPrice, 769);
+  assert.equal(db.records.get(savedPath)?.recordType, 'trade');
+  assert.equal([...db.records.keys()].filter((path) => path.startsWith(`${trades}/`)).length, 2);
+
+  const staleNote = (await prepare({ action: 'update_note', transactionId: id, note: 'First edit' })).structuredContent!;
+  db.records.get(savedPath)!.note = 'Edited in the website';
+  assert.equal((await commit(staleNote.draftId)).isError, true);
+  const note = (await prepare({ action: 'update_note', transactionId: id, note: 'Statement checked' })).structuredContent!;
+  assert.equal((note.preview as any).previousNote, 'Edited in the website');
+  const beforeNote = { ...db.records.get(savedPath) };
+  assert.equal((await commit(note.draftId)).structuredContent?.transactionId, id);
+  const { updatedAt, ...afterNote } = db.records.get(savedPath)!;
+  const { updatedAt: previousUpdatedAt, ...beforeFields } = beforeNote;
+  assert.deepEqual(afterNote, { ...beforeFields, note: 'Statement checked' });
+  assert.equal(db.records.get(cash)?.currentPrice, 769);
+
+  const abandoned = (await prepare({ action: 'update_note', transactionId: id, note: 'Revoked' })).structuredContent!;
+  await provider.revokeToken(authorization.client, { token: authorization.tokens.access_token });
+  await assert.rejects(() => commit(abandoned.draftId), /invalid_token/);
+  assert.equal(db.records.get(savedPath)?.note, 'Statement checked');
 });
