@@ -416,6 +416,11 @@ test('Claude can connect through its exact callback, with or without the resourc
       }),
     );
   }
+  const bothDomains = await provider.clientsStore.registerClient({
+    redirect_uris: [claudeCallback, 'https://claude.com/api/mcp/auth_callback'],
+    token_endpoint_auth_method: 'none',
+  });
+  assert.ok(bothDomains.client_id);
   const client = await provider.clientsStore.registerClient({
     redirect_uris: [claudeCallback],
     token_endpoint_auth_method: 'none',

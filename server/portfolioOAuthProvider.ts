@@ -42,14 +42,18 @@ function readEncryptionKey() {
   return createHash('sha256').update(`portfolio-oauth-v1:${secret}`).digest();
 }
 
-export const CLAUDE_CALLBACK = 'https://claude.ai/api/mcp/auth_callback';
+// Claude's hosted apps use claude.ai; claude.com is Anthropic's other domain for the same callback.
+export const CLAUDE_CALLBACKS = [
+  'https://claude.ai/api/mcp/auth_callback',
+  'https://claude.com/api/mcp/auth_callback',
+];
 export type ConnectorService = 'ChatGPT' | 'Claude';
 
 // Only the exact callbacks of ChatGPT and Claude (web, desktop and mobile) may receive codes.
 export function connectorServiceForRedirect(uri: string): ConnectorService {
   const url = new URL(uri);
   if (!url.search && !url.hash && !url.username && !url.password) {
-    if (url.href === CLAUDE_CALLBACK) return 'Claude';
+    if (CLAUDE_CALLBACKS.includes(url.href)) return 'Claude';
     if (
       url.origin === 'https://chatgpt.com' &&
       (url.pathname === '/connector_platform_oauth_redirect' ||
@@ -148,7 +152,17 @@ export class PortfolioOAuthProvider implements OAuthServerProvider {
     registerClient: async (
       input: Omit<OAuthClientInformationFull, 'client_id' | 'client_id_issued_at'>,
     ): Promise<OAuthClientInformationFull> => {
-      input.redirect_uris.forEach(validateRedirect);
+      try {
+        input.redirect_uris.forEach(validateRedirect);
+      } catch (error) {
+        // Callback URLs are public, so logging them shows why a connector could not register.
+        console.warn('[portfolio-oauth]', JSON.stringify({
+          event: 'registration_rejected',
+          redirectUris: input.redirect_uris.map(String).slice(0, 5),
+          tokenEndpointAuthMethod: input.token_endpoint_auth_method,
+        }));
+        throw error;
+      }
       if (
         !input.redirect_uris.length ||
         input.redirect_uris.length > 3 ||

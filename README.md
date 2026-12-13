@@ -64,7 +64,7 @@ Push 到 main branch，Vercel 自動部署。
 `/api/mcp` 是唯讀 MCP 伺服器（工具：`get_holdings`、`get_transactions`），以 OAuth 授權，只接受以下回調網址：
 
 - ChatGPT：`https://chatgpt.com/connector/oauth/...` 或 `/connector_platform_oauth_redirect`
-- Claude（網頁版、桌面版、手機版）：`https://claude.ai/api/mcp/auth_callback`
+- Claude（網頁版、桌面版、手機版）：`https://claude.ai/api/mcp/auth_callback`（亦接受 `claude.com` 同一路徑）
 
 在 Claude 連接：設定 → 連接器（Connectors）→ 新增自訂連接器，網址填 `https://portfolio-v2-ochre-chi.vercel.app/api/mcp`，進階設定的用戶端編號及密鑰留空（Claude 會自動註冊）。之後會轉到本網站 `/connections` 頁面，登入後按「允許唯讀存取」。授權有效 30 日，可在 `/connections` 隨時撤銷。
 
