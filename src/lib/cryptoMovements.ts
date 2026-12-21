@@ -1,12 +1,13 @@
 import { addCryptoQuantity, multiplyCryptoQuantity, cryptoAssetStatus, cryptoAssetStatuses, isSpendablePosition, isCollateralPosition, normalizeCryptoPlatform, normalizeCryptoState, stakingRewards, stakingRewardQuantity } from './cryptoClassification.js';
 export { addCryptoQuantity } from './cryptoClassification.js';
-import type { CryptoAssetStatus, CryptoManagementState, CryptoMovementInput, CryptoMovementLeg, CryptoMovementType, CryptoPosition } from '../types/cryptoManagement';
+import type { CryptoAssetStatus, CryptoEntryType, CryptoManagementState, CryptoMovementEntry, CryptoMovementInput, CryptoMovementLeg, CryptoMovementType, CryptoPosition } from '../types/cryptoManagement';
 
 export const cryptoMovementLabels: Record<CryptoMovementType, string> = {
   buy: '買入', sell: '賣出', transfer: '資產轉移', transfer_in: '外部轉入', transfer_out: '外部轉出',
   stake: '投入質押', unstake: '解除質押', staking_reward: '質押收益', collateral_lock: '投入抵押', collateral_unlock: '解除抵押',
   staking_reward_release: '解除質押收益',
 };
+export const cryptoEntryLabels: Record<CryptoEntryType, string> = { ...cryptoMovementLabels, adjustment: '人手修改' };
 export const sourceRequired = (type: CryptoMovementType) => ['sell', 'transfer', 'transfer_out', 'stake', 'unstake', 'staking_reward', 'staking_reward_release', 'collateral_lock', 'collateral_unlock'].includes(type);
 export const destinationRequired = (type: CryptoMovementType) => !['sell', 'transfer_out'].includes(type);
 export const isStakedPosition = (row: CryptoPosition) => cryptoAssetStatus(row.status) === '鎖定(質押)';
@@ -58,7 +59,7 @@ const cleanText = (value: unknown, label: string, required = true, max = 160) =>
   return value.trim();
 };
 
-export function planCryptoMovement(state: CryptoManagementState, raw: CryptoMovementInput, newPositionId: string, today: string) {
+export function planCryptoMovement(state: CryptoManagementState, raw: CryptoMovementInput, newPositionId: string, today: string, allowNegative = false) {
   if (!raw || typeof raw.type !== 'string' || !Object.prototype.hasOwnProperty.call(cryptoMovementLabels, raw.type)) throw new Error('請選擇有效的交易或轉移類型。');
   const input: CryptoMovementInput = {
     type: raw.type, date: cleanText(raw.date, '日期'), symbol: cleanText(raw.symbol, '幣種').toUpperCase(),
@@ -122,7 +123,7 @@ export function planCryptoMovement(state: CryptoManagementState, raw: CryptoMove
   let destinationCustodian = destination?.custodian ?? '';
   function change(row: CryptoPosition, delta: number) {
     const after = addCryptoQuantity(row.quantity, delta);
-    if (after < 0) throw new Error(`${row.custodian} ${row.symbol} 數量不足。`);
+    if (after < 0 && !allowNegative) throw new Error(`${row.custodian} ${row.symbol} 數量不足。`);
     if (!Number.isFinite(after) || after > 1e15) throw new Error('變動後數量超出上限。');
     if (after === row.quantity && delta !== 0) throw new Error('此筆數量太小，超出目前持倉可記錄的數字精度。');
     legs.push({ positionId: row.id, symbol: row.symbol, custodian: row.custodian, status: row.status, network: row.network, delta, before: row.quantity, after });
@@ -161,4 +162,71 @@ export function planCryptoMovement(state: CryptoManagementState, raw: CryptoMove
   if (['transfer_in', 'transfer_out'].includes(input.type)) input.counterparty = cleanText(raw.counterparty, '外部來源／目的地');
   next.platforms = [...new Set([...(next.platforms ?? []), ...next.positions.map(p => p.custodian), ...next.liabilities.map(p => p.custodian)])];
   return { state: next, input, legs, totalAmount, sourceLabel, destinationLabel, sourceCustodian, destinationCustodian };
+}
+
+const positionLeg = (row: CryptoPosition, before: number, delta: number): CryptoMovementLeg => ({ positionId: row.id, symbol: row.symbol, custodian: row.custodian, status: row.status, network: row.network, delta, before, after: addCryptoQuantity(before, delta) });
+
+/** Balances as if the entry had never been recorded. Later spending can make one temporarily negative. */
+export function reverseCryptoMovement(state: CryptoManagementState, entry: Pick<CryptoMovementEntry, 'legs'>) {
+  const next = structuredClone(normalizeCryptoState(state));
+  for (const leg of entry.legs) {
+    const row = next.positions.find(p => p.id === leg.positionId);
+    if (!row) throw new Error('找不到原有持倉，不能修改此筆往來。');
+    row.quantity = addCryptoQuantity(row.quantity, -leg.delta);
+  }
+  return next;
+}
+
+/** Replace a recorded movement by applying only the difference to current balances. */
+export function planCryptoMovementEdit(state: CryptoManagementState, entry: CryptoMovementEntry, raw: CryptoMovementInput, newPositionId: string, today: string) {
+  if (entry.type === 'adjustment') throw new Error('人手修改紀錄不能更改；如數量再有變動，請再次人手修改。');
+  if (entry.fundingId) throw new Error('此筆往來由資金紀錄建立，請在「資金紀錄」修改。');
+  const planned = planCryptoMovement(reverseCryptoMovement(state, entry), raw, newPositionId, today, true);
+  const signature = (input: CryptoMovementInput | CryptoMovementEntry, legs: CryptoMovementLeg[]) => JSON.stringify([input.type, input.date, input.symbol, input.quantity, input.note, input.sourcePositionId ?? '', input.counterparty ?? '', input.unitPrice ?? '', input.fees ?? '', input.quoteCurrency ?? '', input.settlementPositionId ?? '', legs.map(l => [l.positionId, l.delta])]);
+  if (signature(entry, entry.legs) === signature(planned.input, planned.legs)) throw new Error('未有任何修改。');
+  const current = normalizeCryptoState(state).positions;
+  const changes: CryptoMovementLeg[] = [];
+  // A balance typed in by hand after this entry already states the real quantity.
+  const superseded: CryptoPosition[] = [];
+  const legs: CryptoMovementLeg[] = [];
+  for (const row of planned.state.positions) {
+    const before = current.find(p => p.id === row.id)?.quantity ?? 0;
+    const original = entry.legs.find(l => l.positionId === row.id);
+    const applied = planned.legs.find(l => l.positionId === row.id);
+    const delta = addCryptoQuantity(applied?.delta ?? 0, -(original?.delta ?? 0));
+    row.quantity = before;
+    if (delta && (row.adjustedVersion ?? 0) > entry.version) superseded.push({ ...row });
+    else if (delta) {
+      const change = positionLeg(row, before, delta);
+      if (change.after < 0) throw new Error(`${row.custodian} ${row.symbol} 數量不足；修改後會變成負數，請先處理其後的往來。`);
+      if (!Number.isFinite(change.after) || change.after > 1e15) throw new Error('變動後數量超出上限。');
+      if (change.after === before) throw new Error('此筆數量太小，超出目前持倉可記錄的數字精度。');
+      row.quantity = change.after; changes.push(change);
+    }
+    if (applied) {
+      const keepsOriginal = original && addCryptoQuantity(original.before, applied.delta) >= 0;
+      legs.push(positionLeg(row, keepsOriginal ? original.before : applied.delta > 0 ? before : addCryptoQuantity(row.quantity, -applied.delta), applied.delta));
+    }
+  }
+  return { ...planned, legs, changes, superseded };
+}
+
+/** Set one balance to the quantity shown on the platform and describe the change as manual. */
+export function planCryptoAdjustment(state: CryptoManagementState, raw: { positionId: string; quantity: number; note?: string }, version: number, today: string) {
+  const next = structuredClone(normalizeCryptoState(state));
+  const row = next.positions.find(p => p.id === raw?.positionId);
+  if (!row) throw new Error('找不到要修改的持倉。');
+  const quantity = amount(raw.quantity, '新數量', false);
+  const before = row.quantity;
+  if (quantity === before) throw new Error('新數量與目前數量相同。');
+  const leg = { ...positionLeg(row, before, addCryptoQuantity(quantity, -before)), after: quantity };
+  const remark = cleanText(raw.note ?? '', '備註', false, 200);
+  row.quantity = quantity; row.adjustedVersion = version;
+  const label = positionLabel(row);
+  const entry: Omit<CryptoMovementEntry, 'id' | 'createdAt' | 'version'> = {
+    type: 'adjustment', date: today, symbol: row.symbol, quantity: Math.abs(leg.delta),
+    note: `人手修改數量：${before} → ${quantity} ${row.symbol}${remark ? `；${remark}` : ''}`,
+    legs: [leg], totalAmount: null, sourceLabel: label, destinationLabel: label, sourceCustodian: row.custodian, destinationCustodian: row.custodian,
+  };
+  return { state: next, entry };
 }

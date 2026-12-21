@@ -4,7 +4,7 @@ import { getGoogleSheetsAccessToken, readSheetValues } from "./cryptoMonthlySync
 import { generatePriceUpdates, getCoinGeckoConfig } from "./updatePrices.js";
 import { aggregate, checksum, parseCryptoSheet, validateState, valueCrypto } from "./cryptoManagementCore.js";
 import { cryptoAssetQuotes, planCryptoAssetSync, commitCryptoAssetReconciliation, CryptoAssetSyncConflict } from "./cryptoAssetSync.js";
-import { commitCryptoMovement, CryptoMovementConflict } from "./cryptoMovementStore.js";
+import { commitCryptoAdjustment, commitCryptoMovement, commitCryptoMovementEdit, CryptoMovementConflict } from "./cryptoMovementStore.js";
 import { normalizeCryptoState } from "../src/lib/cryptoClassification.js";
 import { CryptoManagementError, validateCryptoInput } from "./cryptoManagementErrors.js";
 import { commitManualCryptoMonth } from "./cryptoMonthClose.js";
@@ -107,14 +107,17 @@ async function runCryptoManagement(payload) {
     }
     return readCryptoManagement();
   }
-  if (action === "record-movement") {
+  if (action === "record-movement" || action === "edit-movement" || action === "adjust-position") {
     const operationId2 = payload.operationId;
     if (typeof operationId2 !== "string" || !/^[a-zA-Z0-9_-]{8,80}$/.test(operationId2)) throw new CryptoManagementError("\u64CD\u4F5C ID \u7121\u6548\u3002");
+    const movementId = action === "edit-movement" ? payload.movementId : operationId2;
+    if (typeof movementId !== "string" || !/^[a-zA-Z0-9_-]{8,80}$/.test(movementId)) throw new CryptoManagementError("\u5F80\u4F86 ID \u7121\u6548\u3002");
+    const commit = action === "record-movement" ? commitCryptoMovement : action === "edit-movement" ? commitCryptoMovementEdit : commitCryptoAdjustment;
     const ref2 = getSharedPortfolioDocRef();
     try {
-      await getFirebaseAdminDb().runTransaction((tx) => commitCryptoMovement(tx, {
+      await getFirebaseAdminDb().runTransaction((tx) => commit(tx, {
         meta: metaRef(),
-        movement: ref2.collection("cryptoMovements").doc(operationId2),
+        movement: ref2.collection("cryptoMovements").doc(movementId),
         audit: ref2.collection("cryptoManagementAudit").doc(operationId2),
         opening: ref2.collection("cryptoMovementOpening").doc("current"),
         assets: ref2.collection("assets")

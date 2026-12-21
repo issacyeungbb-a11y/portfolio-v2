@@ -4,6 +4,7 @@ import { callPortfolioFunction } from '../../lib/api/vercelFunctions';
 import type { CryptoCoin, CryptoFunding, CryptoManagementResponse, CryptoManagementState, CryptoPosition } from '../../types/cryptoManagement';
 import { cryptoPlatforms, filterCryptoPositions, saveCryptoPlatform } from '../../lib/cryptoPlatforms';
 import { CryptoAddDialog } from './CryptoAddDialog';
+import { CryptoAdjustDialog } from './CryptoAdjustDialog';
 import { CryptoFundingDialog } from './CryptoFundingDialog';
 import { positionLabel } from '../../lib/cryptoMovements';
 import { CryptoHoldingsTable } from './CryptoHoldingsTable';
@@ -54,6 +55,7 @@ export function CryptoManagementPanel({ history }: { history: ReactNode }) {
   const [error, setError] = useState('');
   const [editor, setEditor] = useState<Editor | null>(null);
   const [rewardLinkId, setRewardLinkId] = useState('');
+  const [adjustId, setAdjustId] = useState('');
   const [rewardEditor, setRewardEditor] = useState<{ parentId: string; action: 'increase' | 'release' } | null>(null);
   const [fundingEditor, setFundingEditor] = useState<{ row?: CryptoFunding } | null>(null);
   const [addMode, setAddMode] = useState<'asset' | 'coin' | null>(null);
@@ -152,7 +154,7 @@ export function CryptoManagementPanel({ history }: { history: ReactNode }) {
           </div>}
         {!state.coins.length && <p className="cm-caption">可在「新增平台／資產」總表先新增幣種，再建立持倉。</p>}
         <p className="cm-mobile-hint">可左右滑動表格查看所有欄位</p>
-        {groups.length > 0 && <CryptoHoldingsTable state={state} prices={v.prices} currency={currency} usdHkd={usdHkd} groups={groups} category={category} busy={busy} onPlatform={editPlatform} onMovement={recordMovement} onLink={reward => setRewardLinkId(reward.id)} onRewards={(parent, action) => setRewardEditor({ parentId: parent.id, action })} onAdd={name => { setSelection(name); setAddMode('asset'); }} />}
+        {groups.length > 0 && <CryptoHoldingsTable state={state} prices={v.prices} currency={currency} usdHkd={usdHkd} groups={groups} category={category} busy={busy} onPlatform={editPlatform} onMovement={recordMovement} onAdjust={row => { setMessage(''); setAdjustId(row.id); }} onLink={reward => setRewardLinkId(reward.id)} onRewards={(parent, action) => setRewardEditor({ parentId: parent.id, action })} onAdd={name => { setSelection(name); setAddMode('asset'); }} />}
 
         {!groups.length && <p className="cm-caption">{search.trim() ? '沒有符合搜尋條件的持倉。' : `未有${category === 'platform' ? '平台' : '幣種'}，可在上方新增。`}</p>}
         </div></div>
@@ -182,6 +184,7 @@ export function CryptoManagementPanel({ history }: { history: ReactNode }) {
       {tab === 'source' && <><section className="card"><h2>遷移來源備份</h2><p className="cm-caption">遷移時間：{dateLabel(state.migratedAt)}。以下為遷移當時原表值，保留來源內容供查閱。</p><div className="cm-source-grid">{data.sourceArchive.map(s => <button className="cm-source-card" key={s.id} disabled={busy} onClick={() => void operate(async () => { const result = await api({ action: 'source', id: s.id }) as { source: typeof source }; setSource(result.source); })}><strong>{s.title}</strong><span>{s.rows} 行 · 查看原表</span></button>)}</div></section><section className="card"><h2>最近操作紀錄</h2><div className="cm-audit">{data.audit.map(a => <article key={a.id}><strong>{a.reason}</strong><span>{dateLabel(a.at)} · 版本 {a.version}</span></article>)}</div></section></>}
       <p className="cm-caption cm-footer">目前版本 {state.version} · Crypto 數量以此頁為準 · 資產頁每日價格更新照常運作</p>
     </>}
+    {state && adjustId && state.positions.find(p => p.id === adjustId) && <CryptoAdjustDialog state={state} position={state.positions.find(p => p.id === adjustId)!} onUpdated={(result, note) => { setData(result); if (note) setMessage(note); }} onClose={() => setAdjustId('')} />}
     {state && rewardLinkId && state.positions.find(p => p.id === rewardLinkId) && <CryptoRewardLinkDialog state={state} reward={state.positions.find(p => p.id === rewardLinkId)!} onUpdated={setData} onClose={() => setRewardLinkId('')} />}
     {state && rewardEditor && state.positions.find(p => p.id === rewardEditor.parentId) && <CryptoStakingRewardsDialog state={state} parent={state.positions.find(p => p.id === rewardEditor.parentId)!} initialAction={rewardEditor.action} onUpdated={setData} onClose={() => setRewardEditor(null)} />}
     {state && addMode && <CryptoAddDialog state={state} initialMode={addMode} platform={category === 'platform' ? selected : ''} symbol={category === 'coin' ? selected : ''} onUpdated={(result, text) => { setData(result); if (text) setMessage(text); }} onClose={() => setAddMode(null)} />}

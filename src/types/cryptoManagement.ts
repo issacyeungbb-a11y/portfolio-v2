@@ -16,6 +16,8 @@ export interface CryptoPosition {
   network: string;
   collateralSymbol: string;
   stakingPositionId?: string;
+  /** State version of the latest manual quantity change; earlier records no longer affect this balance. */
+  adjustedVersion?: number;
 }
 export interface CryptoFunding {
   id: string;
@@ -94,7 +96,18 @@ export interface CryptoMovementLeg {
   before: number;
   after: number;
 }
-export interface CryptoMovementEntry extends CryptoMovementInput {
+/** `adjustment` sets a balance by hand; it is never accepted as a trade or transfer. */
+export type CryptoEntryType = CryptoMovementType | 'adjustment';
+export interface CryptoMovementRevision {
+  at: string;
+  version: number;
+  reason: string;
+  changes: CryptoMovementLeg[];
+  previous: Omit<CryptoMovementEntry, 'id' | 'createdAt' | 'version' | 'revisions'>;
+}
+export interface CryptoMovementEntry extends Omit<CryptoMovementInput, 'type'> {
+  type: CryptoEntryType;
+  revisions?: CryptoMovementRevision[];
   fundingId?: string;
   id: string;
   createdAt: string;

@@ -137,8 +137,11 @@
 .cm-positive { color:#087b66; font-weight:600; }
 .cm-negative { color:#a32b37; font-weight:600; }
 .cm-movement-filters { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:10px; margin:16px 0; }
-.cm-movement-table td { vertical-align:top; }
+.cm-movement-table td,.cm-movement-table tbody th { vertical-align:top; }
 .cm-movement-table td:nth-child(4) { white-space:normal; min-width:180px; overflow-wrap:anywhere; }
+/* A hand-entered balance must never read as a trade. */
+.cm-movement-table .cm-tag[data-entry="adjustment"] { background:#fff3de; color:#8b5e0e; }
+.cm-revision { border-top:1px solid var(--cm-border); margin-top:10px; padding-top:4px; }
 .cm-movement-detail { white-space:normal; min-width:240px; max-width:440px; padding:4px 0; line-height:1.7; overflow-wrap:anywhere; }
 .cm-page summary { cursor:pointer; color:var(--accent); font-size:13px; }
 .cm-opening { margin-top:18px; padding-top:12px; border-top:1px solid var(--cm-border); }

@@ -13,6 +13,7 @@ const cryptoMovementLabels = {
   collateral_unlock: "\u89E3\u9664\u62B5\u62BC",
   staking_reward_release: "\u89E3\u9664\u8CEA\u62BC\u6536\u76CA"
 };
+const cryptoEntryLabels = { ...cryptoMovementLabels, adjustment: "\u4EBA\u624B\u4FEE\u6539" };
 const sourceRequired = (type) => ["sell", "transfer", "transfer_out", "stake", "unstake", "staking_reward", "staking_reward_release", "collateral_lock", "collateral_unlock"].includes(type);
 const destinationRequired = (type) => !["sell", "transfer_out"].includes(type);
 const isStakedPosition = (row) => cryptoAssetStatus(row.status) === "\u9396\u5B9A(\u8CEA\u62BC)";
@@ -60,7 +61,7 @@ const cleanText = (value, label, required = true, max = 160) => {
   if (typeof value !== "string" || value.length > max || required && !value.trim()) throw new Error(`${label}\u683C\u5F0F\u4E0D\u6B63\u78BA\u3002`);
   return value.trim();
 };
-function planCryptoMovement(state, raw, newPositionId, today) {
+function planCryptoMovement(state, raw, newPositionId, today, allowNegative = false) {
   if (!raw || typeof raw.type !== "string" || !Object.prototype.hasOwnProperty.call(cryptoMovementLabels, raw.type)) throw new Error("\u8ACB\u9078\u64C7\u6709\u6548\u7684\u4EA4\u6613\u6216\u8F49\u79FB\u985E\u578B\u3002");
   const input = {
     type: raw.type,
@@ -127,7 +128,7 @@ function planCryptoMovement(state, raw, newPositionId, today) {
   let destinationCustodian = destination?.custodian ?? "";
   function change(row, delta) {
     const after = addCryptoQuantity(row.quantity, delta);
-    if (after < 0) throw new Error(`${row.custodian} ${row.symbol} \u6578\u91CF\u4E0D\u8DB3\u3002`);
+    if (after < 0 && !allowNegative) throw new Error(`${row.custodian} ${row.symbol} \u6578\u91CF\u4E0D\u8DB3\u3002`);
     if (!Number.isFinite(after) || after > 1e15) throw new Error("\u8B8A\u52D5\u5F8C\u6578\u91CF\u8D85\u51FA\u4E0A\u9650\u3002");
     if (after === row.quantity && delta !== 0) throw new Error("\u6B64\u7B46\u6578\u91CF\u592A\u5C0F\uFF0C\u8D85\u51FA\u76EE\u524D\u6301\u5009\u53EF\u8A18\u9304\u7684\u6578\u5B57\u7CBE\u5EA6\u3002");
     legs.push({ positionId: row.id, symbol: row.symbol, custodian: row.custodian, status: row.status, network: row.network, delta, before: row.quantity, after });
@@ -173,8 +174,78 @@ function planCryptoMovement(state, raw, newPositionId, today) {
   next.platforms = [.../* @__PURE__ */ new Set([...next.platforms ?? [], ...next.positions.map((p) => p.custodian), ...next.liabilities.map((p) => p.custodian)])];
   return { state: next, input, legs, totalAmount, sourceLabel, destinationLabel, sourceCustodian, destinationCustodian };
 }
+const positionLeg = (row, before, delta) => ({ positionId: row.id, symbol: row.symbol, custodian: row.custodian, status: row.status, network: row.network, delta, before, after: addCryptoQuantity(before, delta) });
+function reverseCryptoMovement(state, entry) {
+  const next = structuredClone(normalizeCryptoState(state));
+  for (const leg of entry.legs) {
+    const row = next.positions.find((p) => p.id === leg.positionId);
+    if (!row) throw new Error("\u627E\u4E0D\u5230\u539F\u6709\u6301\u5009\uFF0C\u4E0D\u80FD\u4FEE\u6539\u6B64\u7B46\u5F80\u4F86\u3002");
+    row.quantity = addCryptoQuantity(row.quantity, -leg.delta);
+  }
+  return next;
+}
+function planCryptoMovementEdit(state, entry, raw, newPositionId, today) {
+  if (entry.type === "adjustment") throw new Error("\u4EBA\u624B\u4FEE\u6539\u7D00\u9304\u4E0D\u80FD\u66F4\u6539\uFF1B\u5982\u6578\u91CF\u518D\u6709\u8B8A\u52D5\uFF0C\u8ACB\u518D\u6B21\u4EBA\u624B\u4FEE\u6539\u3002");
+  if (entry.fundingId) throw new Error("\u6B64\u7B46\u5F80\u4F86\u7531\u8CC7\u91D1\u7D00\u9304\u5EFA\u7ACB\uFF0C\u8ACB\u5728\u300C\u8CC7\u91D1\u7D00\u9304\u300D\u4FEE\u6539\u3002");
+  const planned = planCryptoMovement(reverseCryptoMovement(state, entry), raw, newPositionId, today, true);
+  const signature = (input, legs2) => JSON.stringify([input.type, input.date, input.symbol, input.quantity, input.note, input.sourcePositionId ?? "", input.counterparty ?? "", input.unitPrice ?? "", input.fees ?? "", input.quoteCurrency ?? "", input.settlementPositionId ?? "", legs2.map((l) => [l.positionId, l.delta])]);
+  if (signature(entry, entry.legs) === signature(planned.input, planned.legs)) throw new Error("\u672A\u6709\u4EFB\u4F55\u4FEE\u6539\u3002");
+  const current = normalizeCryptoState(state).positions;
+  const changes = [];
+  const superseded = [];
+  const legs = [];
+  for (const row of planned.state.positions) {
+    const before = current.find((p) => p.id === row.id)?.quantity ?? 0;
+    const original = entry.legs.find((l) => l.positionId === row.id);
+    const applied = planned.legs.find((l) => l.positionId === row.id);
+    const delta = addCryptoQuantity(applied?.delta ?? 0, -(original?.delta ?? 0));
+    row.quantity = before;
+    if (delta && (row.adjustedVersion ?? 0) > entry.version) superseded.push({ ...row });
+    else if (delta) {
+      const change = positionLeg(row, before, delta);
+      if (change.after < 0) throw new Error(`${row.custodian} ${row.symbol} \u6578\u91CF\u4E0D\u8DB3\uFF1B\u4FEE\u6539\u5F8C\u6703\u8B8A\u6210\u8CA0\u6578\uFF0C\u8ACB\u5148\u8655\u7406\u5176\u5F8C\u7684\u5F80\u4F86\u3002`);
+      if (!Number.isFinite(change.after) || change.after > 1e15) throw new Error("\u8B8A\u52D5\u5F8C\u6578\u91CF\u8D85\u51FA\u4E0A\u9650\u3002");
+      if (change.after === before) throw new Error("\u6B64\u7B46\u6578\u91CF\u592A\u5C0F\uFF0C\u8D85\u51FA\u76EE\u524D\u6301\u5009\u53EF\u8A18\u9304\u7684\u6578\u5B57\u7CBE\u5EA6\u3002");
+      row.quantity = change.after;
+      changes.push(change);
+    }
+    if (applied) {
+      const keepsOriginal = original && addCryptoQuantity(original.before, applied.delta) >= 0;
+      legs.push(positionLeg(row, keepsOriginal ? original.before : applied.delta > 0 ? before : addCryptoQuantity(row.quantity, -applied.delta), applied.delta));
+    }
+  }
+  return { ...planned, legs, changes, superseded };
+}
+function planCryptoAdjustment(state, raw, version, today) {
+  const next = structuredClone(normalizeCryptoState(state));
+  const row = next.positions.find((p) => p.id === raw?.positionId);
+  if (!row) throw new Error("\u627E\u4E0D\u5230\u8981\u4FEE\u6539\u7684\u6301\u5009\u3002");
+  const quantity = amount(raw.quantity, "\u65B0\u6578\u91CF", false);
+  const before = row.quantity;
+  if (quantity === before) throw new Error("\u65B0\u6578\u91CF\u8207\u76EE\u524D\u6578\u91CF\u76F8\u540C\u3002");
+  const leg = { ...positionLeg(row, before, addCryptoQuantity(quantity, -before)), after: quantity };
+  const remark = cleanText(raw.note ?? "", "\u5099\u8A3B", false, 200);
+  row.quantity = quantity;
+  row.adjustedVersion = version;
+  const label = positionLabel(row);
+  const entry = {
+    type: "adjustment",
+    date: today,
+    symbol: row.symbol,
+    quantity: Math.abs(leg.delta),
+    note: `\u4EBA\u624B\u4FEE\u6539\u6578\u91CF\uFF1A${before} \u2192 ${quantity} ${row.symbol}${remark ? `\uFF1B${remark}` : ""}`,
+    legs: [leg],
+    totalAmount: null,
+    sourceLabel: label,
+    destinationLabel: label,
+    sourceCustodian: row.custodian,
+    destinationCustodian: row.custodian
+  };
+  return { state: next, entry };
+}
 export {
   addCryptoQuantity2 as addCryptoQuantity,
+  cryptoEntryLabels,
   cryptoMovementDefaultDestination,
   cryptoMovementDefaultNote,
   cryptoMovementDestinationStatuses,
@@ -182,7 +253,10 @@ export {
   cryptoMovementSources,
   destinationRequired,
   isStakedPosition,
+  planCryptoAdjustment,
   planCryptoMovement,
+  planCryptoMovementEdit,
   positionLabel,
+  reverseCryptoMovement,
   sourceRequired
 };

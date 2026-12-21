@@ -5,7 +5,7 @@ import { getGoogleSheetsAccessToken, readSheetValues } from './cryptoMonthlySync
 import { generatePriceUpdates, getCoinGeckoConfig } from './updatePrices.js';
 import { aggregate, checksum, parseCryptoSheet, validateState, valueCrypto } from './cryptoManagementCore.js';
 import { cryptoAssetQuotes, planCryptoAssetSync, commitCryptoAssetReconciliation, CryptoAssetSyncConflict } from './cryptoAssetSync.js';
-import { commitCryptoMovement, CryptoMovementConflict } from './cryptoMovementStore.js';
+import { commitCryptoAdjustment, commitCryptoMovement, commitCryptoMovementEdit, CryptoMovementConflict } from './cryptoMovementStore.js';
 import { normalizeCryptoState } from '../src/lib/cryptoClassification.js';
 import { CryptoManagementError, validateCryptoInput } from './cryptoManagementErrors.js';
 import { commitManualCryptoMonth } from './cryptoMonthClose.js';
@@ -94,13 +94,16 @@ export async function runCryptoManagement(payload: Record<string, unknown>) {
     catch (e) { if (e instanceof CryptoAssetSyncConflict) throw new CryptoManagementError(e.message, 409); throw e; }
     return readCryptoManagement();
   }
-  if (action === 'record-movement') {
+  if (action === 'record-movement' || action === 'edit-movement' || action === 'adjust-position') {
     const operationId = payload.operationId;
     if (typeof operationId !== 'string' || !/^[a-zA-Z0-9_-]{8,80}$/.test(operationId)) throw new CryptoManagementError('操作 ID 無效。');
+    const movementId = action === 'edit-movement' ? payload.movementId : operationId;
+    if (typeof movementId !== 'string' || !/^[a-zA-Z0-9_-]{8,80}$/.test(movementId)) throw new CryptoManagementError('往來 ID 無效。');
+    const commit = action === 'record-movement' ? commitCryptoMovement : action === 'edit-movement' ? commitCryptoMovementEdit : commitCryptoAdjustment;
     const ref = getSharedPortfolioDocRef();
     try {
-      await getFirebaseAdminDb().runTransaction(tx => commitCryptoMovement(tx, {
-        meta: metaRef(), movement: ref.collection('cryptoMovements').doc(operationId), audit: ref.collection('cryptoManagementAudit').doc(operationId),
+      await getFirebaseAdminDb().runTransaction(tx => commit(tx, {
+        meta: metaRef(), movement: ref.collection('cryptoMovements').doc(movementId), audit: ref.collection('cryptoManagementAudit').doc(operationId),
         opening: ref.collection('cryptoMovementOpening').doc('current'), assets: ref.collection('assets'),
       }, payload, (next, stored, previous) => syncAssets(tx, next, stored, {}, previous)));
     } catch (e) {
