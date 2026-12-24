@@ -1,5 +1,10 @@
 {
   "fluid": true,
+  "git": {
+    "deploymentEnabled": {
+      "claude/happy-rubin-n6clk2": false
+    }
+  },
   "headers": [{
     "source": "/connections",
     "headers": [
