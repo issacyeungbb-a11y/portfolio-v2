@@ -134,7 +134,7 @@ export interface ReportAllocationSliceSummary {
     color: string;
     percentage: number;
     totalValueHKD: number;
-    totalValueUSD: number;
+    totalValueUSD?: number;
 }
 export interface ReportAllocationSummary {
     asOfDate: string;
@@ -215,6 +215,7 @@ export interface ReportFactsPayload {
     provider: 'google' | 'anthropic';
     snapshotHash: string;
     promptVersion: string;
+    v2?: import('./reportV2').ReportFactsV2;
 }
 export interface PortfolioSnapshot {
     owner: string;

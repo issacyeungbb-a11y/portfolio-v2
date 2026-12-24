@@ -1,0 +1,152 @@
+/**
+ * 投資月報 2.0 模擬預覽的瀏覽器檢查。
+ * 執行：node scripts/reportV2PreviewCheck.mjs [網址] [截圖資料夾]
+ * 不提供網址時，會在本機以靜態檔案伺服器開啟 dist-report-preview。
+ */
+import assert from 'node:assert/strict';
+import { createReadStream, existsSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { createRequire } from 'node:module';
+import { extname, join, normalize } from 'node:path';
+
+const require = createRequire(import.meta.url);
+const { chromium } = require('playwright');
+const [, , givenUrl, shots] = process.argv;
+const root = new URL('../dist-report-preview/', import.meta.url).pathname;
+const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css' };
+let server;
+let url = givenUrl;
+if (!url) {
+  server = createServer((request, response) => {
+    const path = join(root, normalize(new URL(request.url, 'http://x').pathname).replace(/^\/$/, '/index.html'));
+    if (!path.startsWith(root) || !existsSync(path)) { response.writeHead(404).end(); return; }
+    response.writeHead(200, { 'content-type': types[extname(path)] ?? 'application/octet-stream' });
+    createReadStream(path).pipe(response);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  url = `http://127.0.0.1:${server.address().port}/`;
+}
+const origin = new URL(url).origin;
+const browser = await chromium.launch();
+const results = [];
+const pass = (name) => { results.push(name); console.log(`通過：${name}`); };
+const requests = new Set();
+const problems = [];
+
+async function open(width, height) {
+  const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: shots ? 2 : 1 });
+  const page = await context.newPage();
+  page.on('request', (request) => requests.add(request.url()));
+  page.on('pageerror', (error) => problems.push(`頁面錯誤：${error.message}`));
+  page.on('console', (message) => { if (message.type() === 'error') problems.push(`主控台錯誤：${message.text()}`); });
+  await page.goto(url);
+  await page.waitForSelector('[data-line="closingNet"]');
+  return page;
+}
+const line = (page, key) => page.locator(`[data-line="${key}"] dd strong`).first().innerText();
+const amount = (text) => Number(text.replace(/^[A-Z]{3} /, '').replaceAll(',', '').replace('−', '-').replace('+', ''));
+const noOverflow = async (page) => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
+const selectReport = (page, text) => page.locator('.quarterly-report-row-main', { hasText: text }).first().click();
+const setCurrency = (page, currency) => page.locator('.currency-toggle-button', { hasText: currency }).click();
+const tab = (page, text) => page.getByRole('tab', { name: text }).click();
+
+await Promise.all([[390, 844], [768, 1024], [1440, 900]].map(async ([width, height]) => {
+  const page = await open(width, height);
+  const views = [
+    ['normal', () => selectReport(page, '資料齊全')], ['incomplete', () => selectReport(page, '資料不全')], ['legacy', () => selectReport(page, '舊版月報')],
+    ['review', () => tab(page, '流水核對示範')], ['quarterly', () => tab(page, '季報幣別修正')], ['custom', () => tab(page, '自訂驗收個案')],
+  ];
+  for (const [name, go] of views) {
+    await go();
+    assert.equal(await noOverflow(page), true, `${width} 像素「${name}」出現整頁橫向溢出`);
+    if (shots) await page.screenshot({ path: `${shots}/${width}-${name}.png`, fullPage: true });
+  }
+  await page.context().close();
+  pass(`${width} 像素：六個畫面均沒有整頁橫向溢出`);
+}));
+
+const page = await open(1440, 900);
+await selectReport(page, '個案甲');
+assert.deepEqual([await line(page, 'positiveAssets'), await line(page, 'liabilities'), await line(page, 'closingNet'), await line(page, 'assetChange'), await line(page, 'investmentResult')],
+  ['HKD 110,000.00', 'HKD 5,000.00', 'HKD 105,000.00', 'HKD +5,000.00', 'HKD -5,000.00']);
+pass('個案甲：正值資產、負債、淨資產、變化及投資損益與規格書一致');
+
+await selectReport(page, '個案乙');
+const holding = page.locator('[data-section="holdings"] tbody tr').first().locator('td').nth(4).locator('strong');
+const values = {};
+for (const currency of ['HKD', 'USD', 'JPY', 'USD', 'HKD', 'JPY']) {
+  await setCurrency(page, currency);
+  const text = await holding.innerText();
+  values[currency] ??= text;
+  assert.equal(text, values[currency], '來回切換後金額不一致');
+}
+assert.deepEqual(values, { HKD: 'HKD 3,900.00', USD: 'USD 500.00', JPY: 'JPY 75,000' });
+pass('個案乙：港元 3,900、美元 500、日圓 75,000，來回切換不漂移');
+
+await setCurrency(page, 'JPY');
+await selectReport(page, '資料齊全');
+const [assets, liabilities, net] = [amount(await line(page, 'positiveAssets')), amount(await line(page, 'liabilities')), amount(await line(page, 'closingNet'))];
+assert.ok(Math.abs(assets - liabilities - net) <= 1, `${assets}-${liabilities}≠${net}`);
+pass('資料齊全個案：日圓檢視下，正值資產減負債等於淨資產');
+
+await selectReport(page, '資料不全');
+assert.match(await page.locator('.analysis-report-main-card').innerText(), /無法換算/);
+assert.equal(await line(page, 'formalMonth'), '不提供');
+await selectReport(page, '舊版月報');
+for (const currency of ['USD', 'JPY']) {
+  await setCurrency(page, currency);
+  assert.match(await page.locator('.report-allocation-total').innerText(), /無法換算/);
+}
+await setCurrency(page, 'HKD');
+assert.match(await page.locator('.report-allocation-total').innerText(), /HKD/);
+pass('缺少匯率時標示「無法換算」，舊版月報仍可閱讀');
+
+await selectReport(page, '資料齊全');
+const shown = await page.locator('.report-v2-lines dd strong').allInnerTexts();
+await page.getByRole('button', { name: '複製內容' }).click();
+const copied = await page.getByTestId('copied').innerText();
+for (const text of shown) assert.ok(copied.includes(text), `複製內容缺少「${text}」`);
+for (const text of ['顯示幣別', '報告期間', '資金流水核對']) assert.ok(copied.includes(text));
+pass(`複製內容包含畫面全部 ${shown.length} 項數值，並附日期、口徑及幣別`);
+
+await tab(page, '流水核對示範');
+assert.equal(await line(page, 'investmentResult'), '不提供');
+while (await page.getByRole('button', { name: /^確認/ }).count()) await page.getByRole('button', { name: /^確認/ }).first().click();
+assert.equal(await line(page, 'flowStatus'), '流水已核實');
+assert.notEqual(await line(page, 'investmentResult'), '不提供');
+const verified = await line(page, 'investmentResult');
+await page.locator('[data-record="demo-n-1"] select').selectOption('income');
+await page.locator('[data-record="demo-n-1"]').getByRole('button', { name: '儲存註明' }).click();
+assert.equal(await line(page, 'investmentResult'), '不提供');
+pass(`流水核對：未確認時不提供損益，確認後為 ${verified}，其後改動註明即須重新確認`);
+
+await tab(page, '季報幣別修正');
+await setCurrency(page, 'HKD');
+const hkd = amount(await page.locator('.report-holdings-table tbody tr').first().locator('td').nth(4).locator('strong').innerText());
+await setCurrency(page, 'USD');
+const usd = await page.locator('.report-holdings-table tbody tr').first().locator('td').nth(4).locator('strong').innerText();
+assert.notEqual(Number(usd.replace(/[^\d.]/g, '')), hkd);
+await page.locator('.quarterly-report-row-main', { hasText: 'Q2' }).first().click();
+assert.match(await page.locator('.report-holdings-table tbody').innerText(), /無法換算/);
+pass('季報持倉表：外幣按報告匯率換算，沒有匯率時標示無法換算');
+
+await tab(page, '自訂驗收個案');
+await setCurrency(page, 'HKD');
+await page.getByRole('button', { name: '計算', exact: true }).click();
+assert.equal(await line(page, 'investmentResult'), 'HKD -5,000.00');
+await page.locator('textarea').fill('{');
+await page.getByRole('button', { name: '計算', exact: true }).click();
+assert.match(await page.getByRole('alert').innerText(), /未能計算/);
+pass('自訂個案：可即時計算，格式錯誤時有提示');
+
+const external = [...requests].filter((entry) => new URL(entry).origin !== origin && !entry.startsWith('data:'));
+assert.deepEqual(external, [], '出現對外連線');
+assert.deepEqual(problems, [], '出現頁面錯誤');
+assert.deepEqual([...requests].filter((entry) => new URL(entry).pathname.startsWith('/api/')), []);
+pass(`全程 ${requests.size} 個不同網址均屬本站靜態檔案，沒有對外連線、接口請求或頁面錯誤`);
+const stored = await page.evaluate(() => ({ cookies: document.cookie, local: localStorage.length, session: sessionStorage.length }));
+assert.deepEqual(stored, { cookies: '', local: 0, session: 0 });
+pass('沒有寫入瀏覽器儲存空間或曲奇');
+await browser.close();
+server?.close();
+console.log(`瀏覽器檢查全部通過，共 ${results.length} 項。`);

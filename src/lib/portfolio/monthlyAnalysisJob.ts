@@ -16,3 +16,13 @@ export function getMonthlyReportPeriod(date = new Date()) {
 export function findCompletedMonthlyJobSession(sessions: AnalysisSession[], jobId: string) {
   return sessions.find((session) => session.generationJobId === jobId && Boolean(session.result.trim())) ?? null;
 }
+
+/** 可補做的已完結月份，由最近一個月開始。 */
+export function listCompletedReportMonths(date = new Date(), count = 24) {
+  const [year, month] = getMonthlyReportPeriod(date).key.split('-').map(Number);
+  return Array.from({ length: count }, (_, index) => {
+    const target = new Date(Date.UTC(year, month - 1 - index, 1));
+    const value = target.toISOString().slice(0, 7);
+    return { value, label: `${target.getUTCFullYear()}年${target.getUTCMonth() + 1}月` };
+  });
+}

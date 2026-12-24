@@ -1,4 +1,6 @@
 import type { DisplayCurrency, ReportFactsPayload } from '../../types/portfolio';
+import { convertReportValue, getReportFxRates } from '../../lib/portfolio/reportCurrency';
+import { NOT_CONVERTIBLE } from '../../lib/reportV2/present.js';
 
 interface ReportHoldingsSnapshotTableProps {
   reportFactsPayload?: ReportFactsPayload;
@@ -76,6 +78,13 @@ function formatAccountSources(holding: ReportHoldingRow) {
     .join('、');
 }
 
+/** 資產本身以顯示幣別計價時用快照原值，其餘按報告保存的匯率換算。 */
+function getDisplayValue(holding: ReportHoldingRow, displayCurrency: DisplayCurrency, reportFactsPayload?: ReportFactsPayload) {
+  return holding.currency === displayCurrency && displayCurrency !== 'HKD' && typeof holding.marketValueLocal === 'number'
+    ? holding.marketValueLocal
+    : convertReportValue(holding.marketValueHKD, displayCurrency, getReportFxRates(reportFactsPayload));
+}
+
 export function ReportHoldingsSnapshotTable({
   reportFactsPayload,
   displayCurrency,
@@ -118,6 +127,7 @@ export function ReportHoldingsSnapshotTable({
             {rows.map((holding) => {
               const holdingPercentage =
                 totalValueHKD > 0 ? (holding.marketValueHKD / totalValueHKD) * 100 : undefined;
+              const displayValue = getDisplayValue(holding, displayCurrency, reportFactsPayload);
 
               return (
                 <tr key={`${holding.ticker}-${holding.name}-${holding.currency}`}>
@@ -129,7 +139,7 @@ export function ReportHoldingsSnapshotTable({
                   <td>{formatNumber(holding.quantity, 8)}</td>
                   <td>{formatMoney(holding.currentPrice, holding.currency)}</td>
                   <td>
-                    <strong>{formatMoney(holding.marketValueHKD, displayCurrency)}</strong>
+                    <strong>{displayValue === null ? NOT_CONVERTIBLE : formatMoney(displayValue, displayCurrency)}</strong>
                     {holding.currency !== displayCurrency && typeof holding.marketValueLocal === 'number' ? (
                       <span>{formatMoney(holding.marketValueLocal, holding.currency)}</span>
                     ) : null}

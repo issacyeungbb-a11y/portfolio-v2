@@ -5951,3 +5951,120 @@ h3 {
     justify-content: space-between;
   }
 }
+
+/* 投資月報 2.0 */
+.report-v2-summary {
+  display: grid;
+  gap: 1.1rem;
+  margin: 1rem 0;
+  min-width: 0;
+}
+
+.report-v2-summary > section {
+  min-width: 0;
+}
+
+.report-v2-lines {
+  display: grid;
+  margin: 0;
+  border-top: 1px solid var(--border);
+}
+
+.report-v2-lines > div {
+  display: grid;
+  grid-template-columns: minmax(9rem, 13rem) minmax(0, 1fr);
+  gap: 0.15rem 1rem;
+  padding: 0.55rem 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.report-v2-lines dt {
+  color: var(--text-muted);
+}
+
+.report-v2-lines dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.report-v2-lines dd strong {
+  font-variant-numeric: tabular-nums;
+}
+
+.report-v2-lines dd span {
+  display: block;
+  margin-top: 0.15rem;
+  color: var(--text-muted);
+  font-size: 0.86rem;
+}
+
+.report-v2-limitations {
+  display: grid;
+  gap: 0.35rem;
+  margin: 0;
+  padding-left: 1.2rem;
+  overflow-wrap: anywhere;
+}
+
+.report-holdings-table.report-v2-narrow-table {
+  min-width: 34rem;
+}
+
+.report-v2-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.75rem;
+  margin-top: 0.85rem;
+}
+
+.flow-review-panel {
+  display: grid;
+  gap: 0.85rem;
+}
+
+.flow-review-panel > * {
+  min-width: 0;
+}
+
+.flow-review-records,
+.flow-review-accounts {
+  display: grid;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.flow-review-records > li,
+.flow-review-accounts > li {
+  padding: 0.75rem 0;
+  border-top: 1px solid var(--border);
+}
+
+.flow-review-record-head,
+.flow-review-accounts > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem 1rem;
+}
+
+.flow-review-accounts > li > div {
+  display: grid;
+}
+
+.flow-review-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  align-items: end;
+  gap: 0.65rem;
+  margin-top: 0.55rem;
+}
+
+@media (max-width: 560px) {
+  .report-v2-lines > div {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

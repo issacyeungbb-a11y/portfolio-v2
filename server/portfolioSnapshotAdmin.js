@@ -7,6 +7,8 @@ import {
   applyAccountValuationOverride,
   normalizeAccountValuationOverride
 } from "../src/lib/portfolio/accountValuationOverride.js";
+import { buildFlowCapture, buildHoldingCaptureFields } from "../src/lib/reportV2/captureFields.js";
+import { shiftDate } from "../src/lib/reportV2/period.js";
 const SHARED_PORTFOLIO_COLLECTION = "portfolio";
 const SHARED_PORTFOLIO_DOC_ID = "app";
 function normalizeAssetType(value) {
@@ -93,6 +95,18 @@ async function readAdminPortfolioAssets(options = {}) {
     { attempts: 3, label: "readAdminPortfolioAssets" }
   );
 }
+const isReportDataCaptureEnabled = () => process.env.REPORT_V2_DATA_CAPTURE === "true";
+async function readFlowCapture(snapshotDate, rates) {
+  const date = shiftDate(snapshotDate, -1);
+  const rateTable = rates;
+  try {
+    const query = await getFirebaseAdminDb().collection(SHARED_PORTFOLIO_COLLECTION).doc(SHARED_PORTFOLIO_DOC_ID).collection("accountCashFlows").where("date", "==", date).get();
+    return buildFlowCapture(date, query.docs.map((entry) => ({ ...entry.data(), id: entry.id })), rateTable);
+  } catch (error) {
+    console.warn("[portfolioSnapshot] \u672A\u80FD\u8B80\u53D6\u4E0A\u4E00\u65E5\u6D41\u6C34", { error: error instanceof Error ? error.name : "unknown_error" });
+    return buildFlowCapture(date, null, rateTable);
+  }
+}
 async function captureAdminPortfolioSnapshot(params) {
   const db = getFirebaseAdminDb();
   const snapshotId = params.snapshotId?.trim();
@@ -126,6 +140,8 @@ async function captureAdminPortfolioSnapshot(params) {
     }
   }
   const holdings = params.holdings ?? await readAdminPortfolioAssets();
+  const captureReportData = isReportDataCaptureEnabled();
+  const snapshotDate = getHongKongDateKey();
   const holdingsPayload = holdings.map((holding) => ({
     assetId: holding.id,
     name: holding.name,
@@ -142,12 +158,13 @@ async function captureAdminPortfolioSnapshot(params) {
       holding.quantity * holding.currentPrice,
       holding.currency,
       fxRates
-    )
+    ),
+    ...captureReportData ? buildHoldingCaptureFields(holding) : {}
   }));
   const totalValueHKD = holdingsPayload.reduce((sum, holding) => sum + holding.marketValueHKD, 0);
   await snapshotRef.set({
     capturedAt: FieldValue.serverTimestamp(),
-    date: getHongKongDateKey(),
+    date: snapshotDate,
     totalValueHKD,
     netExternalFlowHKD: params.netExternalFlowHKD ?? 0,
     assetCount: holdings.length,
@@ -164,6 +181,7 @@ async function captureAdminPortfolioSnapshot(params) {
       HKD: fxRates.HKD ?? 1
     },
     fxSource,
+    ...captureReportData ? { externalFlowCapture: await readFlowCapture(snapshotDate, fxRates) } : {},
     updatedAt: FieldValue.serverTimestamp()
   });
   return {

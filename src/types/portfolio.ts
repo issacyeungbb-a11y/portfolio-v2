@@ -1,3 +1,5 @@
+import type { FlowClassification, ReportFactsV2 } from './reportV2';
+
 export type AssetType = 'stock' | 'etf' | 'bond' | 'crypto' | 'cash';
 export type AccountSource = 'Futu' | 'IB' | 'Crypto' | 'Other';
 export type PerformanceRange = '7d' | '30d' | '6m' | '1y';
@@ -62,6 +64,10 @@ export interface AccountCashFlowEntry {
   note?: string;
   createdAt?: string;
   updatedAt?: string;
+  /** 以下為選填，供投資月報 2.0 按生效時間歸屬及配對內部轉帳。 */
+  effectiveAt?: string;
+  classification?: FlowClassification;
+  transferGroupId?: string;
 }
 
 export interface AssetTransactionEntry {
@@ -162,7 +168,8 @@ export interface ReportAllocationSliceSummary {
   color: string;
   percentage: number;
   totalValueHKD: number;
-  totalValueUSD: number;
+  /** 快照沒有保存美元匯率時省略，不以零代替。 */
+  totalValueUSD?: number;
 }
 
 export interface ReportAllocationDeltaSummary {
@@ -283,6 +290,8 @@ export interface ReportFactsPayload {
   provider: 'google' | 'anthropic';
   snapshotHash: string;
   promptVersion: string;
+  /** 投資月報 2.0 事實資料；舊版報告沒有此欄。 */
+  v2?: ReportFactsV2;
 }
 
 export interface AnalysisPromptSettings {

@@ -1,4 +1,6 @@
 import { convertCurrency } from '../currency';
+import { convertStrict, normalizeFxRates, type FxTable } from '../reportV2/valuation.js';
+import { parseDecimal, toNumber } from '../reportV2/decimal.js';
 import {
   allocationBucketOrder,
   getAllocationBucketMeta,
@@ -28,6 +30,18 @@ interface BuildReportAllocationSummaryParams {
   basis: ReportAllocationBasis;
   comparisonHoldings?: ReportAllocationHoldingInput[] | null;
   comparisonLabel?: string;
+  /**
+   * 嚴格模式：只用快照自身保存的匯率（一單位原幣等於多少港元）。
+   * 缺少匯率的資產不列入金額，不會以原幣數字充當港元，亦不會套用固定匯率。
+   */
+  snapshotFxRates?: Record<string, number | string> | null;
+}
+
+function convertWithSnapshotRates(value: number, from: string, to: string, rates: FxTable): number | null {
+  const parsed = parseDecimal(value);
+  if (parsed === null) return null;
+  const converted = convertStrict(parsed, from, to, rates);
+  return converted.ok ? toNumber(converted.value) : null;
 }
 
 function isAllocationBucketKey(value: unknown): value is AllocationBucketKey {
@@ -55,7 +69,12 @@ function normalizeDateKey(value: string) {
   return Number.isNaN(parsed.getTime()) ? trimmed : parsed.toISOString().slice(0, 10);
 }
 
-function getInputValueHKD(holding: ReportAllocationHoldingInput) {
+function getInputValueHKD(holding: ReportAllocationHoldingInput, strictRates: FxTable | null) {
+  if (strictRates) {
+    const local = holding.marketValue ?? toFiniteNumber(holding.quantity) * toFiniteNumber(holding.currentPrice);
+    return convertWithSnapshotRates(toFiniteNumber(local), holding.currency ?? '', 'HKD', strictRates) ?? 0;
+  }
+
   const explicitHKD = toFiniteNumber(holding.marketValueHKD);
 
   if (explicitHKD > 0) {
@@ -90,6 +109,7 @@ function getSlicePercentage(
 
 function buildReportAllocationSlices(
   holdings: ReportAllocationHoldingInput[],
+  strictRates: FxTable | null = null,
 ): ReportAllocationSliceSummary[] {
   const buckets = new Map<AllocationBucketKey, number>();
 
@@ -98,7 +118,7 @@ function buildReportAllocationSlices(
       continue;
     }
 
-    const valueHKD = getInputValueHKD(holding);
+    const valueHKD = getInputValueHKD(holding, strictRates);
 
     if (valueHKD <= 0) {
       continue;
@@ -113,6 +133,9 @@ function buildReportAllocationSlices(
     .map((key) => {
       const totalValueHKDForBucket = buckets.get(key) ?? 0;
       const meta = getAllocationBucketMeta(key);
+      const totalValueUSD = strictRates
+        ? convertWithSnapshotRates(totalValueHKDForBucket, 'HKD', 'USD', strictRates)
+        : convertCurrency(totalValueHKDForBucket, 'HKD', 'USD');
 
       return {
         key,
@@ -121,7 +144,7 @@ function buildReportAllocationSlices(
         percentage:
           totalValueHKD === 0 ? 0 : (totalValueHKDForBucket / totalValueHKD) * 100,
         totalValueHKD: totalValueHKDForBucket,
-        totalValueUSD: convertCurrency(totalValueHKDForBucket, 'HKD', 'USD'),
+        ...(totalValueUSD === null ? {} : { totalValueUSD }),
       };
     })
     .filter((slice) => slice.totalValueHKD > 0)
@@ -258,10 +281,11 @@ function buildSummarySentence(
 export function buildReportAllocationSummaryFromHoldings(
   params: BuildReportAllocationSummaryParams,
 ): ReportAllocationSummary {
-  const slices = buildReportAllocationSlices(params.holdings);
+  const strictRates = params.snapshotFxRates === undefined ? null : normalizeFxRates(params.snapshotFxRates);
+  const slices = buildReportAllocationSlices(params.holdings, strictRates);
   const previousSlices =
     params.comparisonHoldings && params.comparisonHoldings.length > 0
-      ? buildReportAllocationSlices(params.comparisonHoldings)
+      ? buildReportAllocationSlices(params.comparisonHoldings, strictRates)
       : [];
   const deltas =
     previousSlices.length > 0 ? buildAllocationDeltas(slices, previousSlices) : undefined;
@@ -313,7 +337,7 @@ function normalizeSliceSummary(value: unknown): ReportAllocationSliceSummary | n
     color: typeof raw.color === 'string' && raw.color.trim() ? raw.color.trim() : meta.color,
     percentage: toFiniteNumber(raw.percentage),
     totalValueHKD: toFiniteNumber(raw.totalValueHKD),
-    totalValueUSD: toFiniteNumber(raw.totalValueUSD),
+    ...(typeof raw.totalValueUSD === 'number' && Number.isFinite(raw.totalValueUSD) ? { totalValueUSD: raw.totalValueUSD } : {}),
   };
 }
 

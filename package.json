@@ -14,11 +14,13 @@
     "test": "node --experimental-strip-types --test",
     "ci": "npm run build",
     "preview": "vite preview",
+    "build:report-v2-preview": "node scripts/build-shared-js.mjs && vite build --config vite.report-preview.config.ts",
     "diagnose:coingecko": "node scripts/checkCoinGeckoCrypto.mjs",
     "crypto-history:preview": "node scripts/import-crypto-history.mjs",
     "crypto-history:apply": "node scripts/import-crypto-history.mjs --apply",
     "gen-freshness": "node scripts/gen-price-freshness.mjs",
-    "check:server-runtime": "node scripts/check-server-runtime.mjs"
+    "check:server-runtime": "node scripts/check-server-runtime.mjs",
+    "check:report-v2-emulator": "node scripts/build-shared-js.mjs && node --experimental-strip-types scripts/reportV2EmulatorCheck.ts"
   },
   "dependencies": {
     "@google/genai": "^1.46.0",

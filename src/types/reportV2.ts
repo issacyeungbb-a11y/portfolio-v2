@@ -1,0 +1,336 @@
+/**
+ * 投資月報 2.0 的事實資料。
+ * 金額、匯率及比率一律為十進位字串；null 代表未有資料，零只代表已知為零。
+ */
+export type ReportV2Severity = 'blocking' | 'review' | 'info';
+export type ReportV2Area = 'period' | 'valuation' | 'fx' | 'flows' | 'performance';
+
+export interface ReportV2Issue {
+  code: string;
+  area: ReportV2Area;
+  severity: ReportV2Severity;
+  message: string;
+  date?: string;
+  accountSource?: string;
+  amountHKD?: string;
+  source?: string;
+  recordIds?: string[];
+}
+
+export interface ReportV2Period {
+  monthKey: string;
+  label: string;
+  timezone: 'Asia/Hong_Kong';
+  /** 含首不含尾：當月一日零時至下月一日零時前。 */
+  startAt: string;
+  endAt: string;
+  startDate: string;
+  lastDate: string;
+  nextStartDate: string;
+  days: number;
+}
+
+type Numeric = number | string;
+
+export interface SnapshotHoldingInput {
+  assetId?: string;
+  ticker: string;
+  name: string;
+  assetType: string;
+  accountSource: string;
+  currency: string;
+  quantity: Numeric | null;
+  price: Numeric | null;
+  marketValueHKD?: Numeric | null;
+  averageCost?: Numeric | null;
+  priceAsOf?: string | null;
+  isLiability?: boolean;
+}
+
+export interface SnapshotInput {
+  id: string;
+  date: string;
+  /** 實際估值時間（附時區）。 */
+  valuationAt: string | null;
+  fxRates: Record<string, Numeric> | null;
+  fxSource?: string;
+  storedTotalHKD?: Numeric | null;
+  missingAssetCount?: number | null;
+  fallbackAssetCount?: number | null;
+  /** 已證實包含在此估值內的資金事件。 */
+  includedFlowEventIds?: string[];
+  holdings: SnapshotHoldingInput[];
+}
+
+export type FlowClassification =
+  | 'external'
+  | 'internal_transfer'
+  | 'fee'
+  | 'borrowing'
+  | 'income'
+  | 'valuation_adjustment';
+
+export interface CashFlowRecord {
+  id: string;
+  /** 來源名稱，例如資金流水帳或加密管理中心。 */
+  source: string;
+  /** 原始事件識別碼；同一事件的副本須相同。 */
+  eventId: string;
+  accountSource: string;
+  type: string;
+  amount: Numeric | null;
+  currency: string;
+  date: string | null;
+  effectiveAt?: string | null;
+  recordedAt?: string | null;
+  classification?: FlowClassification | null;
+  transferGroupId?: string | null;
+  fxRateToHKD?: Numeric | null;
+}
+
+export interface SnapshotFlowRecord {
+  date: string;
+  snapshotId: string;
+  netExternalFlowHKD: Numeric | null;
+  /** default_zero：舊快照沒有保存流水狀態，零值不能證明沒有入金。 */
+  status: 'default_zero' | 'ledger_recorded' | 'unavailable';
+}
+
+/** 每日快照附帶的上一日流水紀錄。 */
+export interface SnapshotFlowCapture {
+  date: string;
+  status: 'ledger_recorded' | 'unavailable';
+  netExternalFlowHKD: number | null;
+  recordCount: number;
+  digest: string | null;
+}
+
+export interface FlowConfirmation {
+  accountSource: string;
+  digest: string;
+  confirmedAt: string;
+}
+
+export interface MonthlyFactsInput {
+  monthKey: string;
+  generatedAt: string;
+  opening: SnapshotInput | null;
+  closing: SnapshotInput | null;
+  /** 期內其他估值，用於入金前後的分段回報。 */
+  valuations?: SnapshotInput[];
+  cashFlows: CashFlowRecord[];
+  snapshotFlows?: SnapshotFlowRecord[];
+  /** 各日曆日已保存的匯率（一單位原幣等於多少港元）。 */
+  fxRatesByDate?: Record<string, Record<string, Numeric> | null | undefined>;
+  confirmations?: FlowConfirmation[];
+}
+
+export interface ReportV2HoldingSource {
+  accountSource: string;
+  quantity: string;
+  valueLocal: string;
+  valueHKD: string | null;
+}
+
+export interface ReportV2Holding {
+  key: string;
+  ticker: string;
+  name: string;
+  assetType: string;
+  currency: string;
+  quantity: string;
+  price: string | null;
+  valueLocal: string;
+  valueHKD: string | null;
+  /** 佔正值資產的比例。 */
+  shareOfAssets: string | null;
+  /** 佔淨資產的比例；淨資產非正時為 null。 */
+  shareOfNet: string | null;
+  rawRowCount: number;
+  priceAsOf: string | null;
+  accounts: ReportV2HoldingSource[];
+}
+
+export interface ReportV2Liability {
+  kind: 'borrowing' | 'negative_cash' | 'other_negative';
+  name: string;
+  accountSource: string;
+  currency: string;
+  valueLocal: string;
+  valueHKD: string | null;
+}
+
+export interface ReportV2Balance {
+  snapshotId: string;
+  snapshotDate: string;
+  valuationAt: string | null;
+  boundaryAt: string;
+  /** 正數代表估值遲於月份界線。 */
+  offsetMinutes: number | null;
+  aligned: boolean;
+  alignmentReasons: string[];
+  complete: boolean;
+  positiveAssetsHKD: string | null;
+  borrowingHKD: string | null;
+  negativeCashHKD: string | null;
+  otherNegativeHKD: string | null;
+  liabilitiesHKD: string | null;
+  netAssetsHKD: string | null;
+  fxRates: Record<string, string>;
+  fxSource: string;
+  rawRowCount: number;
+  mergedRowCount: number;
+  pricing: Array<{ market: string; count: number; earliest: string | null; latest: string | null; unknownCount: number }>;
+}
+
+export interface ReportV2Allocation {
+  assetType: string;
+  valueHKD: string;
+  share: string;
+}
+
+export interface ReportV2Flow {
+  id: string;
+  eventId: string;
+  source: string;
+  accountSource: string;
+  date: string;
+  effectiveAt: string | null;
+  classification: FlowClassification;
+  amountLocal: string;
+  currency: string;
+  fxRate: string | null;
+  fxSource: 'fixed_hkd' | 'record' | 'snapshot_of_date' | 'missing';
+  amountHKD: string | null;
+  inCalendarMonth: boolean;
+  /** 是否落在兩次估值之間，因而須從損益扣除。 */
+  inValuationWindow: boolean | null;
+}
+
+export interface ReportV2ReconciliationDay {
+  date: string;
+  accountSources: string[];
+  ledgerHKD: string;
+  snapshotHKD: string;
+  snapshotStatus: SnapshotFlowRecord['status'] | 'no_snapshot';
+  differenceHKD: string;
+  recordIds: string[];
+}
+
+export type FlowStatus = 'verified' | 'needs_review' | 'stale' | 'unverified';
+
+export interface ReportV2Flows {
+  status: FlowStatus;
+  /** 自然月外部淨入金。 */
+  calendarNetExternalHKD: string | null;
+  /** 兩次估值之間的外部淨入金，用於計算損益。 */
+  windowNetExternalHKD: string | null;
+  snapshotRecordedHKD: string;
+  differenceHKD: string | null;
+  differenceReason: string | null;
+  internalTransferCount: number;
+  internalTransferFeesHKD: string;
+  duplicateRecordCount: number;
+  requiredAccounts: string[];
+  confirmedAccounts: string[];
+  digestByAccount: Record<string, string>;
+  entries: ReportV2Flow[];
+  days: ReportV2ReconciliationDay[];
+}
+
+export type ReturnMethod = 'time_weighted' | 'time_weighted_daily' | 'modified_dietz' | 'money_weighted';
+
+export interface ReportV2Return {
+  value: string | null;
+  method: ReturnMethod | null;
+  startAt: string | null;
+  endAt: string | null;
+  denominatorHKD: string | null;
+  reasons: string[];
+  notes: string[];
+}
+
+export interface ReportV2Performance {
+  assetChangeHKD: string | null;
+  assetChangeRatio: string | null;
+  assetChangeReasons: string[];
+  investmentResultHKD: string | null;
+  investmentResultReasons: string[];
+  /** 兩次實際估值之間的回報。 */
+  snapshotPeriod: ReportV2Return;
+  /** 以修正迪茨法估算的自然月回報。 */
+  estimatedMonth: ReportV2Return;
+  /** 兩端對齊、流水核實及分段估值齊備時才有值。 */
+  formalMonth: ReportV2Return;
+  /** 個人資金加權的期間回報，不作年化。 */
+  moneyWeighted: ReportV2Return;
+  /** 流水未核實時的情境估算，不可視為正式結果。 */
+  scenario: null | {
+    assumption: string;
+    netExternalFlowHKD: string;
+    investmentResultHKD: string;
+    estimatedReturn: string | null;
+    excludedRecordIds: string[];
+  };
+}
+
+export interface ReportFactsV2 {
+  schemaVersion: 2;
+  algorithmVersion: string;
+  policyVersion: string | null;
+  revision: number | null;
+  generatedAt: string;
+  period: ReportV2Period;
+  inputs: {
+    openingSnapshotId: string | null;
+    closingSnapshotId: string | null;
+    valuationSnapshotIds: string[];
+    flowRecordIds: string[];
+    inputDigest: string;
+  };
+  balances: { opening: ReportV2Balance | null; closing: ReportV2Balance | null };
+  holdings: ReportV2Holding[];
+  liabilities: ReportV2Liability[];
+  allocation: ReportV2Allocation[];
+  flows: ReportV2Flows;
+  performance: ReportV2Performance;
+  /** 第二至四階段使用；未啟用時固定為 null。 */
+  attribution: null;
+  benchmarks: null;
+  stress: null;
+  evidence: null;
+  actions: null;
+  quality: {
+    valuation: 'ok' | 'partial' | 'unavailable';
+    alignment: 'aligned' | 'deviated' | 'unknown';
+    flows: FlowStatus;
+    issues: ReportV2Issue[];
+  };
+  counts: { rawRows: number; mergedHoldings: number; liabilities: number; accounts: number; cashFlows: number };
+}
+
+/** 對原始流水的補充註明；不會改寫原始紀錄。 */
+export interface FlowAnnotation {
+  classification?: FlowClassification | null;
+  effectiveAt?: string | null;
+  transferGroupId?: string | null;
+  fxRateToHKD?: string | null;
+  /** 只供原始紀錄沒有金額時補充（例如實物轉入轉出當時的港元價值）。 */
+  amountHKD?: string | null;
+}
+
+export interface MonthlyFlowReview {
+  monthKey: string;
+  version: number;
+  annotations: Record<string, FlowAnnotation>;
+  confirmations: FlowConfirmation[];
+}
+
+/** 核對面板所需資料。 */
+export interface MonthlyFlowReviewView {
+  monthKey: string;
+  label: string;
+  review: MonthlyFlowReview;
+  facts: ReportFactsV2;
+  records: Array<CashFlowRecord & { note?: string; annotated: boolean }>;
+}

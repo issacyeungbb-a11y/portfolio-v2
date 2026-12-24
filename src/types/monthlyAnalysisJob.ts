@@ -7,4 +7,6 @@ export interface MonthlyAnalysisJob {
   message?: string;
   sessionDocId?: string;
   isTimeoutFallback?: boolean;
+  /** 投資月報 2.0；舊版工作沒有此欄。 */
+  reportVersion?: 2;
 }

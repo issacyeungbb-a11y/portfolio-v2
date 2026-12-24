@@ -3,13 +3,16 @@ import { ReportAllocationSummaryCard } from '../portfolio/ReportAllocationSummar
 import type { AnalysisSession, DisplayCurrency } from '../../types/portfolio';
 import { splitReportIntoSections } from '../../lib/portfolio/quarterlyReportPdf';
 import { ReportBody } from './ReportBody';
+import { describeReportAssetCount, getReportFxRates } from '../../lib/portfolio/reportCurrency';
+import { MonthlyReportV2Allocation, MonthlyReportV2Details, MonthlyReportV2Summary } from './MonthlyReportV2View';
 import { ReportHoldingsSnapshotTable } from './ReportHoldingsSnapshotTable';
 
 interface MonthlyReportPanelProps {
   monthlyAnalysisSessions: AnalysisSession[];
   selectedMonthlyAnalysisId: string | null;
   displayCurrency: DisplayCurrency;
-  assetCount: number;
+  /** 新版月報畫面；關閉時新版報告仍可用原有畫面閱讀。 */
+  reportV2Enabled?: boolean;
   canGenerateCurrentMonthAnalysis: boolean;
   deletingMonthlyAnalysisId: string | null;
   onDeleteMonthlyAnalysisReport: (session: AnalysisSession) => void;
@@ -23,7 +26,7 @@ export function MonthlyReportPanel({
   monthlyAnalysisSessions,
   selectedMonthlyAnalysisId,
   displayCurrency,
-  assetCount,
+  reportV2Enabled = false,
   canGenerateCurrentMonthAnalysis,
   deletingMonthlyAnalysisId,
   onDeleteMonthlyAnalysisReport,
@@ -36,6 +39,7 @@ export function MonthlyReportPanel({
     monthlyAnalysisSessions.find((session) => session.id === selectedMonthlyAnalysisId) ??
     monthlyAnalysisSessions[0] ??
     null;
+  const facts = reportV2Enabled ? selectedMonthlyAnalysis?.reportFactsPayload?.v2 : undefined;
 
   return (
     <div className="analysis-workbench-layout">
@@ -48,7 +52,10 @@ export function MonthlyReportPanel({
                 <div className="analysis-report-meta-strip" aria-label="月報摘要">
                   <span>生成：{formatGeneratedAt(selectedMonthlyAnalysis.updatedAt)}</span>
                   <span>模型：{getAnalysisModelLabel(selectedMonthlyAnalysis.model)}</span>
-                  <span>資產：{assetCount} 項</span>
+                  <span>資產：{describeReportAssetCount(selectedMonthlyAnalysis)}</span>
+                  {selectedMonthlyAnalysis.reportFactsPayload?.v2 ? (
+                    <span>第 {selectedMonthlyAnalysis.reportFactsPayload.v2.revision ?? 1} 版</span>
+                  ) : reportV2Enabled ? <span>舊版月報</span> : null}
                 </div>
               </div>
               <div className="analysis-report-actions">
@@ -66,21 +73,33 @@ export function MonthlyReportPanel({
               </div>
             </div>
 
-            <ReportAllocationSummaryCard
-              summary={selectedMonthlyAnalysis.allocationSummary}
-              displayCurrency={displayCurrency}
-              className="report-allocation-summary-card-compact"
-            />
+            {facts ? (
+              <>
+                <MonthlyReportV2Summary facts={facts} displayCurrency={displayCurrency} />
+                <MonthlyReportV2Allocation facts={facts} displayCurrency={displayCurrency} summary={selectedMonthlyAnalysis.allocationSummary} />
+              </>
+            ) : (
+              <ReportAllocationSummaryCard
+                summary={selectedMonthlyAnalysis.allocationSummary}
+                displayCurrency={displayCurrency}
+                fxRates={getReportFxRates(selectedMonthlyAnalysis.reportFactsPayload)}
+                className="report-allocation-summary-card-compact"
+              />
+            )}
 
             <ReportBody
               sections={splitReportIntoSections(selectedMonthlyAnalysis.result)}
               keyPrefix={selectedMonthlyAnalysis.id}
             />
 
-            <ReportHoldingsSnapshotTable
-              reportFactsPayload={selectedMonthlyAnalysis.reportFactsPayload}
-              displayCurrency={displayCurrency}
-            />
+            {facts ? (
+              <MonthlyReportV2Details facts={facts} displayCurrency={displayCurrency} />
+            ) : (
+              <ReportHoldingsSnapshotTable
+                reportFactsPayload={selectedMonthlyAnalysis.reportFactsPayload}
+                displayCurrency={displayCurrency}
+              />
+            )}
           </>
         ) : (
           <EmptyState
@@ -120,7 +139,10 @@ export function MonthlyReportPanel({
                   >
                     <div>
                       <strong>{session.title}</strong>
-                      <p>{formatGeneratedAt(session.updatedAt)}</p>
+                      <p>
+                        {session.reportFactsPayload?.v2 ? `第 ${session.reportFactsPayload.v2.revision ?? 1} 版｜` : ''}
+                        {formatGeneratedAt(session.updatedAt)}
+                      </p>
                     </div>
                     <span className="table-hint">{getAnalysisModelLabel(session.model)}</span>
                   </button>

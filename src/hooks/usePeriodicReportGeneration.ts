@@ -6,6 +6,17 @@ import type { QuarterlyAnalysisJob } from '../types/quarterlyAnalysisJob';
 type Job = MonthlyAnalysisJob | QuarterlyAnalysisJob;
 type SavedReport = { id: string; generationJobId?: string; result?: string; report?: string; isTimeoutFallback?: boolean };
 
+/** 瀏覽器停用儲存空間時，仍可在同一頁重試。 */
+const pendingRequests = new Map<string, Record<string, unknown> | undefined>();
+
+function readRequest(key: string): Record<string, unknown> | undefined {
+  try {
+    const saved = localStorage.getItem(key);
+    if (saved) return JSON.parse(saved) as Record<string, unknown>;
+  } catch { /* 改用本頁記錄。 */ }
+  return pendingRequests.get(key);
+}
+
 export function usePeriodicReportGeneration(options: {
   kind: 'monthly' | 'quarterly';
   records: SavedReport[];
@@ -18,17 +29,18 @@ export function usePeriodicReportGeneration(options: {
   const statusKey = kind === 'monthly' ? 'monthly-analysis-status' : 'quarterly-analysis-status';
   const generateKey = kind === 'monthly' ? 'manual-monthly-analysis' : 'manual-quarterly-report';
   const storageKey = `portfolio-report-job-${kind}`;
+  const requestKey = `${storageKey}-request`;
   const [jobId, setJobId] = useState<string | null>(null);
   const [accepting, setAccepting] = useState(false);
 
   const finish = useCallback((docId: string, fallback = false, message?: string) => {
-    try { localStorage.removeItem(storageKey); } catch { /* Storage may be disabled. */ }
+    try { localStorage.removeItem(storageKey); localStorage.removeItem(requestKey); } catch { /* Storage may be disabled. */ }
     setJobId(null);
     setAccepting(false);
     onError(null);
     onMessage(message ?? (fallback ? `已儲存簡化${label}，可重新生成完整報告。` : `${label}已完成並儲存。`));
     onComplete(docId);
-  }, [storageKey, label, onError, onMessage, onComplete]);
+  }, [storageKey, requestKey, label, onError, onMessage, onComplete]);
 
   useEffect(() => {
     if (!jobId) return;
@@ -94,7 +106,7 @@ export function usePeriodicReportGeneration(options: {
           }
           missingRetries += 1;
           try {
-            const accepted = await callPortfolioFunction(generateKey, { jobId, overwrite: true }) as { job: Job };
+            const accepted = await callPortfolioFunction(generateKey, { jobId, overwrite: true, ...readRequest(requestKey) }) as { job: Job };
             if (!active) return;
             if (accepted.job.id !== jobId) {
               try { localStorage.setItem(storageKey, accepted.job.id); } catch { /* Server retains the job. */ }
@@ -115,16 +127,21 @@ export function usePeriodicReportGeneration(options: {
     };
     void poll();
     return () => { active = false; clearTimeout(timer); };
-  }, [jobId, finish, label, statusKey, generateKey, storageKey, onError, onMessage]);
+  }, [jobId, finish, label, statusKey, generateKey, storageKey, requestKey, onError, onMessage]);
 
-  const start = useCallback(async () => {
+  /** request 為額外參數（例如新版月報的月份）；重試時須帶同一組參數，否則會誤做其他月份。 */
+  const start = useCallback(async (request?: Record<string, unknown>) => {
     const requestedId = crypto.randomUUID();
     setAccepting(true);
     onError(null);
     onMessage(`${label}正在背景生成，通常需要 1–3 分鐘。`);
-    try { localStorage.setItem(storageKey, requestedId); } catch { /* Server also retains the job. */ }
+    pendingRequests.set(requestKey, request);
     try {
-      const payload = await callPortfolioFunction(generateKey, { jobId: requestedId, overwrite: true }) as { job: Job };
+      localStorage.setItem(storageKey, requestedId);
+      if (request) localStorage.setItem(requestKey, JSON.stringify(request)); else localStorage.removeItem(requestKey);
+    } catch { /* Server also retains the job. */ }
+    try {
+      const payload = await callPortfolioFunction(generateKey, { jobId: requestedId, overwrite: true, ...request }) as { job: Job };
       try { localStorage.setItem(storageKey, payload.job.id); } catch { /* Server also retains the job. */ }
       setJobId(payload.job.id);
     } catch (error) {
@@ -139,7 +156,7 @@ export function usePeriodicReportGeneration(options: {
     } finally {
       setAccepting(false);
     }
-  }, [label, storageKey, generateKey, onError, onMessage]);
+  }, [label, storageKey, requestKey, generateKey, onError, onMessage]);
 
   return { start, running: accepting || jobId !== null };
 }

@@ -47,7 +47,7 @@ const DEFAULT_DIAGNOSTIC_MODEL = 'claude-opus-5-6' as const;
 const DEFAULT_DIAGNOSTIC_FALLBACK_MODEL = 'gemini-3.1-pro-preview' as const;
 const PREFERRED_GROUNDED_SEARCH_MODEL = 'gemini-2.5-flash' as const;
 const GROUNDED_SEARCH_FALLBACK_MODELS = ['gemini-2.5-pro', 'gemini-3.1-pro-preview'] as const;
-const SCHEDULED_MODEL_TIMEOUT_MS = 180_000;
+export const SCHEDULED_MODEL_TIMEOUT_MS = 180_000;
 const GROUNDED_SEARCH_BUDGET_MS = 60_000;
 const MONTHLY_BASELINE_SNAPSHOT_TOLERANCE_DAYS = 5;
 export const SCHEDULED_ANALYSIS_LOGIC_VERSION = '2026-05-01-p0-round3';
@@ -75,7 +75,7 @@ interface ResolvedMonthlySessionTarget {
   collisionWithLegacy: boolean;
 }
 
-class ScheduledAnalysisError extends Error {
+export class ScheduledAnalysisError extends Error {
   status: number;
 
   constructor(message: string, status = 500) {
@@ -98,7 +98,7 @@ function getGeminiApiKey() {
   return apiKey;
 }
 
-function getScheduledAnalysisModel(): PortfolioAnalysisModel {
+export function getScheduledAnalysisModel(): PortfolioAnalysisModel {
   return process.env.ANTHROPIC_API_KEY?.trim()
     ? DEFAULT_DIAGNOSTIC_MODEL
     : DEFAULT_DIAGNOSTIC_FALLBACK_MODEL;
@@ -108,7 +108,7 @@ function resolveScheduledModelProvider(model: PortfolioAnalysisModel): Portfolio
   return model.startsWith('claude-') ? 'anthropic' : 'google';
 }
 
-function isAbortTimeoutError(error: unknown) {
+export function isAbortTimeoutError(error: unknown) {
   if (!(error instanceof Error)) return false;
   return /abort|timeout|aborted/i.test(`${error.name} ${error.message}`);
 }
@@ -503,7 +503,7 @@ function normalizePromptValue(value: unknown, fallback: string) {
   return typeof value === 'string' && value.trim() ? value.trim() : fallback;
 }
 
-async function readAnalysisPromptSettings() {
+export async function readAnalysisPromptSettings() {
   const db = getFirebaseAdminDb();
   const defaults = getDefaultServerPromptSettings();
   const snapshot = await db
@@ -841,7 +841,7 @@ async function generateGeminiContentViaRest(args: {
   return payload;
 }
 
-async function generateGroundedSearchSummary(params: {
+export async function generateGroundedSearchSummary(params: {
   assets: AdminAsset[];
   mode: 'monthly' | 'quarterly';
   deadline?: number;
@@ -1697,7 +1697,7 @@ function formatReportAllocationSummaryForPrompt(summary: ReportAllocationSummary
  * 排版格式規則 — 前端 ReportBody 會將列點、分類標籤、箭咀流程、
  * 括號備註解析成結構化排版；呢度嘅格式約定必須同 reportRichText.ts 一致。
  */
-const REPORT_TEXT_FORMAT_RULES = [
+export const REPORT_TEXT_FORMAT_RULES = [
   '排版格式規則（必須遵守，系統會按此做結構化排版）：',
   '涉及多個重點的段落，每個重點獨立一行並以「- 」開頭；不要用分號把多個重點串成一句長句。',
   '每句盡量不超過 40 字；先講結論，再講原因。',

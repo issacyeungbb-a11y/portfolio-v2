@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Firestore } from 'firebase-admin/firestore';
 import { getFirebaseAdminDb } from './firebaseAdmin.js';
 import { getCoveredMonthKey, runManualMonthlyAssetAnalysis } from './scheduledAnalysis.js';
+import { runMonthlyReportV2 } from './monthlyReportV2Generate.js';
 import type { MonthlyAnalysisJob } from '../src/types/monthlyAnalysisJob';
 
 // The function has a five-minute deadline. A lost worker becomes retryable after
@@ -29,11 +30,13 @@ export function isMonthlyJobId(value: unknown): value is string {
 export async function startMonthlyAnalysisJob(
   requestedId: string = randomUUID(),
   dependencies: JobDependencies = {},
+  /** 只有新版月報可指定舊月份；月份須由呼叫者先行驗證。 */
+  v2?: { monthKey: string },
 ) {
   if (!isMonthlyJobId(requestedId)) throw new Error('月報工作編號無效。');
   const db = dependencies.db ?? getFirebaseAdminDb();
   const now = (dependencies.now ?? Date.now)();
-  const coveredMonthKey = getCoveredMonthKey(new Date(now));
+  const coveredMonthKey = v2?.monthKey ?? getCoveredMonthKey(new Date(now));
   const { jobs, locks } = refs(db);
   const jobRef = jobs.doc(requestedId);
   const lockRef = locks.doc(coveredMonthKey);
@@ -53,7 +56,8 @@ export async function startMonthlyAnalysisJob(
       }
     }
 
-    const job: MonthlyAnalysisJob = { id: requestedId, coveredMonthKey, status: 'running', startedAt: now };
+    const job: MonthlyAnalysisJob = { id: requestedId, coveredMonthKey, status: 'running', startedAt: now,
+      ...(v2 ? { reportVersion: 2 as const } : {}) };
     transaction.set(jobRef, job);
     transaction.set(lockRef, { jobId: job.id });
     return { job, shouldRun: true };
@@ -82,7 +86,9 @@ export async function getMonthlyAnalysisJob(
   // The worker may have saved the report just before losing its final status
   // write. Only the exact job marker proves that this attempt finished.
   const baseId = `monthly-${job.coveredMonthKey}`;
-  const candidates = await Promise.all([sessions.doc(baseId).get(), sessions.doc(`${baseId}-v2`).get()]);
+  const candidates = job.reportVersion === 2
+    ? (await sessions.where('generationJobId', '==', job.id).get()).docs
+    : await Promise.all([sessions.doc(baseId).get(), sessions.doc(`${baseId}-v2`).get()]);
   const saved = candidates.find((doc) => doc.data()?.generationJobId === job.id &&
     typeof doc.data()?.result === 'string' && doc.data()!.result.trim().length > 0);
   const finished: MonthlyAnalysisJob = saved
@@ -103,17 +109,21 @@ export async function getMonthlyAnalysisJob(
 
 export async function runMonthlyAnalysisJob(
   job: MonthlyAnalysisJob,
-  dependencies: JobDependencies & { runAnalysis?: typeof runManualMonthlyAssetAnalysis } = {},
+  dependencies: JobDependencies & { runAnalysis?: typeof runManualMonthlyAssetAnalysis; runReportV2?: typeof runMonthlyReportV2 } = {},
 ) {
   const db = dependencies.db ?? getFirebaseAdminDb();
   const jobRef = refs(db).jobs.doc(job.id);
   const now = dependencies.now ?? Date.now;
-  let result: Awaited<ReturnType<typeof runManualMonthlyAssetAnalysis>>;
+  let result: { sessionDocId: string; isTimeoutFallback?: boolean; message: string };
   try {
-    if (getCoveredMonthKey(new Date(now())) !== job.coveredMonthKey) {
-      throw new Error('報告月份已切換，請重新生成新月份月報。');
+    if (job.reportVersion === 2) {
+      result = await (dependencies.runReportV2 ?? runMonthlyReportV2)(job.coveredMonthKey, job.id, { db, now });
+    } else {
+      if (getCoveredMonthKey(new Date(now())) !== job.coveredMonthKey) {
+        throw new Error('報告月份已切換，請重新生成新月份月報。');
+      }
+      result = await (dependencies.runAnalysis ?? runManualMonthlyAssetAnalysis)(job.id);
     }
-    result = await (dependencies.runAnalysis ?? runManualMonthlyAssetAnalysis)(job.id);
   } catch (error) {
     console.error('[monthlyAnalysisJob] failed', { jobId: job.id, error: error instanceof Error ? error.message : 'unknown_error' });
     await jobRef.set({ status: 'failed', finishedAt: now(),

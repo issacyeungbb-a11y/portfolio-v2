@@ -11,6 +11,7 @@ export type PortfolioFunctionKey =
   | 'extract-transactions'
   | 'manual-monthly-analysis'
   | 'monthly-analysis-status'
+  | 'monthly-flow-review'
   | 'quarterly-analysis-status'
   | 'manual-quarterly-report'
   | 'manual-capture-snapshot'
@@ -33,6 +34,7 @@ export const portfolioFunctionConfig: Record<
   'extract-transactions': { path: '/api/extract-transactions', method: 'POST' },
   'manual-monthly-analysis': { path: '/api/cron-monthly-analysis', method: 'POST' },
   'monthly-analysis-status': { path: '/api/cron-monthly-analysis', method: 'GET' },
+  'monthly-flow-review': { path: '/api/cron-monthly-analysis', method: 'GET' },
   'quarterly-analysis-status': { path: '/api/manual-quarterly-report', method: 'GET' },
   'manual-quarterly-report': { path: '/api/manual-quarterly-report', method: 'POST' },
   'manual-capture-snapshot': { path: '/api/manual-capture-snapshot', method: 'POST' },
@@ -70,7 +72,8 @@ export async function callPortfolioFunction(
   const config = portfolioFunctionConfig[key];
   const statusJobId = (key === 'monthly-analysis-status' || key === 'quarterly-analysis-status') && typeof payload === 'object' && payload !== null
     ? (payload as { jobId?: string }).jobId : undefined;
-  const path = statusJobId ? `${config.path}?jobId=${encodeURIComponent(statusJobId)}` : config.path;
+  const path = statusJobId ? `${config.path}?jobId=${encodeURIComponent(statusJobId)}`
+    : key === 'monthly-flow-review' ? `${config.path}?review=${encodeURIComponent((payload as { month: string }).month)}` : config.path;
   const requestId =
     typeof crypto !== 'undefined' && 'randomUUID' in crypto
       ? crypto.randomUUID()

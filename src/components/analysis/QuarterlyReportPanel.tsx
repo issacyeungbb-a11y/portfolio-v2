@@ -3,6 +3,7 @@ import { ReportAllocationSummaryCard } from '../portfolio/ReportAllocationSummar
 import type { DisplayCurrency } from '../../types/portfolio';
 import type { QuarterlyReport } from '../../lib/firebase/quarterlyReports';
 import type { ReportSection } from '../../lib/portfolio/quarterlyReportPdf';
+import { getReportFxRates } from '../../lib/portfolio/reportCurrency';
 import { ReportBody } from './ReportBody';
 import { ReportHoldingsSnapshotTable } from './ReportHoldingsSnapshotTable';
 
@@ -213,6 +214,7 @@ export function QuarterlyReportPanel({
             <ReportAllocationSummaryCard
               summary={selectedReport.allocationSummary}
               displayCurrency={displayCurrency}
+              fxRates={getReportFxRates(selectedReport.reportFactsPayload)}
               className="report-allocation-summary-card-compact"
             />
           </section>

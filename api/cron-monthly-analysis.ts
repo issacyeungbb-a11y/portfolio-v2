@@ -8,11 +8,18 @@ import {
   getScheduledAnalysisErrorResponse,
 } from '../server/scheduledAnalysis.js';
 import { getMonthlyAnalysisJob, isMonthlyJobId, runMonthlyAnalysisJob, startMonthlyAnalysisJob } from '../server/monthlyAnalysisJobs.js';
+import { getMonthlyFlowReviewView, isReportV2Enabled, parseMonth, ReportV2Error, updateMonthlyReview } from '../server/monthlyReportV2.js';
 import {
   getPortfolioAccessErrorResponse,
   isPortfolioAccessError,
   requirePortfolioAccess,
 } from '../server/requirePortfolioAccess.js';
+
+interface MonthlyRequestBody { jobId?: unknown; reportVersion?: unknown; month?: unknown; action?: unknown; expectedVersion?: unknown }
+
+function requireReportV2() {
+  if (!isReportV2Enabled()) throw new ReportV2Error('新版月報尚未啟用。', 400);
+}
 
 export default async function handler(request: ApiRequest, response: ApiResponse) {
   const route = '/api/cron-monthly-analysis';
@@ -30,7 +37,13 @@ export default async function handler(request: ApiRequest, response: ApiResponse
   try {
     await requirePortfolioAccess(request, route);
     if (request.method === 'GET') {
-      const jobId = new URL(request.url ?? route, 'https://portfolio.local').searchParams.get('jobId') ?? undefined;
+      const query = new URL(request.url ?? route, 'https://portfolio.local').searchParams;
+      if (query.has('review')) {
+        requireReportV2();
+        sendJson(response, 200, { ok: true, route, view: await getMonthlyFlowReviewView(query.get('review')) });
+        return;
+      }
+      const jobId = query.get('jobId') ?? undefined;
       if (jobId && !isMonthlyJobId(jobId)) {
         sendJson(response, 400, { ok: false, route, message: '月報工作編號無效。' });
         return;
@@ -40,18 +53,35 @@ export default async function handler(request: ApiRequest, response: ApiResponse
         ...(!job && jobId ? { message: '找不到月報工作。' } : {}) });
       return;
     }
-    const body = await readJsonBody(request) as { jobId?: unknown } | null;
+    const body = await readJsonBody(request) as MonthlyRequestBody | null;
+    const wantsV2 = body?.reportVersion !== undefined || body?.month !== undefined || body?.action !== undefined;
+    if (wantsV2) {
+      requireReportV2();
+      if (body!.reportVersion !== 2) throw new ReportV2Error('月報版本無效。');
+      if (body!.action !== undefined) {
+        const view = await updateMonthlyReview(body!.month, body as Parameters<typeof updateMonthlyReview>[1], body!.expectedVersion);
+        sendJson(response, 200, { ok: true, route, view });
+        return;
+      }
+    }
     if (body?.jobId !== undefined && !isMonthlyJobId(body.jobId)) {
       sendJson(response, 400, { ok: false, route, message: '月報工作編號無效。' });
       return;
     }
-    const { job, shouldRun } = await startMonthlyAnalysisJob(body?.jobId as string | undefined);
+    const { job, shouldRun } = await startMonthlyAnalysisJob(
+      body?.jobId as string | undefined, undefined, wantsV2 ? { monthKey: parseMonth(body!.month, Date.now()) } : undefined,
+    );
     if (shouldRun) waitUntil(runMonthlyAnalysisJob(job));
     sendJson(response, 202, { ok: true, route, job });
   } catch (error) {
     if (isPortfolioAccessError(error)) {
       const authError = getPortfolioAccessErrorResponse(error, route);
       sendJson(response, authError.status, authError.body);
+      return;
+    }
+
+    if (error instanceof ReportV2Error) {
+      sendJson(response, error.status, { ok: false, route, message: error.message });
       return;
     }
 

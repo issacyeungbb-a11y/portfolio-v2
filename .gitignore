@@ -1,5 +1,6 @@
 node_modules/
 dist/
+dist-report-preview/
 .env
 .env.local
 .env.*.local

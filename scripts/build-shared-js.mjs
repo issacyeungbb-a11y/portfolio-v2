@@ -38,6 +38,15 @@ const SHARED_SRC_MODULES = [
   'src/lib/portfolio/transactionRebuild.ts',
   'src/lib/portfolio/reportAllocationSummary.ts',
   'src/lib/portfolio/transactionPriceComparison.ts',
+  'src/lib/reportV2/decimal.ts',
+  'src/lib/reportV2/digest.ts',
+  'src/lib/reportV2/period.ts',
+  'src/lib/reportV2/valuation.ts',
+  'src/lib/reportV2/flows.ts',
+  'src/lib/reportV2/returns.ts',
+  'src/lib/reportV2/buildFacts.ts',
+  'src/lib/reportV2/present.ts',
+  'src/lib/reportV2/captureFields.ts',
 ];
 
 const serverEntries = readdirSync(join(rootDir, 'server'))

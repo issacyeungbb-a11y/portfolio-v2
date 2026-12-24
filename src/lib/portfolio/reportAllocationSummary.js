@@ -1,8 +1,16 @@
 import { convertCurrency } from "../currency.js";
+import { convertStrict, normalizeFxRates } from "../reportV2/valuation.js";
+import { parseDecimal, toNumber } from "../reportV2/decimal.js";
 import {
   allocationBucketOrder,
   getAllocationBucketMeta
 } from "../holdings.js";
+function convertWithSnapshotRates(value, from, to, rates) {
+  const parsed = parseDecimal(value);
+  if (parsed === null) return null;
+  const converted = convertStrict(parsed, from, to, rates);
+  return converted.ok ? toNumber(converted.value) : null;
+}
 function isAllocationBucketKey(value) {
   return value === "stock" || value === "etf" || value === "bond" || value === "crypto" || value === "cash";
 }
@@ -17,7 +25,11 @@ function normalizeDateKey(value) {
   const parsed = new Date(trimmed);
   return Number.isNaN(parsed.getTime()) ? trimmed : parsed.toISOString().slice(0, 10);
 }
-function getInputValueHKD(holding) {
+function getInputValueHKD(holding, strictRates) {
+  if (strictRates) {
+    const local = holding.marketValue ?? toFiniteNumber(holding.quantity) * toFiniteNumber(holding.currentPrice);
+    return convertWithSnapshotRates(toFiniteNumber(local), holding.currency ?? "", "HKD", strictRates) ?? 0;
+  }
   const explicitHKD = toFiniteNumber(holding.marketValueHKD);
   if (explicitHKD > 0) {
     return explicitHKD;
@@ -38,13 +50,13 @@ function getInputValueHKD(holding) {
 function getSlicePercentage(slices, key) {
   return slices.find((slice) => slice.key === key)?.percentage ?? 0;
 }
-function buildReportAllocationSlices(holdings) {
+function buildReportAllocationSlices(holdings, strictRates = null) {
   const buckets = /* @__PURE__ */ new Map();
   for (const holding of holdings) {
     if (!isAllocationBucketKey(holding.assetType)) {
       continue;
     }
-    const valueHKD = getInputValueHKD(holding);
+    const valueHKD = getInputValueHKD(holding, strictRates);
     if (valueHKD <= 0) {
       continue;
     }
@@ -54,13 +66,14 @@ function buildReportAllocationSlices(holdings) {
   return allocationBucketOrder.map((key) => {
     const totalValueHKDForBucket = buckets.get(key) ?? 0;
     const meta = getAllocationBucketMeta(key);
+    const totalValueUSD = strictRates ? convertWithSnapshotRates(totalValueHKDForBucket, "HKD", "USD", strictRates) : convertCurrency(totalValueHKDForBucket, "HKD", "USD");
     return {
       key,
       label: meta.label,
       color: meta.color,
       percentage: totalValueHKD === 0 ? 0 : totalValueHKDForBucket / totalValueHKD * 100,
       totalValueHKD: totalValueHKDForBucket,
-      totalValueUSD: convertCurrency(totalValueHKDForBucket, "HKD", "USD")
+      ...totalValueUSD === null ? {} : { totalValueUSD }
     };
   }).filter((slice) => slice.totalValueHKD > 0).sort((left, right) => right.totalValueHKD - left.totalValueHKD);
 }
@@ -145,8 +158,9 @@ function buildSummarySentence(slices, styleTag, warningTags, deltas) {
   return `${leadingPhrase}\uFF0C${warningPhrase}\uFF0C\u6574\u9AD4\u5C6C${getStylePhrase(styleTag)}\u3002`;
 }
 function buildReportAllocationSummaryFromHoldings(params) {
-  const slices = buildReportAllocationSlices(params.holdings);
-  const previousSlices = params.comparisonHoldings && params.comparisonHoldings.length > 0 ? buildReportAllocationSlices(params.comparisonHoldings) : [];
+  const strictRates = params.snapshotFxRates === void 0 ? null : normalizeFxRates(params.snapshotFxRates);
+  const slices = buildReportAllocationSlices(params.holdings, strictRates);
+  const previousSlices = params.comparisonHoldings && params.comparisonHoldings.length > 0 ? buildReportAllocationSlices(params.comparisonHoldings, strictRates) : [];
   const deltas = previousSlices.length > 0 ? buildAllocationDeltas(slices, previousSlices) : void 0;
   const styleTag = deriveAllocationStyleTag(slices);
   const warningTags = deriveAllocationWarningTags(slices);
@@ -187,7 +201,7 @@ function normalizeSliceSummary(value) {
     color: typeof raw.color === "string" && raw.color.trim() ? raw.color.trim() : meta.color,
     percentage: toFiniteNumber(raw.percentage),
     totalValueHKD: toFiniteNumber(raw.totalValueHKD),
-    totalValueUSD: toFiniteNumber(raw.totalValueUSD)
+    ...typeof raw.totalValueUSD === "number" && Number.isFinite(raw.totalValueUSD) ? { totalValueUSD: raw.totalValueUSD } : {}
   };
 }
 function normalizeDeltaSummary(value) {

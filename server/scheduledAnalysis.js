@@ -1633,7 +1633,10 @@ function getScheduledAnalysisErrorResponse(error, route) {
   };
 }
 export {
+  REPORT_TEXT_FORMAT_RULES,
   SCHEDULED_ANALYSIS_LOGIC_VERSION,
+  SCHEDULED_MODEL_TIMEOUT_MS,
+  ScheduledAnalysisError,
   buildAnalysisRequestFromAssets,
   buildAnalysisSessionWritePayload,
   buildGroundingUnavailableSummary,
@@ -1642,6 +1645,7 @@ export {
   buildReportDataQualitySummary,
   buildReportFactsPayload,
   buildScheduledAnalysisTimeoutFallback,
+  generateGroundedSearchSummary,
   getCoveredMonthKey,
   getCoveredMonthLabel,
   getCoveredMonthlyAnalysisSessionDocId,
@@ -1652,8 +1656,11 @@ export {
   getPreviousMonthStartDate,
   getQuarterEndDateBefore,
   getScheduledAnalysisErrorResponse,
+  getScheduledAnalysisModel,
   getSearchSummaryPrompt,
+  isAbortTimeoutError,
   normalizeSnapshotDocument,
+  readAnalysisPromptSettings,
   runManualMonthlyAssetAnalysis,
   runManualQuarterlyAssetReport,
   runMonthlyAssetAnalysis,

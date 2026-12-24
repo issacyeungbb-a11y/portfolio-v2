@@ -1,4 +1,5 @@
-import { convertCurrency } from '../../lib/currency';
+import { convertReportValue, type ReportFxRates } from '../../lib/portfolio/reportCurrency';
+import { NOT_CONVERTIBLE } from '../../lib/reportV2/present.js';
 import { MoneyValue, PercentValue } from '../ui/FinanceValue';
 import type {
   ReportAllocationDeltaSummary,
@@ -11,6 +12,10 @@ interface ReportAllocationSummaryCardProps {
   emptyMessage?: string;
   className?: string;
   displayCurrency?: DisplayCurrency;
+  /** 報告自身保存的匯率；沒有時非港元金額標示「無法換算」。 */
+  fxRates?: ReportFxRates;
+  /** 新版月報使用：只列事實，不顯示未經使用者設定的風格標籤及警告。 */
+  factsOnly?: { totalLabel: string; caption: string; formatValue: (valueHKD: number) => string };
 }
 
 const DEFAULT_EMPTY_MESSAGE = '此舊報告生成時未保存資產分佈快照，因此未能顯示圖像總覽。';
@@ -79,6 +84,8 @@ export function ReportAllocationSummaryCard({
   emptyMessage = DEFAULT_EMPTY_MESSAGE,
   className = '',
   displayCurrency = 'HKD',
+  fxRates = null,
+  factsOnly,
 }: ReportAllocationSummaryCardProps) {
   const cardClassName = ['report-allocation-summary-card', className]
     .filter(Boolean)
@@ -112,9 +119,9 @@ export function ReportAllocationSummaryCard({
     };
   });
 
-  const totalValue = summary.totalValueHKD != null
-    ? convertCurrency(summary.totalValueHKD, 'HKD', displayCurrency)
-    : null;
+  const renderValue = (valueHKD: number) => factsOnly
+    ? <span className="finance-value money-value">{factsOnly.formatValue(valueHKD)}</span>
+    : <MoneyValue value={convertReportValue(valueHKD, displayCurrency, fxRates)} currency={displayCurrency} fallback={NOT_CONVERTIBLE} />;
 
   return (
     <article className={cardClassName}>
@@ -122,15 +129,15 @@ export function ReportAllocationSummaryCard({
         <div>
           <h2>資產分佈總覽</h2>
           <p className="table-hint">
-            截至 {formatDateLabel(summary.asOfDate)} · {getComparisonText(summary)}
+            截至 {formatDateLabel(summary.asOfDate)} · {factsOnly?.caption ?? getComparisonText(summary)}
           </p>
         </div>
-        <span className="chip chip-strong">{summary.styleTag}</span>
+        {factsOnly ? null : <span className="chip chip-strong">{summary.styleTag}</span>}
       </div>
 
-      {totalValue != null ? (
+      {summary.totalValueHKD != null ? (
         <p className="report-allocation-total">
-          總值 <MoneyValue value={totalValue} currency={displayCurrency} />
+          {factsOnly?.totalLabel ?? '總值'} {renderValue(summary.totalValueHKD)}
         </p>
       ) : null}
 
@@ -179,14 +186,7 @@ export function ReportAllocationSummaryCard({
                 <div>
                   <strong>{slice.label}</strong>
                   <p>
-                    <MoneyValue
-                      value={
-                        displayCurrency === 'HKD'
-                          ? slice.totalValueHKD
-                          : convertCurrency(slice.totalValueHKD, 'HKD', displayCurrency)
-                      }
-                      currency={displayCurrency}
-                    />{' '}
+                    {renderValue(slice.totalValueHKD)}{' '}
                     · <PercentValue value={slice.percentage} showSign={false} />
                   </p>
                 </div>
@@ -210,14 +210,7 @@ export function ReportAllocationSummaryCard({
               />
               <span>{slice.label}</span>
               <strong>
-                <MoneyValue
-                  value={
-                    displayCurrency === 'HKD'
-                      ? slice.totalValueHKD
-                      : convertCurrency(slice.totalValueHKD, 'HKD', displayCurrency)
-                  }
-                  currency={displayCurrency}
-                />
+                {renderValue(slice.totalValueHKD)}
               </strong>
               {typeof delta === 'number' ? (
                 <small className={delta >= 0 ? 'positive-text' : 'caution-text'}>
@@ -229,17 +222,19 @@ export function ReportAllocationSummaryCard({
         })}
       </div>
 
-      {summary.summarySentence ? (
+      {summary.summarySentence && !factsOnly ? (
         <p className="report-allocation-sentence">{summary.summarySentence}</p>
       ) : null}
 
-      <div className="report-allocation-tags">
-        {summary.warningTags.map((tag) => (
-          <span key={tag} className="chip chip-soft">
-            {tag}
-          </span>
-        ))}
-      </div>
+      {factsOnly ? null : (
+        <div className="report-allocation-tags">
+          {summary.warningTags.map((tag) => (
+            <span key={tag} className="chip chip-soft">
+              {tag}
+            </span>
+          ))}
+        </div>
+      )}
     </article>
   );
 }

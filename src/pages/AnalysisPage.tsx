@@ -26,7 +26,11 @@ import {
 } from '../lib/firebase/quarterlyReports';
 import { callPortfolioFunction } from '../lib/api/vercelFunctions';
 import { usePeriodicReportGeneration } from '../hooks/usePeriodicReportGeneration';
-import { getMonthlyReportPeriod } from '../lib/portfolio/monthlyAnalysisJob';
+import { getMonthlyReportPeriod, listCompletedReportMonths } from '../lib/portfolio/monthlyAnalysisJob';
+import { useMonthlyFlowReview } from '../hooks/useMonthlyFlowReview';
+import { MonthlyFlowReviewPanel } from '../components/analysis/MonthlyFlowReviewPanel';
+import { buildMonthlyCopyText } from '../lib/portfolio/monthlyReportCopy';
+import { REPORT_V2_UI_ENABLED } from '../lib/reportV2Flag';
 import {
   buildPortfolioAnalysisRequest,
   createPortfolioAnalysisCacheKey,
@@ -341,6 +345,10 @@ export function AnalysisPage() {
     onComplete: setSelectedReportId,
     onMessage: setReportActionMessage, onError: setReportActionError,
   });
+  const [reportMonth, setReportMonth] = useState<string | null>(null);
+  const [isFlowReviewOpen, setIsFlowReviewOpen] = useState(false);
+  const selectedReportMonth = reportMonth ?? currentMonthPeriod.key;
+  const flowReview = useMonthlyFlowReview(selectedReportMonth, REPORT_V2_UI_ENABLED && isFlowReviewOpen);
   const generatingPeriodicReport = monthlyGeneration.running ? 'monthly'
     : quarterlyGeneration.running ? 'quarterly' : null;
 
@@ -485,7 +493,7 @@ export function AnalysisPage() {
   async function handleGenerateMonthlyAnalysisReport() {
     setAnalysisError(null);
     setAnalysisSuccess(null);
-    await monthlyGeneration.start();
+    await monthlyGeneration.start(REPORT_V2_UI_ENABLED ? { reportVersion: 2, month: selectedReportMonth } : undefined);
   }
 
   async function handleGenerateQuarterlyReport() {
@@ -597,11 +605,17 @@ export function AnalysisPage() {
       return;
     }
 
-    void navigator.clipboard.writeText(currentResponse);
+    void navigator.clipboard.writeText(
+      REPORT_V2_UI_ENABLED && isMonthlyTab && selectedMonthlyAnalysisForResponse
+        ? buildMonthlyCopyText(selectedMonthlyAnalysisForResponse, displayCurrency)
+        : currentResponse,
+    );
     setAnalysisSuccess('已複製目前內容。');
   }
 
-  const monthlyStatusText = hasCurrentMonthAnalysis
+  const monthlyStatusText = REPORT_V2_UI_ENABLED
+    ? '新版月報會另存新版本，原有月報保留不變。'
+    : hasCurrentMonthAnalysis
     ? '本月月報已生成，可隨時重新生成。' : '可隨時生成上一個完整月份嘅月報。';
   const quarterlyStatusText = currentQuarterReport
     ? '本季季報已生成，可隨時重新生成。' : '可隨時生成上一個完整季度嘅季報。';
@@ -628,6 +642,20 @@ export function AnalysisPage() {
           })}
         </div>
 
+        {REPORT_V2_UI_ENABLED && isMonthlyTab ? (
+          <div className="report-v2-controls">
+            <label className="form-field">
+              <span>報告月份</span>
+              <select value={selectedReportMonth} onChange={(event) => setReportMonth(event.target.value)} disabled={generatingPeriodicReport !== null}>
+                {listCompletedReportMonths(currentTime).map((month) => <option key={month.value} value={month.value}>{month.label}</option>)}
+              </select>
+            </label>
+            <button className="button button-secondary" type="button" aria-expanded={isFlowReviewOpen} onClick={() => setIsFlowReviewOpen((open) => !open)}>
+              {isFlowReviewOpen ? '收起流水核對' : '核對資金流水'}
+            </button>
+          </div>
+        ) : null}
+
         <div className="analysis-generate-strip">
           <p className="status-message">
             {isMonthlyTab ? monthlyStatusText : quarterlyStatusText}
@@ -641,7 +669,7 @@ export function AnalysisPage() {
             >
               {generatingPeriodicReport === 'monthly'
                 ? '生成中...'
-                : hasCurrentMonthAnalysis
+                : hasCurrentMonthAnalysis && !REPORT_V2_UI_ENABLED
                   ? '重新生成月報'
                   : '生成月報'}
             </button>
@@ -683,13 +711,17 @@ export function AnalysisPage() {
       ) : null}
       {isEmpty && isMonthlyTab ? <p className="status-message">尚未有可分析資產</p> : null}
 
+      {REPORT_V2_UI_ENABLED && isMonthlyTab && isFlowReviewOpen ? (
+        <MonthlyFlowReviewPanel view={flowReview.view} busy={flowReview.busy} error={flowReview.error} onReload={flowReview.reload} onChange={flowReview.change} />
+      ) : null}
+
       <div id="stored-reports">
         {isMonthlyTab ? (
           <MonthlyReportPanel
           monthlyAnalysisSessions={monthlyAnalysisSessions}
           selectedMonthlyAnalysisId={selectedMonthlyAnalysisId}
           displayCurrency={displayCurrency}
-          assetCount={holdings.length}
+          reportV2Enabled={REPORT_V2_UI_ENABLED}
           canGenerateCurrentMonthAnalysis={canGenerateCurrentMonthAnalysis}
           deletingMonthlyAnalysisId={deletingMonthlyAnalysisId}
           onDeleteMonthlyAnalysisReport={(session) => void handleDeleteMonthlyAnalysisReport(session)}

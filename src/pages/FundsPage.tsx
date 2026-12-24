@@ -17,6 +17,9 @@ import { useAccountPrincipals } from '../hooks/useAccountPrincipals';
 import { useDisplayCurrency } from '../hooks/useDisplayCurrency';
 import { usePortfolioAccess } from '../hooks/usePortfolioAccess';
 import { useTopBar, type TopBarConfig } from '../layout/TopBarContext';
+import { flowClassificationOptions } from '../components/analysis/MonthlyFlowReviewPanel';
+import { REPORT_V2_UI_ENABLED } from '../lib/reportV2Flag';
+import type { FlowClassification } from '../types/reportV2';
 import type {
   AccountCashFlowEntry,
   AccountCashFlowType,
@@ -56,6 +59,9 @@ export function FundsPage() {
   const [displayCurrency, setDisplayCurrency] = useDisplayCurrency();
   const [date, setDate] = useState(() => getHongKongDateKey());
   const [note, setNote] = useState('');
+  const [effectiveTime, setEffectiveTime] = useState('');
+  const [classification, setClassification] = useState<FlowClassification | ''>('');
+  const [transferGroupId, setTransferGroupId] = useState('');
   const [isSaving, setIsSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saveSuccess, setSaveSuccess] = useState<string | null>(null);
@@ -158,10 +164,16 @@ export function FundsPage() {
         currency: currency.trim().toUpperCase() || 'HKD',
         date,
         note: note.trim() || undefined,
+        ...(REPORT_V2_UI_ENABLED ? {
+          effectiveAt: effectiveTime ? `${date}T${effectiveTime}:00+08:00` : undefined,
+          classification: classification || undefined,
+          transferGroupId: transferGroupId.trim() || undefined,
+        } : {}),
       });
 
       setAmount('');
       setNote('');
+      setEffectiveTime('');
       setSaveSuccess('資金流水已新增。');
     } catch (error) {
       setSaveError(
@@ -321,6 +333,26 @@ export function FundsPage() {
               placeholder="例如 四月加倉入金"
             />
           </label>
+
+          {REPORT_V2_UI_ENABLED ? (
+            <>
+              <label className="form-field">
+                <span>入帳時間（香港，選填）</span>
+                <input type="time" value={effectiveTime} onChange={(event) => setEffectiveTime(event.target.value)} disabled={isSaving} />
+              </label>
+              <label className="form-field">
+                <span>性質（選填）</span>
+                <select value={classification} onChange={(event) => setClassification(event.target.value as FlowClassification | '')} disabled={isSaving}>
+                  <option value="">按類型判斷</option>
+                  {flowClassificationOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+                </select>
+              </label>
+              <label className="form-field">
+                <span>轉帳配對編號（選填）</span>
+                <input value={transferGroupId} onChange={(event) => setTransferGroupId(event.target.value)} disabled={isSaving} placeholder="轉出及轉入填相同編號" />
+              </label>
+            </>
+          ) : null}
         </div>
 
         <div className="form-actions">

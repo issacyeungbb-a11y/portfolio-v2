@@ -136,6 +136,10 @@ export async function createAccountCashFlow(
     currency: normalizedCurrency,
     date: entry.date,
     note: entry.note?.trim() || '',
+    // 只在有填寫時寫入，未啟用新版月報時文件欄位與以往相同。
+    ...(entry.effectiveAt ? { effectiveAt: entry.effectiveAt } : {}),
+    ...(entry.classification ? { classification: entry.classification } : {}),
+    ...(entry.transferGroupId?.trim() ? { transferGroupId: entry.transferGroupId.trim() } : {}),
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   });
