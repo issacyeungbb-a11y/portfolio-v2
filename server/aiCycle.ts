@@ -336,7 +336,7 @@ export async function createAiCycleDependencies(readHoldings: AiCycleDependencie
       const [{ analyzeWithClaude }, { CLAUDE_ANALYZE_MODEL }] = await Promise.all([
         import('./analyzePortfolio.js'), import('./analysisModels.js'),
       ]);
-      const model = CLAUDE_ANALYZE_MODEL as 'claude-opus-5-5';
+      const model = CLAUDE_ANALYZE_MODEL as 'claude-opus-5-6';
       return { text: await analyzeWithClaude(systemPrompt, userPrompt, model, ANALYSIS_MAX_TOKENS, ANALYSIS_TIMEOUT_MS), model };
     },
     now: () => new Date(),

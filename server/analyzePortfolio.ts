@@ -64,7 +64,7 @@ function getGeminiAnalyzeModel(requestedModel: PortfolioAnalysisModel) {
 
 function getClaudeAnalyzeModel() {
   const model = process.env.CLAUDE_ANALYZE_MODEL?.trim() || CLAUDE_ANALYZE_MODEL;
-  return model === 'claude-opus-5-5' ? model : CLAUDE_ANALYZE_MODEL;
+  return model === 'claude-opus-5-6' ? model : CLAUDE_ANALYZE_MODEL;
 }
 
 function getGeminiApiKey() {
@@ -116,9 +116,9 @@ function sanitizeNumber(value: unknown) {
 }
 
 function sanitizeAnalysisModel(value: unknown): PortfolioAnalysisModel | null {
-  // 舊版前端仍可能送出 claude-opus-5，統一升級到 Opus 5.5
-  if (value === 'claude-opus-5') {
-    return 'claude-opus-5-5';
+  // 舊版前端仍可能送出 claude-opus-5 或 claude-opus-5-5，統一升級到 Opus 5.6
+  if (value === 'claude-opus-5' || value === 'claude-opus-5-5') {
+    return 'claude-opus-5-6';
   }
   if (isValidAnalysisModel(value)) {
     return value;
@@ -1862,7 +1862,7 @@ async function analyzeWithGemini(
 export async function analyzeWithClaude(
   systemPrompt: string,
   userPrompt: string,
-  model: Extract<PortfolioAnalysisModel, 'claude-opus-5-5'>,
+  model: Extract<PortfolioAnalysisModel, 'claude-opus-5-6'>,
   maxTokens = 1800,
   timeoutMs = CLAUDE_ANALYSIS_TIMEOUT_MS,
   fetchResponse: typeof fetch = fetch,
@@ -2276,7 +2276,7 @@ export async function runPortfolioAnalysisRequest(
       ? getGeneralQuestionMaxTokens(intent)
       : getDefaultAnalysisMaxTokens(request.category));
   const resolvedModel =
-    request.analysisModel === 'claude-opus-5-5'
+    request.analysisModel === 'claude-opus-5-6'
       ? getClaudeAnalyzeModel()
       : getGeminiAnalyzeModel(request.analysisModel);
 
@@ -2288,7 +2288,7 @@ export async function runPortfolioAnalysisRequest(
         ? await (options?.testHooks?.analyzeWithClaude ?? analyzeWithClaude)(
             systemPrompt,
             userPrompt,
-            resolvedModel as 'claude-opus-5-5',
+            resolvedModel as 'claude-opus-5-6',
             resolvedMaxTokens,
             options?.modelTimeoutMs,
           )
@@ -2329,7 +2329,7 @@ export async function runPortfolioAnalysisRequest(
             ? await (options?.testHooks?.analyzeWithClaude ?? analyzeWithClaude)(
                 systemPrompt,
                 rewritePrompt,
-                resolvedModel as 'claude-opus-5-5',
+                resolvedModel as 'claude-opus-5-6',
                 resolvedMaxTokens,
                 QUALITY_REWRITE_TIMEOUT_MS,
               )
