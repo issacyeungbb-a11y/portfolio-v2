@@ -100,23 +100,23 @@ test('intentNeedsExternalSearch returns boolean for all intents', () => {
 });
 
 // ---------------------------------------------------------------------------
-// 5 & 6. Model validation — gemini-3.1-pro-preview and claude-opus-5-5
+// 5 & 6. Model validation — gemini-3.1-pro-preview and claude-opus-5-6
 // ---------------------------------------------------------------------------
 
 test('isValidAnalysisModel: gemini-3.1-pro-preview is valid', () => {
   assert.equal(isValidAnalysisModel('gemini-3.1-pro-preview'), true);
 });
 
-test('isValidAnalysisModel: claude-opus-5-5 is valid', () => {
-  assert.equal(isValidAnalysisModel('claude-opus-5-5'), true);
+test('isValidAnalysisModel: claude-opus-5-6 is valid', () => {
+  assert.equal(isValidAnalysisModel('claude-opus-5-6'), true);
 });
 
 test('GEMINI_ANALYZE_MODEL defaults to gemini-3.1-pro-preview', () => {
   assert.equal(readModelDefaults()[0], 'gemini-3.1-pro-preview');
 });
 
-test('CLAUDE_ANALYZE_MODEL defaults to claude-opus-5-5', () => {
-  assert.equal(readModelDefaults()[1], 'claude-opus-5-5');
+test('CLAUDE_ANALYZE_MODEL defaults to claude-opus-5-6', () => {
+  assert.equal(readModelDefaults()[1], 'claude-opus-5-6');
 });
 
 // ---------------------------------------------------------------------------
@@ -141,8 +141,8 @@ test('MODEL_REGISTRY: gemini-3.1-pro-preview has provider and label', () => {
   assert.ok(entry.label.length > 0);
 });
 
-test('MODEL_REGISTRY: claude-opus-5-5 has provider and label', () => {
-  const entry = MODEL_REGISTRY['claude-opus-5-5'];
+test('MODEL_REGISTRY: claude-opus-5-6 has provider and label', () => {
+  const entry = MODEL_REGISTRY['claude-opus-5-6'];
   assert.equal(entry.provider, 'anthropic');
   assert.ok(entry.label.length > 0);
 });
