@@ -1,7 +1,7 @@
 import type { ReportFactsV2, ReportV2Issue } from '../../types/reportV2';
 import type { RuleResult } from '../../types/reportV2Phase3';
 import type { ActionStatus, ActionThreshold, ActionUpdate, ReportV2Actions, ReportV2Evidence, TrackedAction, UserAction } from '../../types/reportV2Phase4';
-import { macroAttributionAllowed } from './evidence.js';
+import { compareTime, macroAttributionAllowed } from './evidence.js';
 import { buildMonthPeriod, shiftMonth } from './period.js';
 import { formatRatio } from './present.js';
 import { formatFactor, metricLabel, ruleLimit } from './presentPhase3.js';
@@ -48,7 +48,7 @@ export function buildActions(input: {
   const adjacent = previous?.monthKey === shiftMonth(month, -1);
   const earlier = new Map((previous?.facts?.actions?.items ?? []).map((entry) => [entry.id, entry]));
   const updates = new Map<string, ActionUpdate>();
-  for (const update of [...(input.updates ?? [])].sort((left, right) => left.recordedAt.localeCompare(right.recordedAt))) {
+  for (const update of [...(input.updates ?? [])].sort((left, right) => compareTime(left.recordedAt, right.recordedAt))) {
     if (update.monthKey <= month) updates.set(update.actionId, update);
   }
   const make = (fields: Pick<TrackedAction, 'id' | 'kind' | 'text' | 'status'> & Partial<TrackedAction>): TrackedAction => {

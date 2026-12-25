@@ -49,7 +49,7 @@ function setup(options: { sources?: EvidenceSource[]; answers?: Array<(facts: Re
 const current = async (db: Parameters<typeof withPhase4>[1]) => withPhase4((await getMonthlyFlowReviewView('2026-11', { db, now })).facts, db);
 const simple = (facts: ReportFactsV2) => {
   const line = (text: string, factIds: string[] = []) => ({ text, factIds, evidenceIds: [] as string[] });
-  return { summary: [line('流水未核實，暫不判斷盈虧。')], changes: [line('淨資產變化為 {{fact:balances.assetChange}}，包含出入金。', ['balances.assetChange'])], health: [line('集中程度偏高。')],
+  return { summary: [line(facts.flows.status === 'verified' ? '流水已核實。' : '流水未核實，暫不判斷盈虧。')], changes: [line('淨資產變化為 {{fact:balances.assetChange}}，包含出入金。', ['balances.assetChange'])], health: [line('集中程度偏高。')],
     observations: facts.evidence!.items.length ? [{ ...line('利率仍影響成長股估值，盈利改善會推翻判斷。'), evidenceIds: [(facts.evidence!.items.find((entry) => entry.scope === 'rates_growth') ?? facts.evidence!.items[0]).id] }] : [], actions: [line('必須跟進：確認各帳戶流水。')] };
 };
 const confirm = async (db: Parameters<typeof withPhase4>[1]) => {

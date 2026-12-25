@@ -257,6 +257,20 @@ async function loadMonthlyFactsInput(monthKey, dependencies = {}) {
   };
   return { input, review, inherited, records, closingDocument: closing, marketNeeds };
 }
+function readThrough(db, transaction) {
+  const wrap = (target) => new Proxy(target, {
+    get(source, property) {
+      if (property === "get") return () => transaction.get(source);
+      const member = Reflect.get(source, property, source);
+      if (typeof member !== "function") return member;
+      return (...parameters) => {
+        const next = member.apply(source, parameters);
+        return ["collection", "doc", "where"].includes(String(property)) ? wrap(next) : next;
+      };
+    }
+  });
+  return { collection: (path) => wrap(db.collection(path)) };
+}
 const revisionRange = (db, monthKey) => reportPortfolioRef(db).collection("analysisSessions").where(FieldPath.documentId(), ">=", `monthly-${monthKey}-r`).where(FieldPath.documentId(), "<", `monthly-${monthKey}-r:`);
 function toRevisions(query) {
   return query.docs.map((entry) => {
@@ -444,6 +458,7 @@ export {
   parseMonth,
   readMonthlyReview,
   readPreviousReport,
+  readThrough,
   recordInvalidatedConfirmations,
   reportPortfolioRef,
   revisionRange,

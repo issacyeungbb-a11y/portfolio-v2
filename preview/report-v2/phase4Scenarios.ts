@@ -89,8 +89,8 @@ export function demoNarrative(facts: ReportFactsV2): Narrative {
   const line = (text: string, factIds: string[] = [], evidenceIds: string[] = []) => ({ text, factIds, evidenceIds });
   return {
     summary: [line('本月投資損益為 {{fact:performance.investmentResult}}，集中風險仍須留意。', ['performance.investmentResult'])],
-    changes: [line('期末淨資產為 {{fact:balances.closingNet}}，已核實的外部淨入金為 {{fact:flows.calendarFlow}}。', ['balances.closingNet', 'flows.calendarFlow'])],
-    health: [line('人工智能主題的警戒線為{{fact:riskRules.rule-demo-ai-limit}}，沿用已核准的門檻。', ['riskRules.rule-demo-ai-limit'])],
+    changes: [line(`期末淨資產為 {{fact:balances.closingNet}}，${facts.flows.status === 'verified' ? '已核實' : '尚未核實'}的外部淨入金為 {{fact:flows.calendarFlow}}。`, ['balances.closingNet', 'flows.calendarFlow'])],
+    health: [line(`人工智能主題的警戒線為{{fact:riskRules.rule-demo-ai-limit}}${facts.risk?.rules.some((entry) => entry.previous) ? '' : '，沿用已核准的門檻'}。`, ['riskRules.rule-demo-ai-limit'])],
     observations: [
       ...(rate ? [line(`十年期國債收益率為 {{fact:macro.${rate}}}，屬成長股估值的背景。假設盈利不變，收益率回升會推翻這項判斷。`, [`macro.${rate}`], [rate])] : [line('宏觀資料未取得，不作市場歸因。', ['macro.range'])]),
       line('示範智能晶片的基準情境只屬使用者假設，主要客戶減少訂單會推翻判斷。', ['research.DEMO-AI-base']),

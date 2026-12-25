@@ -291,6 +291,31 @@ await check('第四階段：同一排程同時執行只存一份證據及月報�
   assert.deepEqual(await Promise.all(protectedPaths.map(read)), before);
   for (const date of ['2026-07-01', '2026-08-01']) await app.collection('portfolioSnapshots').doc(`daily-${date}`).delete();
 });
+await check('第四階段：舊工作等候模型期間補錄入金，較新工作先保存；舊工作返回後不會把過時內容存為最新版，資料持續改變則停止', async () => {
+  const month = '2026-06';
+  const put = (date: string, price: number) => app.collection('portfolioSnapshots').doc(`daily-${date}`).set({
+    date, capturedAt: Timestamp.fromMillis(Date.parse(`${date}T06:00:05+08:00`)), holdings: [holding('p4', 'DEMO-P4', 'stock', 'Futu', 'USD', 10, price)], fxRatesUsed: { USD: 7.8, JPY: 0.052, HKD: 1 }, fxSource: 'live',
+  });
+  await put('2026-06-01', 100); await put('2026-07-01', 110);
+  const late = app.collection('accountCashFlows').doc('p4-stale');
+  const deposit = (amount: number) => late.set({ accountSource: 'Futu', type: 'deposit', amount, currency: 'HKD', date: '2026-06-20' });
+  const slow = (change: (calls: number) => Promise<unknown>) => {
+    let calls = 0;
+    return { ...dependencies, analyze: async (input: Record<string, unknown>) => { calls += 1; await change(calls); return { ...input, provider: 'anthropic', model: 'demo-model', answer: '示範正文', generatedAt: '2026-12-02T02:01:00.000Z' }; } } as unknown as typeof dependencies;
+  };
+  const ids = async () => (await sessions()).filter((id) => id.startsWith(`monthly-${month}-r`));
+  const old = await runMonthlyReportV2(month, 'stale-old', slow(async (calls) => { if (calls === 1) { await deposit(500); await runMonthlyReportV2(month, 'stale-new', dependencies); } }));
+  assert.deepEqual([old.sessionDocId, old.created, await ids()], [`monthly-${month}-r0001`, false, [`monthly-${month}-r0001`]]);
+  const view = await getMonthlyFlowReviewView(month, { db, now });
+  const kept = (await app.collection('analysisSessions').doc(`monthly-${month}-r0001`).get()).data()!.reportFactsPayload.v2;
+  assert.ok(kept.flows.entries.some((entry: { id: string }) => entry.id === 'p4-stale'));
+  assert.deepEqual([view.reportOutdated, kept.flows.calendarNetExternalHKD], [false, view.facts.flows.calendarNetExternalHKD]);
+  await deposit(600);
+  await assert.rejects(runMonthlyReportV2(month, 'stale-again', slow((calls) => deposit(600 + calls))), /過時的工作已停止/);
+  assert.deepEqual(await ids(), [`monthly-${month}-r0001`]);
+  await late.delete();
+  for (const date of ['2026-06-01', '2026-07-01']) await app.collection('portfolioSnapshots').doc(`daily-${date}`).delete();
+});
 await check('全程沒有改動原始流水、快照、加密紀錄、持倉及舊版月報', async () => {
   assert.deepEqual(await Promise.all(protectedPaths.map(read)), original);
   assert.equal(JSON.stringify((await app.collection('analysisSessions').doc('monthly-2026-11').get()).data()), legacyReport);

@@ -23,6 +23,12 @@ export function publicationRange(publishedAt: string | null): { earliest: number
   return { earliest: utc - 14 * HOUR_MS, latest: utc + 36 * HOUR_MS };
 }
 
+/** 比較實際時刻，不比較文字；只有日期者按最遲可能時刻計算。相同時刻時結果為零。 */
+export function compareTime(left: string, right: string): number {
+  const [first, second] = [publicationRange(left)?.latest, publicationRange(right)?.latest];
+  return first === undefined || second === undefined ? Number(first !== undefined) - Number(second !== undefined) : first - second;
+}
+
 /** 外來文字只作資料：除去換行、控制字元及大括號，令其不可冒充事實編號，並限制長度。 */
 export const plainText = (value: string, max: number) => value.replace(/[\p{Cc}\p{Cf}{}]+/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
 
@@ -90,7 +96,7 @@ export function buildEvidence(input: {
     if (!found[verdict].has(id)) found[verdict].set(id, { ...item, id, publishedAt: item.publishedAt!, holdings: affectedHoldings(item.scope, input.facts) });
   }
   const order = (left: EvidenceItem, right: EvidenceItem) => MACRO_SCOPES.indexOf(left.scope as MacroScope) - MACRO_SCOPES.indexOf(right.scope as MacroScope)
-    || left.publishedAt.localeCompare(right.publishedAt) || left.id.localeCompare(right.id);
+    || compareTime(left.publishedAt, right.publishedAt) || left.id.localeCompare(right.id);
   const items = [...found.usable.values()].sort(order);
   const scopes = MACRO_SCOPES.map((scope) => {
     if (items.some((entry) => entry.scope === scope)) return { scope, status: 'available' as const, reasons: [] };

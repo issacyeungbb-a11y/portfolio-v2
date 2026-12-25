@@ -1,4 +1,4 @@
-import { FieldPath, type Firestore } from 'firebase-admin/firestore';
+import { FieldPath, type DocumentReference, type Firestore, type Transaction } from 'firebase-admin/firestore';
 import { getFirebaseAdminDb } from './firebaseAdmin.js';
 import { buildMonthlyFactsV2 } from '../src/lib/reportV2/buildFacts.js';
 import { applyFlowAnnotations } from '../src/lib/reportV2/flows.js';
@@ -278,6 +278,22 @@ export async function loadMonthlyFactsInput(monthKey: string, dependencies: Repo
     trades,
   };
   return { input, review, inherited, records, closingDocument: closing, marketNeeds };
+}
+
+/** 把讀取改為經同一交易進行，令保存前的核對與寫入屬同一時點；期間如有改動，資料庫會重做或拒絕整個交易。 */
+export function readThrough(db: Firestore, transaction: Transaction): Firestore {
+  const wrap = <T extends object>(target: T): T => new Proxy(target, {
+    get(source, property) {
+      if (property === 'get') return () => transaction.get(source as unknown as DocumentReference);
+      const member = Reflect.get(source, property, source) as unknown;
+      if (typeof member !== 'function') return member;
+      return (...parameters: unknown[]) => {
+        const next = member.apply(source, parameters) as unknown;
+        return ['collection', 'doc', 'where'].includes(String(property)) ? wrap(next as object) : next;
+      };
+    },
+  });
+  return { collection: (path: string) => wrap(db.collection(path)) } as unknown as Firestore;
 }
 
 export interface SavedRevision { id: string; revision: number; inputDigest?: string; contextDigest?: string; isTimeoutFallback: boolean; facts?: ReportFactsV2 }

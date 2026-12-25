@@ -1,7 +1,9 @@
 import type { DisplayCurrency } from '../../types/portfolio';
 import type { ReportFactsV2 } from '../../types/reportV2';
 import type { Narrative, NarrativeField, NarrativeItem } from '../../types/reportV2Phase4';
+import { buildFactNames, checkClaims, hasReserved, type ClaimProblem } from './claims.js';
 import { macroAttributionAllowed } from './evidence.js';
+import { hongKongDate, parseInstant } from './period.js';
 import { buildAssetSections, buildReportSections, formatRatio, presentHKD, type ReportV2Section } from './present.js';
 
 export const NARRATIVE_FIELDS: Array<{ field: NarrativeField; title: string; min: number; max: number }> = [
@@ -10,7 +12,8 @@ export const NARRATIVE_FIELDS: Array<{ field: NarrativeField; title: string; min
 ];
 const MAX_ITEM_LENGTH = 400;
 const typeLabels: Record<string, string> = { stock: '股票', etf: '基金', bond: '債券', crypto: '加密貨幣', cash: '現金' };
-const TOKEN = /\{\{fact:([^{}]+)\}\}/g;
+/** 「fact」只填入數值；「line」由系統填入名稱及數值，成為完整句子。 */
+const TOKEN = /\{\{(?:fact|line):([^{}]+)\}\}/g;
 
 export interface Fact { id: string; label: string; text: string }
 export interface FactCatalog { sections: Array<{ title: string; facts: Array<Fact & { note?: string }> }>; byId: Map<string, Fact> }
@@ -40,8 +43,16 @@ export function buildFactCatalog(facts: ReportFactsV2, currency: DisplayCurrency
   };
 }
 
+/** 由系統產生的句子：名稱及數值同取自一項事實，不會錯配。 */
+function factSentence({ id, label, text }: Fact): string {
+  if (/^(?:macro|company)\.E-/.test(id) && text === '已公佈') return `「${label}」已公佈`;
+  return /^(?:riskRules|tracking)\./.test(id) ? `「${label}」的狀態為${text}` : `${label}為 ${text}`;
+}
 export const renderText = (text: string, facts: ReportFactsV2, currency: DisplayCurrency, catalog = buildFactCatalog(facts, currency)) =>
-  text.replace(TOKEN, (_all, id: string) => catalog.byId.get(id.trim())?.text ?? '〔資料已移除〕');
+  text.replace(TOKEN, (all, id: string) => {
+    const fact = catalog.byId.get(id.trim());
+    return !fact ? '〔資料已移除〕' : all.startsWith('{{line:') ? factSentence(fact) : fact.text;
+  });
 
 const parse = (answer: string): unknown => {
   const text = answer.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
@@ -73,24 +84,28 @@ const ORDER = /(?:立即|馬上|即時|即刻|應當|應該|應|必須|務必|�
 const IMPERATIVE = new RegExp(`^\\s*(?:必須跟進|可以考慮)?[：:]?\\s*(?:${TRADE})(?!成交|紀錄|金額|貢獻|的|後|及|與)`);
 const THRESHOLD_EDIT = /(?:改|調|放寬|收緊|提高|降低)[^，。；]{0,8}(?:門檻|警戒線|上限|下限)|(?:門檻|警戒線|上限|下限)[^，。；]{0,8}(?:改為|改成|調低|調高|下調|上調|放寬|收緊|提高至|降低至)/;
 
-export type NarrativeCheck = { ok: true; narrative: Narrative } | { ok: false; problems: string[] };
+/** clauses 為未獲採用的分句，只用於即時要求模型修正，不會保存或寫入日誌。 */
+export type NarrativeCheck = { ok: true; narrative: Narrative } | { ok: false; problems: string[]; clauses?: ClaimProblem[] };
 
 /**
  * 驗證模型輸出。任何未知編號、自行填寫的數字、失效證據、與事實相反的說法、
  * 沒有證據的市場歸因、門檻改寫或交易指令，均令整份輸出不獲採用。
+ * 其後再逐句解讀：每句均須歸入可核對的說法，並與所引數字的用途、證據內容及系統狀態相符。
  */
 export function validateNarrative(answer: string, facts: ReportFactsV2): NarrativeCheck {
   const problems = new Set<string>();
   const value = parse(answer);
   if (!isRecord(value) || Object.keys(value).length !== NARRATIVE_FIELDS.length || NARRATIVE_FIELDS.some(({ field }) => !Array.isArray(value[field]))) return { ok: false, problems: ['invalid_structure'] };
   const catalog = buildFactCatalog(facts, 'HKD');
+  const names = buildFactNames(catalog);
+  const rejected: ClaimProblem[] = [];
   const usable = new Set((facts.evidence?.items ?? []).map((entry) => entry.id));
   const expired = new Set((facts.evidence?.supplements ?? []).map((entry) => entry.id));
   const macroItems = new Set((facts.evidence?.items ?? []).filter((entry) => entry.scope !== 'company').map((entry) => entry.id));
   // 代號及名稱本身可以含有數字；只有完整寫出才略過，前後如接有數字、小數點或百分號則不略過。
-  const names = [...new Set([...facts.holdings.flatMap((entry) => [entry.ticker, entry.name]), ...(facts.risk?.underlyings ?? []).flatMap((entry) => [entry.ticker, entry.name]), '標普 500', '標普500', '納指 100', '納指100', '納斯達克 100', '納斯達克100'])]
+  const codes = [...new Set([...facts.holdings.flatMap((entry) => [entry.ticker, entry.name]), ...(facts.risk?.underlyings ?? []).flatMap((entry) => [entry.ticker, entry.name]), '標普 500', '標普500', '納指 100', '納指100', '納斯達克 100', '納斯達克100'])]
     .filter((name) => /[0-9]/.test(name) && !/^[0-9]{1,3}$/.test(name)).sort((left, right) => right.length - left.length);
-  const known = names.length ? new RegExp(`(?<![0-9.,%$])(?:${names.map(escape).join('|')})(?![0-9%％]|[.,][0-9]|\\s*(?:萬|億|港元|美元|元|成|倍))`, 'g') : null;
+  const known = codes.length ? new RegExp(`(?<![0-9.,%$])(?:${codes.map(escape).join('|')})(?![0-9%％]|[.,][0-9]|\\s*(?:萬|億|港元|美元|元|成|倍))`, 'g') : null;
   const triggered = new Set([
     ...(facts.risk?.rules ?? []).filter((rule) => rule.status === 'triggered').map((rule) => `riskRules.rule-${rule.ruleId}`),
     ...(facts.actions?.items ?? []).filter((entry) => entry.status === 'triggered').map((entry) => `tracking.${entry.id}`),
@@ -109,6 +124,7 @@ export function validateNarrative(answer: string, facts: ReportFactsV2): Narrati
   const check = (raw: unknown): NarrativeItem | null => {
     if (!isRecord(raw) || Object.keys(raw).length !== 3 || typeof raw.text !== 'string' || !raw.text.trim() || !isIds(raw.factIds) || !isIds(raw.evidenceIds)) { problems.add('invalid_structure'); return null; }
     const item: NarrativeItem = { text: raw.text.trim(), factIds: raw.factIds, evidenceIds: raw.evidenceIds };
+    if (hasReserved(item.text)) { problems.add('invalid_structure'); return null; }
     const used = [...item.text.matchAll(TOKEN)].map((match) => match[1]);
     if ([...item.factIds, ...used].some((id) => !catalog.byId.has(id))) problems.add('unknown_fact');
     if (used.some((id) => !item.factIds.includes(id))) problems.add('fact_not_listed');
@@ -155,6 +171,10 @@ export function validateNarrative(answer: string, facts: ReportFactsV2): Narrati
       if (!supported && (CAUSE.test(sentence) || claims.some((clause) => EVENT.test(clause) && !HYPOTHETICAL.test(clause)))) problems.add('macro_without_evidence');
     }
     if (!macroAttributionAllowed(facts.evidence) && /(?:因為|由於|受|歸因於)[^。；]{0,12}市場/.test(bare) && !deniesMacro(bare)) problems.add('macro_without_evidence');
+    // 編號無效時，無從核對說法與內容是否相符，只報告編號問題。
+    if ([...item.factIds, ...used].every((id) => catalog.byId.has(id)) && item.evidenceIds.every((id) => usable.has(id))) {
+      for (const entry of checkClaims(item, facts, catalog, names)) { problems.add(entry.code); rejected.push(entry); }
+    }
     return item;
   };
 
@@ -165,8 +185,11 @@ export function validateNarrative(answer: string, facts: ReportFactsV2): Narrati
     narrative[field] = list.slice(0, 20).flatMap((entry) => { const item = check(entry); return item ? [item] : []; });
   }
   if (narrative.observations.some((entry) => !entry.factIds.length && !entry.evidenceIds.length)) problems.add('observation_without_support');
-  return problems.size ? { ok: false, problems: [...problems].sort() } : { ok: true, narrative };
+  return problems.size ? { ok: false, problems: [...problems].sort(), ...(rejected.length ? { clauses: rejected } : {}) } : { ok: true, narrative };
 }
+
+/** 有時間者一律以香港日期顯示，與證據表一致；只有日期者照錄。 */
+const publishedOn = (value: string) => { const at = parseInstant(value); return at === null ? value.slice(0, 10) : hongKongDate(at); };
 
 /** 由系統填入數值、幣別及來源，組成五段正文。 */
 export function renderNarrative(narrative: Narrative, facts: ReportFactsV2, currency: DisplayCurrency): string {
@@ -174,7 +197,7 @@ export function renderNarrative(narrative: Narrative, facts: ReportFactsV2, curr
   const evidence = new Map((facts.evidence?.items ?? []).map((entry) => [entry.id, entry]));
   return NARRATIVE_FIELDS.map(({ field, title }) => {
     const lines = narrative[field].map((item, index) => {
-      const sources = item.evidenceIds.flatMap((id) => { const found = evidence.get(id); return found ? [`${found.sourceName}，${found.publishedAt.slice(0, 10)} 發佈，${id}`] : []; });
+      const sources = item.evidenceIds.flatMap((id) => { const found = evidence.get(id); return found ? [`${found.sourceName}，${publishedOn(found.publishedAt)} 發佈，${id}`] : []; });
       return `${field === 'summary' ? '' : field === 'observations' ? `${index + 1}. ` : '- '}${renderText(item.text, facts, currency, catalog)}${sources.length ? `〔證據：${sources.join('；')}〕` : ''}`;
     });
     return [`【${title}】`, ...(lines.length ? lines : ['（證據不足，本月沒有重點觀察。）'])].join('\n');

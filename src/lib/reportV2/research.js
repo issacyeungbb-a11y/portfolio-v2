@@ -1,5 +1,5 @@
 import { absolute, decimal, divide, multiply, ONE, parseDecimal, toText, ZERO } from "./decimal.js";
-import { classifyEvidence, evidenceId } from "./evidence.js";
+import { classifyEvidence, compareTime, evidenceId } from "./evidence.js";
 import { riskKey } from "./exposure.js";
 import { DAY_MS, parseInstant } from "./period.js";
 const SCENARIOS = ["bear", "base", "bull"];
@@ -62,7 +62,7 @@ function buildResearch(records, facts, startMs, cutoffMs) {
       excluded.push({ ticker, reasons: ["research_not_held"] });
       continue;
     }
-    const known = entries.filter((entry) => classifyEvidence(researchEvidence(entry, holding.name), startMs, cutoffMs) === "usable").sort((left, right) => left.report.publishedAt.localeCompare(right.report.publishedAt) || left.recordedAt.localeCompare(right.recordedAt));
+    const known = entries.filter((entry) => classifyEvidence(researchEvidence(entry, holding.name), startMs, cutoffMs) === "usable").sort((left, right) => compareTime(left.report.publishedAt, right.report.publishedAt) || compareTime(left.recordedAt, right.recordedAt) || left.id.localeCompare(right.id));
     const record = known.at(-1);
     if (!record) {
       excluded.push({ ticker, reasons: ["research_not_published"] });

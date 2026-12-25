@@ -135,7 +135,7 @@ test('生成流程：外部搜尋不收流水、帳戶、成本及備註；舊�
   } as unknown as Parameters<typeof runMonthlyReportV2>[2];
   const first = await runMonthlyReportV2('2026-11', 'job-1', dependencies);
   assert.equal(first.sessionDocId, 'monthly-2026-11-r0001');
-  assert.equal(deadline, now() + 270_000);
+  assert.deepEqual([deadline, searched], [undefined, '']);
   for (const secret of ['1234.56', 'private-ledger-id', '私人備註內容', 'Futu', '54.321', '777', '110']) assert.ok(!searched.includes(secret), `搜尋參數含有 ${secret}`);
   assert.equal((await runMonthlyReportV2('2026-11', 'job-2', dependencies)).created, false);
   assert.equal(calls, 1);

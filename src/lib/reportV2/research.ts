@@ -1,7 +1,7 @@
 import type { ReportFactsV2 } from '../../types/reportV2';
 import type { RawEvidence, ReportV2Research, ResearchRecord, ResearchResult, ResearchScenario, ResearchScenarioResult, ScenarioName } from '../../types/reportV2Phase4';
 import { absolute, decimal, divide, multiply, ONE, parseDecimal, toText, ZERO, type Decimal } from './decimal.js';
-import { classifyEvidence, evidenceId } from './evidence.js';
+import { classifyEvidence, compareTime, evidenceId } from './evidence.js';
 import { riskKey } from './exposure.js';
 import { DAY_MS, parseInstant } from './period.js';
 
@@ -64,7 +64,7 @@ export function buildResearch(records: ResearchRecord[], facts: Pick<ReportFacts
     const holding = facts.holdings.find((entry) => riskKey(entry) === key);
     if (!holding) { excluded.push({ ticker, reasons: ['research_not_held'] }); continue; }
     const known = entries.filter((entry) => classifyEvidence(researchEvidence(entry, holding.name), startMs, cutoffMs) === 'usable')
-      .sort((left, right) => left.report.publishedAt.localeCompare(right.report.publishedAt) || left.recordedAt.localeCompare(right.recordedAt));
+      .sort((left, right) => compareTime(left.report.publishedAt, right.report.publishedAt) || compareTime(left.recordedAt, right.recordedAt) || left.id.localeCompare(right.id));
     const record = known.at(-1);
     if (!record) { excluded.push({ ticker, reasons: ['research_not_published'] }); continue; }
     const published = parseInstant(record.report.publishedAt) ?? Date.parse(`${record.report.publishedAt}T00:00:00Z`);

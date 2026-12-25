@@ -1,4 +1,6 @@
+import { buildFactNames, checkClaims, hasReserved } from "./claims.js";
 import { macroAttributionAllowed } from "./evidence.js";
+import { hongKongDate, parseInstant } from "./period.js";
 import { buildAssetSections, buildReportSections, formatRatio, presentHKD } from "./present.js";
 const NARRATIVE_FIELDS = [
   { field: "summary", title: "\u672C\u6708\u4E00\u53E5\u7E3D\u7D50", min: 1, max: 1 },
@@ -9,7 +11,7 @@ const NARRATIVE_FIELDS = [
 ];
 const MAX_ITEM_LENGTH = 400;
 const typeLabels = { stock: "\u80A1\u7968", etf: "\u57FA\u91D1", bond: "\u50B5\u5238", crypto: "\u52A0\u5BC6\u8CA8\u5E63", cash: "\u73FE\u91D1" };
-const TOKEN = /\{\{fact:([^{}]+)\}\}/g;
+const TOKEN = /\{\{(?:fact|line):([^{}]+)\}\}/g;
 function buildFactCatalog(facts, currency) {
   const rates = facts.balances.closing?.fxRates ?? facts.balances.opening?.fxRates ?? { HKD: "1" };
   const money = (value) => presentHKD(value, currency, rates, {});
@@ -38,7 +40,14 @@ function buildFactCatalog(facts, currency) {
     }))
   };
 }
-const renderText = (text, facts, currency, catalog = buildFactCatalog(facts, currency)) => text.replace(TOKEN, (_all, id) => catalog.byId.get(id.trim())?.text ?? "\u3014\u8CC7\u6599\u5DF2\u79FB\u9664\u3015");
+function factSentence({ id, label, text }) {
+  if (/^(?:macro|company)\.E-/.test(id) && text === "\u5DF2\u516C\u4F48") return `\u300C${label}\u300D\u5DF2\u516C\u4F48`;
+  return /^(?:riskRules|tracking)\./.test(id) ? `\u300C${label}\u300D\u7684\u72C0\u614B\u70BA${text}` : `${label}\u70BA ${text}`;
+}
+const renderText = (text, facts, currency, catalog = buildFactCatalog(facts, currency)) => text.replace(TOKEN, (all, id) => {
+  const fact = catalog.byId.get(id.trim());
+  return !fact ? "\u3014\u8CC7\u6599\u5DF2\u79FB\u9664\u3015" : all.startsWith("{{line:") ? factSentence(fact) : fact.text;
+});
 const parse = (answer) => {
   const text = answer.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
   try {
@@ -72,11 +81,13 @@ function validateNarrative(answer, facts) {
   const value = parse(answer);
   if (!isRecord(value) || Object.keys(value).length !== NARRATIVE_FIELDS.length || NARRATIVE_FIELDS.some(({ field }) => !Array.isArray(value[field]))) return { ok: false, problems: ["invalid_structure"] };
   const catalog = buildFactCatalog(facts, "HKD");
+  const names = buildFactNames(catalog);
+  const rejected = [];
   const usable = new Set((facts.evidence?.items ?? []).map((entry) => entry.id));
   const expired = new Set((facts.evidence?.supplements ?? []).map((entry) => entry.id));
   const macroItems = new Set((facts.evidence?.items ?? []).filter((entry) => entry.scope !== "company").map((entry) => entry.id));
-  const names = [.../* @__PURE__ */ new Set([...facts.holdings.flatMap((entry) => [entry.ticker, entry.name]), ...(facts.risk?.underlyings ?? []).flatMap((entry) => [entry.ticker, entry.name]), "\u6A19\u666E 500", "\u6A19\u666E500", "\u7D0D\u6307 100", "\u7D0D\u6307100", "\u7D0D\u65AF\u9054\u514B 100", "\u7D0D\u65AF\u9054\u514B100"])].filter((name) => /[0-9]/.test(name) && !/^[0-9]{1,3}$/.test(name)).sort((left, right) => right.length - left.length);
-  const known = names.length ? new RegExp(`(?<![0-9.,%$])(?:${names.map(escape).join("|")})(?![0-9%\uFF05]|[.,][0-9]|\\s*(?:\u842C|\u5104|\u6E2F\u5143|\u7F8E\u5143|\u5143|\u6210|\u500D))`, "g") : null;
+  const codes = [.../* @__PURE__ */ new Set([...facts.holdings.flatMap((entry) => [entry.ticker, entry.name]), ...(facts.risk?.underlyings ?? []).flatMap((entry) => [entry.ticker, entry.name]), "\u6A19\u666E 500", "\u6A19\u666E500", "\u7D0D\u6307 100", "\u7D0D\u6307100", "\u7D0D\u65AF\u9054\u514B 100", "\u7D0D\u65AF\u9054\u514B100"])].filter((name) => /[0-9]/.test(name) && !/^[0-9]{1,3}$/.test(name)).sort((left, right) => right.length - left.length);
+  const known = codes.length ? new RegExp(`(?<![0-9.,%$])(?:${codes.map(escape).join("|")})(?![0-9%\uFF05]|[.,][0-9]|\\s*(?:\u842C|\u5104|\u6E2F\u5143|\u7F8E\u5143|\u5143|\u6210|\u500D))`, "g") : null;
   const triggered = /* @__PURE__ */ new Set([
     ...(facts.risk?.rules ?? []).filter((rule) => rule.status === "triggered").map((rule) => `riskRules.rule-${rule.ruleId}`),
     ...(facts.actions?.items ?? []).filter((entry) => entry.status === "triggered").map((entry) => `tracking.${entry.id}`)
@@ -97,6 +108,10 @@ function validateNarrative(answer, facts) {
       return null;
     }
     const item = { text: raw.text.trim(), factIds: raw.factIds, evidenceIds: raw.evidenceIds };
+    if (hasReserved(item.text)) {
+      problems.add("invalid_structure");
+      return null;
+    }
     const used = [...item.text.matchAll(TOKEN)].map((match) => match[1]);
     if ([...item.factIds, ...used].some((id) => !catalog.byId.has(id))) problems.add("unknown_fact");
     if (used.some((id) => !item.factIds.includes(id))) problems.add("fact_not_listed");
@@ -139,6 +154,12 @@ function validateNarrative(answer, facts) {
       if (!supported && (CAUSE.test(sentence) || claims.some((clause) => EVENT.test(clause) && !HYPOTHETICAL.test(clause)))) problems.add("macro_without_evidence");
     }
     if (!macroAttributionAllowed(facts.evidence) && /(?:因為|由於|受|歸因於)[^。；]{0,12}市場/.test(bare) && !deniesMacro(bare)) problems.add("macro_without_evidence");
+    if ([...item.factIds, ...used].every((id) => catalog.byId.has(id)) && item.evidenceIds.every((id) => usable.has(id))) {
+      for (const entry of checkClaims(item, facts, catalog, names)) {
+        problems.add(entry.code);
+        rejected.push(entry);
+      }
+    }
     return item;
   };
   const narrative = {};
@@ -151,8 +172,12 @@ function validateNarrative(answer, facts) {
     });
   }
   if (narrative.observations.some((entry) => !entry.factIds.length && !entry.evidenceIds.length)) problems.add("observation_without_support");
-  return problems.size ? { ok: false, problems: [...problems].sort() } : { ok: true, narrative };
+  return problems.size ? { ok: false, problems: [...problems].sort(), ...rejected.length ? { clauses: rejected } : {} } : { ok: true, narrative };
 }
+const publishedOn = (value) => {
+  const at = parseInstant(value);
+  return at === null ? value.slice(0, 10) : hongKongDate(at);
+};
 function renderNarrative(narrative, facts, currency) {
   const catalog = buildFactCatalog(facts, currency);
   const evidence = new Map((facts.evidence?.items ?? []).map((entry) => [entry.id, entry]));
@@ -160,7 +185,7 @@ function renderNarrative(narrative, facts, currency) {
     const lines = narrative[field].map((item, index) => {
       const sources = item.evidenceIds.flatMap((id) => {
         const found = evidence.get(id);
-        return found ? [`${found.sourceName}\uFF0C${found.publishedAt.slice(0, 10)} \u767C\u4F48\uFF0C${id}`] : [];
+        return found ? [`${found.sourceName}\uFF0C${publishedOn(found.publishedAt)} \u767C\u4F48\uFF0C${id}`] : [];
       });
       return `${field === "summary" ? "" : field === "observations" ? `${index + 1}. ` : "- "}${renderText(item.text, facts, currency, catalog)}${sources.length ? `\u3014\u8B49\u64DA\uFF1A${sources.join("\uFF1B")}\u3015` : ""}`;
     });

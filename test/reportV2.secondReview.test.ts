@@ -337,5 +337,5 @@ test('補測：報價來源由伺服器讀取，只取核實所需欄位；讀�
     search: async (params: { assets: Assets }) => { searched = params.assets; return { summary: '示範' }; },
     analyze: async (input: object) => ({ ...input, provider: 'anthropic', model: 'demo', answer: '示範', generatedAt: '2026-12-02T02:01:00.000Z' }),
   } as unknown as Parameters<typeof runMonthlyReportV2>[2]);
-  assert.deepEqual(seen(getSearchSummaryPrompt({ assets: searched, mode: 'monthly' })), ['ALFA', 'BETA']);
+  assert.deepEqual(searched, []);
 });

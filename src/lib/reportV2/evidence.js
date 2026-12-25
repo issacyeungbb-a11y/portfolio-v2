@@ -12,6 +12,10 @@ function publicationRange(publishedAt) {
   const utc = Date.parse(`${publishedAt}T00:00:00Z`);
   return { earliest: utc - 14 * HOUR_MS, latest: utc + 36 * HOUR_MS };
 }
+function compareTime(left, right) {
+  const [first, second] = [publicationRange(left)?.latest, publicationRange(right)?.latest];
+  return first === void 0 || second === void 0 ? Number(first !== void 0) - Number(second !== void 0) : first - second;
+}
 const plainText = (value, max) => value.replace(/[\p{Cc}\p{Cf}{}]+/gu, " ").replace(/\s+/g, " ").trim().slice(0, max);
 const webAddress = (value) => {
   if (value === null || value.length > 600) return null;
@@ -78,7 +82,7 @@ function buildEvidence(input) {
     const id = evidenceId(item);
     if (!found[verdict].has(id)) found[verdict].set(id, { ...item, id, publishedAt: item.publishedAt, holdings: affectedHoldings(item.scope, input.facts) });
   }
-  const order = (left, right) => MACRO_SCOPES.indexOf(left.scope) - MACRO_SCOPES.indexOf(right.scope) || left.publishedAt.localeCompare(right.publishedAt) || left.id.localeCompare(right.id);
+  const order = (left, right) => MACRO_SCOPES.indexOf(left.scope) - MACRO_SCOPES.indexOf(right.scope) || compareTime(left.publishedAt, right.publishedAt) || left.id.localeCompare(right.id);
   const items = [...found.usable.values()].sort(order);
   const scopes = MACRO_SCOPES.map((scope) => {
     if (items.some((entry) => entry.scope === scope)) return { scope, status: "available", reasons: [] };
@@ -106,6 +110,7 @@ export {
   affectedHoldings,
   buildEvidence,
   classifyEvidence,
+  compareTime,
   evidenceId,
   macroAttributionAllowed,
   plainText,

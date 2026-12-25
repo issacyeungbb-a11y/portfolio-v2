@@ -61,6 +61,7 @@ const SHARED_SRC_MODULES = [
   'src/lib/reportV2/research.ts',
   'src/lib/reportV2/researchSettings.ts',
   'src/lib/reportV2/actions.ts',
+  'src/lib/reportV2/claims.ts',
   'src/lib/reportV2/narrative.ts',
   'src/lib/reportV2/revisionDiff.ts',
   'src/lib/reportV2/dataOnly.ts',
