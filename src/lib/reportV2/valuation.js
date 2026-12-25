@@ -13,7 +13,7 @@ import {
 import { DAY_MS, hongKongDate, MINUTE_MS, parseInstant, toHongKongIso } from "./period.js";
 const ALIGNMENT_TOLERANCE_MS = 5 * MINUTE_MS;
 const CONTINUOUS_PRICE_TOLERANCE_MS = 60 * MINUTE_MS;
-const LAST_CLOSE_MAX_AGE_MS = 12 * DAY_MS;
+const LAST_CLOSE_MAX_AGE_MS = 5 * DAY_MS;
 const MONEY_TOLERANCE = decimal("0.01");
 function normalizeFxRates(rates) {
   const table = { HKD: ONE };
@@ -38,6 +38,26 @@ function marketOf(row, currency) {
   if (row.assetType === "crypto") return "\u5168\u5929\u5019\u8CC7\u7522";
   return marketLabels[currency] ?? `${currency} \u5E02\u5834`;
 }
+const SESSIONS = {
+  \u9999\u6E2F\u5E02\u5834: { zone: "Asia/Hong_Kong", open: 9 * 60 + 30, close: 16 * 60 },
+  \u7F8E\u570B\u5E02\u5834: { zone: "America/New_York", open: 9 * 60 + 30, close: 16 * 60 },
+  \u65E5\u672C\u5E02\u5834: { zone: "Asia/Tokyo", open: 9 * 60, close: 15 * 60 + 30 }
+};
+function isTrading(market, instantMs) {
+  const session = SESSIONS[market];
+  if (!session) return false;
+  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", {
+    timeZone: session.zone,
+    weekday: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23"
+  }).formatToParts(instantMs).map((part) => [part.type, part.value]));
+  const minutes = Number(parts.hour) * 60 + Number(parts.minute);
+  return !["Sat", "Sun"].includes(parts.weekday) && minutes >= session.open && minutes < session.close;
+}
+const isListed = (assetType) => assetType === "stock" || assetType === "etf";
+const codeOf = (row) => (row.ticker || row.name).trim().toUpperCase();
 function isBorrowing(row) {
   return row.isLiability === true || row.assetId === "crypto_liabilities" || row.ticker === "CRYPTO-DEBT";
 }
@@ -51,7 +71,7 @@ function valueSnapshot(snapshot, boundaryMs, label) {
     const currency = normalizeCurrencyCode(row.currency || "");
     const quantity = parseDecimal(row.quantity);
     const price = parseDecimal(row.price);
-    const stored = parseDecimal(row.marketValueHKD);
+    let stored = parseDecimal(row.marketValueHKD);
     const name = row.name || row.ticker || "\u672A\u547D\u540D\u8CC7\u7522";
     const invalidPrice = price === null || price < ZERO && row.assetType !== "cash" && !isBorrowing(row);
     if (quantity === null || invalidPrice) {
@@ -59,10 +79,17 @@ function valueSnapshot(snapshot, boundaryMs, label) {
       rows.push({ row, currency, quantity: quantity ?? ZERO, price: null, local: ZERO, hkd: null });
       continue;
     }
-    if (price === ZERO && quantity !== ZERO) {
-      issue("price_zero", "valuation", "review", `${name} \u7684\u4FDD\u5B58\u50F9\u683C\u70BA\u96F6\uFF0C\u8ACB\u78BA\u8A8D\u4E26\u975E\u7F3A\u50F9\u3002`, { accountSource: row.accountSource });
+    if (price === ZERO && quantity !== ZERO && row.assetType !== "cash" && !isBorrowing(row)) {
+      issue("price_zero", "valuation", "blocking", `${name} \u7684\u4FDD\u5B58\u50F9\u683C\u70BA\u96F6\uFF0C\u672A\u80FD\u5206\u8FA8\u662F\u7F3A\u50F9\u9084\u662F\u771F\u6B63\u6B78\u96F6\uFF0C\u672A\u80FD\u4F30\u503C\u3002`, { accountSource: row.accountSource });
+      rows.push({ row, currency, quantity, price: null, local: ZERO, hkd: null });
+      continue;
     }
-    const local = multiply(quantity, price);
+    let local = multiply(quantity, price);
+    if (isBorrowing(row) && local > ZERO) {
+      local = -local;
+      if (stored !== null && stored > ZERO) stored = -stored;
+      issue("liability_sign", "valuation", "review", `${name} \u6A19\u660E\u70BA\u8CA0\u50B5\uFF0C\u4F46\u4EE5\u6B63\u6578\u4FDD\u5B58\uFF1B\u73FE\u5217\u70BA\u8CA0\u50B5\uFF0C\u4E0D\u8A08\u5165\u8CC7\u7522\u3002`, { accountSource: row.accountSource });
+    }
     const converted = convertStrict(local, currency, "HKD", rates);
     let hkd = null;
     if (converted.ok) {
@@ -107,9 +134,22 @@ function valueSnapshot(snapshot, boundaryMs, label) {
   if (net !== null && storedTotal !== null && absolute(storedTotal - net) > MONEY_TOLERANCE * BigInt(Math.max(1, rows.length))) {
     issue("stored_total_mismatch", "valuation", "review", "\u9010\u9805\u52A0\u7E3D\u8207\u5FEB\u7167\u6240\u5B58\u7E3D\u503C\u4E0D\u540C\uFF0C\u672C\u5831\u544A\u63A1\u7528\u9010\u9805\u52A0\u7E3D\u3002", { amountHKD: toText(net - storedTotal) });
   }
+  const listedTypes = /* @__PURE__ */ new Map();
+  const conflicts = /* @__PURE__ */ new Map();
+  const listedKey = (entry) => `${codeOf(entry.row)}|${entry.currency}`;
+  for (const entry of rows.filter((item) => isListed(item.row.assetType))) {
+    const key = listedKey(entry);
+    const current = listedTypes.get(key);
+    if (!current || (entry.hkd ?? ZERO) > (current.hkd ?? ZERO)) listedTypes.set(key, entry);
+    conflicts.set(key, (conflicts.get(key) ?? /* @__PURE__ */ new Set()).add(entry.row.assetType));
+  }
+  for (const [key, types] of conflicts) {
+    if (types.size > 1) issue("asset_type_conflict", "valuation", "review", `${listedTypes.get(key).row.name} \u5728\u4E0D\u540C\u5E33\u6236\u5206\u5225\u767B\u8A18\u70BA\u80A1\u7968\u53CA\u57FA\u91D1\uFF0C\u73FE\u5408\u4F75\u70BA\u4E00\u9805\uFF0C\u8ACB\u7D71\u4E00\u985E\u578B\u3002`);
+  }
+  const typeOf = (entry) => isListed(entry.row.assetType) ? listedTypes.get(listedKey(entry)).row.assetType : entry.row.assetType;
   const groups = /* @__PURE__ */ new Map();
   for (const entry of rows.filter((item) => item.hkd === null || item.hkd >= ZERO)) {
-    const key = [entry.row.assetType, (entry.row.ticker || entry.row.name).trim().toUpperCase(), entry.currency].join("|");
+    const key = [typeOf(entry), codeOf(entry.row), entry.currency].join("|");
     groups.set(key, [...groups.get(key) ?? [], entry]);
   }
   const holdings = [...groups.entries()].map(([key, entries]) => {
@@ -132,7 +172,7 @@ function valueSnapshot(snapshot, boundaryMs, label) {
       key,
       ticker: entries[0].row.ticker,
       name: entries[0].row.name,
-      assetType: entries[0].row.assetType,
+      assetType: typeOf(entries[0]),
       currency: entries[0].currency,
       quantity: toText(quantity),
       price: price === null ? null : toText(price),
@@ -152,7 +192,7 @@ function valueSnapshot(snapshot, boundaryMs, label) {
     };
   }).sort((left, right) => left.sort === right.sort ? left.key.localeCompare(right.key) : left.sort > right.sort ? -1 : 1).map(({ sort: _sort, ...holding }) => holding);
   const typeTotals = /* @__PURE__ */ new Map();
-  for (const entry of positives) typeTotals.set(entry.row.assetType, (typeTotals.get(entry.row.assetType) ?? ZERO) + entry.hkd);
+  for (const entry of positives) typeTotals.set(typeOf(entry), (typeTotals.get(typeOf(entry)) ?? ZERO) + entry.hkd);
   const allocation = complete && assets > ZERO ? [...typeTotals.entries()].filter(([, value]) => value > ZERO).sort(([, left], [, right]) => left > right ? -1 : left < right ? 1 : 0).map(([assetType, value]) => ({ assetType, valueHKD: toText(value), share: toText(divide(value, assets)) })) : [];
   const alignmentReasons = [];
   const valuationMs = parseInstant(snapshot.valuationAt);
@@ -171,7 +211,7 @@ function valueSnapshot(snapshot, boundaryMs, label) {
   }
   for (const [market, group] of markets) {
     if (group.unknown > 0) alignmentReasons.push("price_time_unknown");
-    const invalid = group.times.some((time) => market === "\u5168\u5929\u5019\u8CC7\u7522" ? Math.abs(time - boundaryMs) > CONTINUOUS_PRICE_TOLERANCE_MS : time > boundaryMs + ALIGNMENT_TOLERANCE_MS || time < boundaryMs - LAST_CLOSE_MAX_AGE_MS);
+    const invalid = group.times.some((time) => market === "\u5168\u5929\u5019\u8CC7\u7522" || isTrading(market, boundaryMs) ? Math.abs(time - boundaryMs) > CONTINUOUS_PRICE_TOLERANCE_MS : time > boundaryMs + ALIGNMENT_TOLERANCE_MS || time < boundaryMs - LAST_CLOSE_MAX_AGE_MS);
     if (invalid) alignmentReasons.push("price_time_off_boundary");
   }
   if (valuationMs !== null && hongKongDate(valuationMs) !== snapshot.date) {

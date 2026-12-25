@@ -1,9 +1,10 @@
-import { Timestamp } from "firebase-admin/firestore";
+import { FieldPath, Timestamp } from "firebase-admin/firestore";
 import { getFirebaseAdminDb } from "./firebaseAdmin.js";
 import { buildMonthlyFactsV2 } from "../src/lib/reportV2/buildFacts.js";
 import { applyFlowAnnotations } from "../src/lib/reportV2/flows.js";
+import { evidenceOf, markInvalidated } from "../src/lib/reportV2/review.js";
 import { parseDecimal, sum, toText, ZERO } from "../src/lib/reportV2/decimal.js";
-import { buildMonthPeriod, hongKongDate, hongKongMidnight, parseInstant, resolveReportMonth, shiftDate } from "../src/lib/reportV2/period.js";
+import { buildMonthPeriod, hongKongDate, hongKongMidnight, parseInstant, resolveReportMonth, shiftDate, shiftMonth } from "../src/lib/reportV2/period.js";
 const ENDPOINT_TOLERANCE_DAYS = 5;
 const CLASSIFICATIONS = ["external", "internal_transfer", "fee", "borrowing", "income", "valuation_adjustment"];
 const isReportV2Enabled = () => process.env.REPORT_V2_ENABLED === "true";
@@ -44,7 +45,8 @@ function toSnapshotInput(document) {
       price: numeric(holding.currentPrice),
       marketValueHKD: numeric(holding.marketValueHKD),
       averageCost: numeric(holding.averageCost),
-      priceAsOf: instant(holding.quoteAsOf) ?? instant(holding.priceAsOf),
+      // 舊快照的 priceAsOf 欄其實是抓取價格的時間，不能當作市場報價時間；沒有 quoteAsOf 即為不詳。
+      priceAsOf: instant(holding.quoteAsOf),
       ...holding.isLiability === true ? { isLiability: true } : {}
     }))
   };
@@ -149,12 +151,16 @@ async function loadMonthlyFactsInput(monthKey, dependencies = {}) {
   const portfolio = reportPortfolioRef(db);
   const from = shiftDate(period.startDate, -ENDPOINT_TOLERANCE_DAYS);
   const to = shiftDate(period.nextStartDate, ENDPOINT_TOLERANCE_DAYS);
-  const [snapshotQuery, ledgerQuery, movementQuery, review] = await Promise.all([
+  const [snapshotQuery, ledgerQuery, movementQuery, review, previousReview, nextReview] = await Promise.all([
     portfolio.collection("portfolioSnapshots").where("date", ">=", from).where("date", "<=", to).get(),
     portfolio.collection("accountCashFlows").get(),
     portfolio.collection("cryptoMovements").where("date", ">=", from).where("date", "<=", to).get(),
-    dependencies.review ? Promise.resolve(dependencies.review) : readMonthlyReview(monthKey, { db })
+    dependencies.review ? Promise.resolve(dependencies.review) : readMonthlyReview(monthKey, { db }),
+    readMonthlyReview(shiftMonth(monthKey, -1), { db }),
+    readMonthlyReview(shiftMonth(monthKey, 1), { db })
   ]);
+  const inherited = { ...previousReview.annotations, ...nextReview.annotations };
+  const annotations = { ...inherited, ...review.annotations };
   const rows = (query) => query.docs.map((entry) => ({ ...entry.data(), id: entry.id }));
   const snapshots = rows(snapshotQuery).filter((entry) => /^daily-\d{4}-\d{2}-\d{2}$/.test(entry.id));
   const opening = nearest(snapshots, period.startDate);
@@ -166,10 +172,16 @@ async function loadMonthlyFactsInput(monthKey, dependencies = {}) {
   const inRange = (date) => date === null || hongKongMidnight(date) === null || date >= firstDate && date <= lastDate;
   const ledger = rows(ledgerQuery).map(toCashFlow);
   const transfers = cryptoTransferRecords(rows(movementQuery), ledger);
-  const near = (record) => inRange(record.date) || record.effectiveAt != null && record.date !== null && record.date >= shiftDate(firstDate, -1) && record.date <= shiftDate(lastDate, 1);
-  const records = [...ledger, ...transfers].filter(near).sort((left, right) => `${left.source}|${left.id}`.localeCompare(`${right.source}|${right.id}`));
+  const near = (record) => {
+    const effective = parseInstant(annotations[record.id]?.effectiveAt ?? record.effectiveAt);
+    return inRange(record.date) || effective !== null && inRange(hongKongDate(effective));
+  };
+  const candidates = [...ledger, ...transfers];
+  const groupOf = (record) => annotations[record.id]?.transferGroupId ?? record.transferGroupId;
+  const groups = new Set(candidates.filter(near).map(groupOf).filter(Boolean));
+  const records = candidates.filter((record) => near(record) || groups.has(groupOf(record) ?? null)).sort((left, right) => `${left.source}|${left.id}`.localeCompare(`${right.source}|${right.id}`));
   const within = snapshots.map((snapshot) => ({ snapshot, input: toSnapshotInput(snapshot) })).filter(({ input: input2 }) => input2.date >= firstDate && input2.date <= lastDate).sort((left, right) => left.input.date.localeCompare(right.input.date));
-  const cashFlows = applyFlowAnnotations(records.map(({ note: _note, ...record }) => record), review.annotations);
+  const cashFlows = applyFlowAnnotations(records.map(({ note: _note, ...record }) => record), annotations);
   const flowDates = new Set(cashFlows.flatMap((record) => {
     const at = parseInstant(record.effectiveAt);
     const date = at === null ? record.date : hongKongDate(at);
@@ -186,13 +198,43 @@ async function loadMonthlyFactsInput(monthKey, dependencies = {}) {
     fxRatesByDate: Object.fromEntries(within.filter(({ input: entry }) => entry.fxRates && flowDates.has(entry.date)).map(({ input: entry }) => [entry.date, entry.fxRates])),
     confirmations: review.confirmations
   };
-  return { input, review, records, closingDocument: closing };
+  return { input, review, inherited, records, closingDocument: closing };
+}
+const revisionRange = (db, monthKey) => reportPortfolioRef(db).collection("analysisSessions").where(FieldPath.documentId(), ">=", `monthly-${monthKey}-r`).where(FieldPath.documentId(), "<", `monthly-${monthKey}-r:`);
+function toRevisions(query) {
+  return query.docs.map((entry) => {
+    const data = entry.data();
+    const meta = data.reportV2;
+    return { id: entry.id, revision: Number(entry.id.split("-r").at(-1)), inputDigest: meta?.inputDigest, isTimeoutFallback: data.isTimeoutFallback === true };
+  }).filter((entry) => Number.isInteger(entry.revision)).sort((left, right) => left.revision - right.revision);
+}
+const versionOf = (value) => numeric(value?.version) ?? 0;
+async function saveReview(db, expected, next, at, detail) {
+  const ref = reviewRef(db, next.monthKey);
+  return db.runTransaction(async (transaction) => {
+    if (versionOf((await transaction.get(ref)).data()) !== expected) return false;
+    transaction.set(ref, { ...next, updatedAt: at });
+    transaction.create(ref.collection("history").doc(`v${String(next.version).padStart(5, "0")}`), { version: next.version, at, ...detail });
+    return true;
+  });
+}
+async function recordInvalidatedConfirmations(review, flows, dependencies = {}) {
+  const at = new Date((dependencies.now ?? Date.now)()).toISOString();
+  const { confirmations, invalidated } = markInvalidated(review.confirmations, flows, at);
+  if (invalidated.length === 0) return;
+  await saveReview(dependencies.db ?? getFirebaseAdminDb(), review.version, { ...review, version: review.version + 1, confirmations }, at, { action: "invalidate", invalidated });
 }
 async function getMonthlyFlowReviewView(month, dependencies = {}) {
   const now = (dependencies.now ?? Date.now)();
   const monthKey = parseMonth(month, now);
-  const { input, review, records } = await loadMonthlyFactsInput(monthKey, dependencies);
+  const db = dependencies.db ?? getFirebaseAdminDb();
+  const [{ input, review, inherited, records }, savedReports, historyQuery] = await Promise.all([
+    loadMonthlyFactsInput(monthKey, dependencies),
+    revisionRange(db, monthKey).get(),
+    reviewRef(db, monthKey).collection("history").get()
+  ]);
   const facts = buildMonthlyFactsV2(input);
+  const latest = toRevisions(savedReports).at(-1);
   const effective = new Map(input.cashFlows.map((record) => [`${record.source}|${record.id}`, record]));
   return {
     monthKey,
@@ -202,8 +244,12 @@ async function getMonthlyFlowReviewView(month, dependencies = {}) {
     records: records.map((record) => ({
       ...effective.get(`${record.source}|${record.id}`),
       ...record.note ? { note: record.note } : {},
-      annotated: Boolean(review.annotations[record.id])
-    }))
+      annotated: Boolean(review.annotations[record.id] ?? inherited[record.id]),
+      ...!review.annotations[record.id] && inherited[record.id] ? { inheritedAnnotation: inherited[record.id] } : {}
+    })),
+    history: historyQuery.docs.map((entry) => ({ invalidated: [], ...entry.data() })).sort((left, right) => right.version - left.version),
+    latestReportRevision: latest?.revision ?? null,
+    reportOutdated: latest !== void 0 && latest.inputDigest !== facts.inputs.inputDigest
   };
 }
 function parseMonth(month, now) {
@@ -245,35 +291,35 @@ async function updateMonthlyReview(month, change, expectedVersion, dependencies 
   const review = await readMonthlyReview(monthKey, { db });
   if (expectedVersion !== review.version) throw new ReportV2Error("\u6838\u5C0D\u7D00\u9304\u5DF2\u88AB\u66F4\u65B0\uFF0C\u8ACB\u91CD\u65B0\u6574\u7406\u5F8C\u518D\u8A66\u3002", 409);
   const at = new Date(now).toISOString();
-  const next = { ...review, version: review.version + 1, annotations: { ...review.annotations }, confirmations: [...review.confirmations] };
+  const next = { ...review, version: review.version + 1, annotations: { ...review.annotations } };
   let detail;
-  const { records, input } = await loadMonthlyFactsInput(monthKey, { db, now: () => now, review });
   if (change.action === "annotate") {
+    const { records } = await loadMonthlyFactsInput(monthKey, { db, now: () => now, review });
     const record = records.find((entry) => entry.id === change.recordId);
     if (!record) throw new ReportV2Error("\u627E\u4E0D\u5230\u9019\u7B46\u6D41\u6C34\uFF0C\u8ACB\u91CD\u65B0\u6574\u7406\u3002", 404);
     const annotation = parseAnnotation(change.annotation);
     if (annotation.amountHKD && record.amount !== null) throw new ReportV2Error("\u539F\u59CB\u7D00\u9304\u5DF2\u6709\u91D1\u984D\uFF0C\u4E0D\u53EF\u5728\u6B64\u6539\u5BEB\u3002");
     if (Object.keys(annotation).length) next.annotations[record.id] = annotation;
     else delete next.annotations[record.id];
-    detail = { recordId: record.id, before: review.annotations[record.id] ?? null, after: next.annotations[record.id] ?? null };
+    detail = { action: "annotate", recordId: record.id, before: review.annotations[record.id] ?? null, after: next.annotations[record.id] ?? null };
   } else if (change.action === "confirm" || change.action === "unconfirm") {
-    next.confirmations = next.confirmations.filter((entry) => entry.accountSource !== change.accountSource);
-    if (change.action === "confirm") {
-      const { flows } = buildMonthlyFactsV2(input);
-      const digest = flows.digestByAccount[change.accountSource];
-      if (!digest) throw new ReportV2Error("\u672C\u6708\u6C92\u6709\u9019\u500B\u5E33\u6236\u3002", 404);
-      if (digest !== change.digest) throw new ReportV2Error("\u6D41\u6C34\u525B\u6709\u6539\u52D5\uFF0C\u8ACB\u91CD\u65B0\u6574\u7406\u53CA\u6838\u5C0D\u5F8C\u518D\u78BA\u8A8D\u3002", 409);
-      next.confirmations.push({ accountSource: change.accountSource, digest, confirmedAt: at });
-    }
-    detail = { accountSource: change.accountSource };
+    detail = { action: change.action, accountSource: change.accountSource };
   } else throw new ReportV2Error("\u4E0D\u652F\u63F4\u7684\u6838\u5C0D\u64CD\u4F5C\u3002");
-  const ref = reviewRef(db, monthKey);
-  await db.runTransaction(async (transaction) => {
-    const latest = await transaction.get(ref);
-    if ((numeric(latest.data()?.version) ?? 0) !== review.version) throw new ReportV2Error("\u6838\u5C0D\u7D00\u9304\u5DF2\u88AB\u66F4\u65B0\uFF0C\u8ACB\u91CD\u65B0\u6574\u7406\u5F8C\u518D\u8A66\u3002", 409);
-    transaction.set(ref, { ...next, updatedAt: at });
-    transaction.set(ref.collection("history").doc(`v${String(next.version).padStart(5, "0")}`), { version: next.version, at, action: change.action, ...detail });
-  });
+  const { flows } = buildMonthlyFactsV2((await loadMonthlyFactsInput(monthKey, { db, now: () => now, review: next })).input);
+  const { confirmations, invalidated } = markInvalidated(review.confirmations, flows, at);
+  next.confirmations = confirmations;
+  if (change.action === "confirm" || change.action === "unconfirm") {
+    next.confirmations = confirmations.filter((entry) => entry.accountSource !== change.accountSource);
+    detail.confirmation = confirmations.find((entry) => entry.accountSource === change.accountSource) ?? null;
+  }
+  if (change.action === "confirm") {
+    const digest = flows.digestByAccount[change.accountSource];
+    if (!digest) throw new ReportV2Error("\u672C\u6708\u6C92\u6709\u9019\u500B\u5E33\u6236\u3002", 404);
+    if (digest !== change.digest) throw new ReportV2Error("\u6D41\u6C34\u6216\u532F\u7387\u525B\u6709\u6539\u52D5\uFF0C\u8ACB\u91CD\u65B0\u6574\u7406\u53CA\u6838\u5C0D\u5F8C\u518D\u78BA\u8A8D\u3002", 409);
+    detail.confirmation = { accountSource: change.accountSource, digest, confirmedAt: at, evidence: evidenceOf(flows, change.accountSource) };
+    next.confirmations.push(detail.confirmation);
+  }
+  if (!await saveReview(db, review.version, next, at, { ...detail, invalidated })) throw new ReportV2Error("\u6838\u5C0D\u7D00\u9304\u5DF2\u88AB\u66F4\u65B0\uFF0C\u8ACB\u91CD\u65B0\u6574\u7406\u5F8C\u518D\u8A66\u3002", 409);
   return getMonthlyFlowReviewView(monthKey, { db, now: () => now });
 }
 export {
@@ -284,7 +330,10 @@ export {
   parseAnnotation,
   parseMonth,
   readMonthlyReview,
+  recordInvalidatedConfirmations,
   reportPortfolioRef,
+  revisionRange,
+  toRevisions,
   toSnapshotInput,
   updateMonthlyReview
 };

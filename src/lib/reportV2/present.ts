@@ -1,6 +1,6 @@
 import type { DisplayCurrency } from '../../types/portfolio';
 import type { ReportFactsV2, ReportV2Return, ReturnMethod } from '../../types/reportV2';
-import { parseDecimal, toFixedText, decimal, multiply, roundTo, sum } from './decimal.js';
+import { parseDecimal, toFixedText, toText, decimal, multiply, roundTo, sum } from './decimal.js';
 import { convertStrict, normalizeFxRates } from './valuation.js';
 
 /** 顯示、複製及匯出共用同一套文字，確保金額一致。 */
@@ -15,7 +15,8 @@ const reasonLabels: Record<string, string> = {
   valuation_time_unknown: '估值時間未保存',
   valuation_off_boundary: '估值時間與月份界線有偏差',
   price_time_unknown: '部分資產沒有報價時間',
-  price_time_off_boundary: '部分報價時間不符合月份界線',
+  price_time_off_boundary: '部分報價時間不符合估值時點',
+  price_fallback: '部分資產沿用較舊價格',
   snapshot_date_conflict: '快照日期與估值時間不符',
   endpoint_order_invalid: '期初估值不早於期末估值',
   endpoint_too_far: '快照日期與月份界線相差過遠',
@@ -125,6 +126,7 @@ export function buildReportSections(facts: ReportFactsV2, currency: DisplayCurre
   // 整份報告用同一套期末快照匯率顯示，令加減關係在任何幣別下均成立。
   const rates = closing?.fxRates ?? opening?.fxRates ?? { HKD: '1' };
   const money = (value: string | null | undefined, sign = false) => presentHKD(value, currency, rates, { sign });
+  const transit = toText((parseDecimal(flows.closingTransitHKD) ?? 0n) - (parseDecimal(flows.openingTransitHKD) ?? 0n));
   const residual = (total: string | null | undefined, parts: Parameters<typeof roundingNote>[1]) => roundingNote(total, parts, currency, rates);
   const join = (...notes: Array<string | null | undefined>) => notes.filter(Boolean).join('｜') || undefined;
   const verified = flows.status === 'verified';
@@ -164,7 +166,8 @@ export function buildReportSections(facts: ReportFactsV2, currency: DisplayCurre
         note: performance.investmentResultHKD === null
           ? describeReasons(performance.investmentResultReasons)
           : join(`淨資產變化減去兩次估值之間的外部淨入金 ${money(flows.windowNetExternalHKD, true)}`,
-            residual(performance.investmentResultHKD, [[performance.assetChangeHKD, 1], [flows.windowNetExternalHKD, -1]])) },
+            transit === '0' ? '' : `並調整轉帳途中資金 ${money(transit, true)}`,
+            residual(performance.investmentResultHKD, [[performance.assetChangeHKD, 1], [flows.windowNetExternalHKD, -1], [transit, 1]])) },
       returnLine('snapshotPeriod', '快照期間回報', performance.snapshotPeriod),
       returnLine('estimatedMonth', '自然月估算回報', performance.estimatedMonth),
       returnLine('formalMonth', '正式自然月回報', performance.formalMonth),

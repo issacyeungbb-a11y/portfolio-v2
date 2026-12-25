@@ -3,9 +3,9 @@ import { digestOf } from "./digest.js";
 import { reconcileFlows } from "./flows.js";
 import { buildMonthPeriod, DAY_MS, hongKongMidnight, parseInstant, toHongKongIso } from "./period.js";
 import { describeOffset, formatHongKongTime } from "./present.js";
-import { investmentResult, modifiedDietz, moneyWeighted, remainingWeight, timeWeighted } from "./returns.js";
+import { EXACT_VALUATION_GAP_MS, investmentResult, modifiedDietz, moneyWeighted, remainingWeight, timeWeighted } from "./returns.js";
 import { valueSnapshot } from "./valuation.js";
-const REPORT_V2_ALGORITHM_VERSION = "2026-12-phase1-1";
+const REPORT_V2_ALGORITHM_VERSION = "2026-12-phase1-2";
 const MONTH_PROXY_MAX_OFFSET_MS = 1.5 * DAY_MS;
 const LARGE_FLOW_RATIO = decimal("0.1");
 const emptyReturn = (reasons) => ({
@@ -82,8 +82,11 @@ function buildMonthlyFactsV2(input) {
   issues.push(...reconciled.issues);
   const { flows } = reconciled;
   const verified = flows.status === "verified";
-  const begin = opening?.net ?? null;
-  const end = closing?.net ?? null;
+  const adjusted = (net, at, snapshot) => net === null || at === null || !snapshot ? net : net + (reconciled.transitAt(at, snapshot.includedFlowEventIds) ?? ZERO);
+  const bookBegin = opening?.net ?? null;
+  const bookEnd = closing?.net ?? null;
+  const begin = adjusted(bookBegin, openingMs, input.opening);
+  const end = adjusted(bookEnd, closingMs, input.closing);
   const valuationReasons = [
     ...!opening ? ["opening_missing"] : begin === null ? ["opening_incomplete"] : [],
     ...!closing ? ["closing_missing"] : end === null ? ["closing_incomplete"] : [],
@@ -110,11 +113,17 @@ function buildMonthlyFactsV2(input) {
     const turnover = sum(reconciled.window.map((flow) => absolute(flow.amountHKD)));
     if (begin > ZERO && turnover > multiply(begin, LARGE_FLOW_RATIO)) notes.push("large_flows");
     const points = [{ at: openingMs, value: begin }, { at: closingMs, value: end }];
+    const priceReasons = [input.opening, input.closing].some((snapshot) => (snapshot.fallbackAssetCount ?? 0) > 0) ? ["price_fallback"] : [];
     for (const snapshot of input.valuations ?? []) {
       const at = parseInstant(snapshot.valuationAt);
       if (at === null || at <= openingMs || at >= closingMs) continue;
       const interim = valueSnapshot(snapshot, at, "\u671F\u5167");
-      if (interim.net !== null) points.push({ at, value: interim.net });
+      const transit = reconciled.transitAt(at, snapshot.includedFlowEventIds);
+      if (interim.net === null || transit === null) continue;
+      points.push({ at, value: interim.net + transit });
+      if (reconciled.window.some((flow) => flow.at !== null && flow.at >= at && flow.at - at <= EXACT_VALUATION_GAP_MS)) {
+        priceReasons.push(...interim.balance.alignmentReasons, ...(snapshot.fallbackAssetCount ?? 0) > 0 ? ["price_fallback"] : []);
+      }
     }
     const linked = timeWeighted(points, reconciled.window.map((flow) => ({
       at: flow.at ?? Math.min(flow.dayEnd, closingMs) - 1,
@@ -131,6 +140,7 @@ function buildMonthlyFactsV2(input) {
     const formalReasons = [
       ...opening.balance.alignmentReasons,
       ...closing.balance.alignmentReasons,
+      ...priceReasons,
       ...linkedReason !== null ? [linkedReason] : linked.approximate ? ["daily_approximation_only"] : []
     ];
     formalMonth = formalReasons.length ? { ...emptyReturn(formalReasons), startAt: period.startAt, endAt: period.endAt } : asReturn(linked, "time_weighted", monthStart, monthEnd, notes);
@@ -145,7 +155,7 @@ function buildMonthlyFactsV2(input) {
     };
   }
   const changeReasons = valuationReasons.filter((reason) => reason !== "valuation_time_unknown");
-  const change = begin !== null && end !== null ? end - begin : null;
+  const change = bookBegin !== null && bookEnd !== null ? bookEnd - bookBegin : null;
   const alignment = !opening || !closing || openingMs === null || closingMs === null ? "unknown" : opening.balance.aligned && closing.balance.aligned ? "aligned" : "deviated";
   return {
     schemaVersion: 2,
@@ -159,12 +169,12 @@ function buildMonthlyFactsV2(input) {
       closingSnapshotId: input.closing?.id ?? null,
       valuationSnapshotIds: (input.valuations ?? []).map((snapshot) => snapshot.id),
       flowRecordIds: flows.entries.map((entry) => entry.id),
-      // 生成時間、登記時間及確認時間不影響結果，不列入摘要。
+      // 生成時間、登記時間、確認時間及確認證據不影響結果，不列入摘要；失效的確認一律只記為失效。
       inputDigest: digestOf({
         ...input,
         generatedAt: void 0,
         cashFlows: input.cashFlows.map((record) => ({ ...record, recordedAt: void 0 })),
-        confirmations: (input.confirmations ?? []).map(({ accountSource, digest }) => `${accountSource}|${digest}`).sort(),
+        confirmations: (input.confirmations ?? []).filter(({ accountSource }) => flows.requiredAccounts.includes(accountSource)).map(({ accountSource, digest }) => `${accountSource}|${flows.confirmedAccounts.includes(accountSource) ? digest : "invalidated"}`).sort(),
         algorithmVersion: REPORT_V2_ALGORITHM_VERSION,
         policyVersion: null
       })
@@ -176,8 +186,8 @@ function buildMonthlyFactsV2(input) {
     flows,
     performance: {
       assetChangeHKD: change === null ? null : toText(change),
-      assetChangeRatio: change !== null && begin > ZERO ? toText(divide(change, begin)) : null,
-      assetChangeReasons: change === null ? changeReasons : begin > ZERO ? [] : ["denominator_not_positive"],
+      assetChangeRatio: change !== null && bookBegin > ZERO ? toText(divide(change, bookBegin)) : null,
+      assetChangeReasons: change === null ? changeReasons : bookBegin > ZERO ? [] : ["denominator_not_positive"],
       investmentResultHKD: result === null ? null : toText(result),
       investmentResultReasons: result === null ? resultReasons : [],
       snapshotPeriod,

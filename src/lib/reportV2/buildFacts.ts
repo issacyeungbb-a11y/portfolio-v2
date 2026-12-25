@@ -6,10 +6,10 @@ import { digestOf } from './digest.js';
 import { reconcileFlows, type ResolvedFlow } from './flows.js';
 import { buildMonthPeriod, DAY_MS, hongKongMidnight, parseInstant, toHongKongIso } from './period.js';
 import { describeOffset, formatHongKongTime } from './present.js';
-import { investmentResult, modifiedDietz, moneyWeighted, remainingWeight, timeWeighted, type ReturnResult } from './returns.js';
+import { EXACT_VALUATION_GAP_MS, investmentResult, modifiedDietz, moneyWeighted, remainingWeight, timeWeighted, type ReturnResult } from './returns.js';
 import { valueSnapshot, type ValuationResult } from './valuation.js';
 
-export const REPORT_V2_ALGORITHM_VERSION = '2026-12-phase1-1';
+export const REPORT_V2_ALGORITHM_VERSION = '2026-12-phase1-2';
 
 /** 快照日期與月份界線相差超過一日，便不足以代表該自然月。 */
 const MONTH_PROXY_MAX_OFFSET_MS = 1.5 * DAY_MS;
@@ -72,8 +72,13 @@ export function buildMonthlyFactsV2(input: MonthlyFactsInput): ReportFactsV2 {
   const { flows } = reconciled;
   const verified = flows.status === 'verified';
 
-  const begin = opening?.net ?? null;
-  const end = closing?.net ?? null;
+  // 帳面淨資產照快照列出；計算損益及回報時，另行補回兩端仍在途中的內部轉帳。
+  const adjusted = (net: Decimal | null, at: number | null, snapshot: MonthlyFactsInput['opening']) =>
+    net === null || at === null || !snapshot ? net : net + (reconciled.transitAt(at, snapshot.includedFlowEventIds) ?? ZERO);
+  const bookBegin = opening?.net ?? null;
+  const bookEnd = closing?.net ?? null;
+  const begin = adjusted(bookBegin, openingMs, input.opening);
+  const end = adjusted(bookEnd, closingMs, input.closing);
   const valuationReasons = [
     ...(!opening ? ['opening_missing'] : begin === null ? ['opening_incomplete'] : []),
     ...(!closing ? ['closing_missing'] : end === null ? ['closing_incomplete'] : []),
@@ -105,11 +110,18 @@ export function buildMonthlyFactsV2(input: MonthlyFactsInput): ReportFactsV2 {
     if (begin! > ZERO && turnover > multiply(begin!, LARGE_FLOW_RATIO)) notes.push('large_flows');
 
     const points = [{ at: openingMs!, value: begin! }, { at: closingMs!, value: end! }];
+    const priceReasons = [input.opening!, input.closing!].some((snapshot) => (snapshot.fallbackAssetCount ?? 0) > 0) ? ['price_fallback'] : [];
     for (const snapshot of input.valuations ?? []) {
       const at = parseInstant(snapshot.valuationAt);
       if (at === null || at <= openingMs! || at >= closingMs!) continue;
       const interim = valueSnapshot(snapshot, at, '期內');
-      if (interim.net !== null) points.push({ at, value: interim.net });
+      const transit = reconciled.transitAt(at, snapshot.includedFlowEventIds);
+      if (interim.net === null || transit === null) continue;
+      points.push({ at, value: interim.net + transit });
+      // 只有緊接資金進出前的估值會影響分段回報，其報價時間須同樣合格。
+      if (reconciled.window.some((flow) => flow.at !== null && flow.at >= at && flow.at - at <= EXACT_VALUATION_GAP_MS)) {
+        priceReasons.push(...interim.balance.alignmentReasons, ...((snapshot.fallbackAssetCount ?? 0) > 0 ? ['price_fallback'] : []));
+      }
     }
     const linked = timeWeighted(points, reconciled.window.map((flow) => ({
       at: flow.at ?? Math.min(flow.dayEnd, closingMs!) - 1, exact: flow.at !== null, amount: flow.amountHKD,
@@ -124,7 +136,7 @@ export function buildMonthlyFactsV2(input: MonthlyFactsInput): ReportFactsV2 {
     money = asReturn(moneyWeighted(begin!, end!, weighted(reconciled.window, openingMs!, closingMs!)), 'money_weighted', openingMs!, closingMs!, ['not_annualized']);
 
     const formalReasons = [
-      ...opening!.balance.alignmentReasons, ...closing!.balance.alignmentReasons,
+      ...opening!.balance.alignmentReasons, ...closing!.balance.alignmentReasons, ...priceReasons,
       ...(linkedReason !== null ? [linkedReason] : linked.approximate ? ['daily_approximation_only'] : []),
     ];
     formalMonth = formalReasons.length ? { ...emptyReturn(formalReasons), startAt: period.startAt, endAt: period.endAt }
@@ -143,7 +155,7 @@ export function buildMonthlyFactsV2(input: MonthlyFactsInput): ReportFactsV2 {
   }
 
   const changeReasons = valuationReasons.filter((reason) => reason !== 'valuation_time_unknown');
-  const change = begin !== null && end !== null ? end - begin : null;
+  const change = bookBegin !== null && bookEnd !== null ? bookEnd - bookBegin : null;
   const alignment = !opening || !closing || openingMs === null || closingMs === null ? 'unknown'
     : opening.balance.aligned && closing.balance.aligned ? 'aligned' : 'deviated';
 
@@ -159,12 +171,13 @@ export function buildMonthlyFactsV2(input: MonthlyFactsInput): ReportFactsV2 {
       closingSnapshotId: input.closing?.id ?? null,
       valuationSnapshotIds: (input.valuations ?? []).map((snapshot) => snapshot.id),
       flowRecordIds: flows.entries.map((entry) => entry.id),
-      // 生成時間、登記時間及確認時間不影響結果，不列入摘要。
+      // 生成時間、登記時間、確認時間及確認證據不影響結果，不列入摘要；失效的確認一律只記為失效。
       inputDigest: digestOf({
         ...input,
         generatedAt: undefined,
         cashFlows: input.cashFlows.map((record) => ({ ...record, recordedAt: undefined })),
-        confirmations: (input.confirmations ?? []).map(({ accountSource, digest }) => `${accountSource}|${digest}`).sort(),
+        confirmations: (input.confirmations ?? []).filter(({ accountSource }) => flows.requiredAccounts.includes(accountSource))
+          .map(({ accountSource, digest }) => `${accountSource}|${flows.confirmedAccounts.includes(accountSource) ? digest : 'invalidated'}`).sort(),
         algorithmVersion: REPORT_V2_ALGORITHM_VERSION,
         policyVersion: null,
       }),
@@ -176,8 +189,8 @@ export function buildMonthlyFactsV2(input: MonthlyFactsInput): ReportFactsV2 {
     flows,
     performance: {
       assetChangeHKD: change === null ? null : toText(change),
-      assetChangeRatio: change !== null && begin! > ZERO ? toText(divide(change, begin!)) : null,
-      assetChangeReasons: change === null ? changeReasons : begin! > ZERO ? [] : ['denominator_not_positive'],
+      assetChangeRatio: change !== null && bookBegin! > ZERO ? toText(divide(change, bookBegin!)) : null,
+      assetChangeReasons: change === null ? changeReasons : bookBegin! > ZERO ? [] : ['denominator_not_positive'],
       investmentResultHKD: result === null ? null : toText(result),
       investmentResultReasons: result === null ? resultReasons : [],
       snapshotPeriod, estimatedMonth, formalMonth, moneyWeighted: money, scenario,

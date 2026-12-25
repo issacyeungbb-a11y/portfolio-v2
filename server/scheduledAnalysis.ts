@@ -18,6 +18,7 @@ import {
   type SnapshotComparisonSource,
 } from './snapshotComparison.js';
 import { readAdminPortfolioAssets } from './portfolioSnapshotAdmin.js';
+import { describeSecurities, selectSearchSecurities } from './searchPrivacy.js';
 import { buildReportAllocationSummaryFromHoldings } from '../src/lib/portfolio/reportAllocationSummary.js';
 import {
   convertToHKDValue,
@@ -678,20 +679,19 @@ export function buildAnalysisRequestFromAssets(params: {
   };
 }
 
-function getSearchTargetAssets(assets: AdminAsset[]) {
-  return [...assets]
-    .filter((asset) => asset.assetType === 'stock' || asset.assetType === 'etf')
-    .sort((left, right) => getAssetMarketValueHKD(right) - getAssetMarketValueHKD(left))
-    .slice(0, 12);
+/** 由大至小排列後交由共用規則挑選；市值只在本機用於取捨，不會送出。 */
+function getSearchTargets(assets: AdminAsset[]) {
+  return selectSearchSecurities([...assets].sort((left, right) => getAssetMarketValueHKD(right) - getAssetMarketValueHKD(left)));
 }
+
+/** 固定文字，不隨實際組合改變。 */
+const SEARCH_SCOPE_NOTE = '涵蓋資產類別：股票、基金、債券、加密貨幣及現金（以上代號只屬部分公開證券，次序與比重無關）';
 
 export function getSearchSummaryPrompt(params: {
   assets: AdminAsset[];
   mode: 'monthly' | 'quarterly';
 }) {
-  const searchTargets = getSearchTargetAssets(params.assets);
-  const tickers = searchTargets.map((asset) => `${asset.symbol} (${asset.name})`).join('、') || '目前無主要股票或 ETF 持倉';
-  const assetTypeSummary = [...new Set(params.assets.map((asset) => asset.assetType))].join('、');
+  const tickers = describeSecurities(getSearchTargets(params.assets)) || '沒有指定，請只整理整體市場背景';
 
   if (params.mode === 'quarterly') {
     return [
@@ -701,7 +701,7 @@ export function getSearchSummaryPrompt(params: {
       '2. 目前主要持倉近況',
       '3. 可能影響本季度投資組合的關鍵背景',
       `主要股票 / ETF 代碼：${tickers}`,
-      `組合資產類別：${assetTypeSummary}`,
+      SEARCH_SCOPE_NOTE,
       '請用繁體中文，寫成可直接提供給另一個 AI 做季度報告的背景摘要。',
     ].join('\n');
   }
@@ -718,7 +718,7 @@ export function getSearchSummaryPrompt(params: {
     '6. 匯率與 USD / HKD / JPY 影響',
     '7. 下月值得觀察的 3-5 個外部因素',
     `主要股票 / ETF 代碼：${tickers}`,
-    `組合資產類別：${assetTypeSummary}`,
+    SEARCH_SCOPE_NOTE,
     '請優先整理可能影響上述持倉與資產類別的共同背景，不要逐項覆述所有新聞。',
     '請用繁體中文，控制在 800-1200 中文字以內，寫成可直接提供給另一個 AI 做每月資產診斷的背景摘要。',
   ].join('\n');

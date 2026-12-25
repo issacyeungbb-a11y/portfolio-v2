@@ -10,10 +10,10 @@ import { DAY_MS, hongKongDate, MINUTE_MS, parseInstant, toHongKongIso } from './
 
 /** 估值時間與月份界線相差不超過五分鐘才視為對齊。 */
 export const ALIGNMENT_TOLERANCE_MS = 5 * MINUTE_MS;
-/** 全天候資產的報價時間須與界線相差一小時內。 */
+/** 全天候資產，以及估值時正在交易的市場，報價時間須與界線相差一小時內。 */
 const CONTINUOUS_PRICE_TOLERANCE_MS = 60 * MINUTE_MS;
-/** 長假期內仍視為最後有效收市價的上限。 */
-const LAST_CLOSE_MAX_AGE_MS = 12 * DAY_MS;
+/** 週末連同公眾假期內仍視為最後收市價的上限；超過者可能是漏抓價格。 */
+const LAST_CLOSE_MAX_AGE_MS = 5 * DAY_MS;
 const MONEY_TOLERANCE = decimal('0.01');
 
 export type FxTable = Record<string, Decimal>;
@@ -48,6 +48,28 @@ function marketOf(row: SnapshotHoldingInput, currency: string) {
   if (row.assetType === 'crypto') return '全天候資產';
   return marketLabels[currency] ?? `${currency} 市場`;
 }
+
+/** 各市場交易時段（當地時間，以分鐘計）。估值時如正在交易，收市價便不能代表當刻價值。 */
+const SESSIONS: Record<string, { zone: string; open: number; close: number }> = {
+  香港市場: { zone: 'Asia/Hong_Kong', open: 9 * 60 + 30, close: 16 * 60 },
+  美國市場: { zone: 'America/New_York', open: 9 * 60 + 30, close: 16 * 60 },
+  日本市場: { zone: 'Asia/Tokyo', open: 9 * 60, close: 15 * 60 + 30 },
+};
+
+/** 只按星期及時段判斷；沒有交易所假期表，假日會當作開市處理，寧可留空。 */
+function isTrading(market: string, instantMs: number): boolean {
+  const session = SESSIONS[market];
+  if (!session) return false;
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
+    timeZone: session.zone, weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).formatToParts(instantMs).map((part) => [part.type, part.value]));
+  const minutes = Number(parts.hour) * 60 + Number(parts.minute);
+  return !['Sat', 'Sun'].includes(parts.weekday) && minutes >= session.open && minutes < session.close;
+}
+
+/** 股票與基金同屬上市證券；同一代號在不同帳戶登記為不同類型時，仍是同一項資產。 */
+const isListed = (assetType: string) => assetType === 'stock' || assetType === 'etf';
+const codeOf = (row: SnapshotHoldingInput) => (row.ticker || row.name).trim().toUpperCase();
 
 function isBorrowing(row: SnapshotHoldingInput) {
   return row.isLiability === true || row.assetId === 'crypto_liabilities' || row.ticker === 'CRYPTO-DEBT';
@@ -86,7 +108,7 @@ export function valueSnapshot(snapshot: SnapshotInput, boundaryMs: number, label
     const currency = normalizeCurrencyCode(row.currency || '');
     const quantity = parseDecimal(row.quantity);
     const price = parseDecimal(row.price);
-    const stored = parseDecimal(row.marketValueHKD);
+    let stored = parseDecimal(row.marketValueHKD);
     const name = row.name || row.ticker || '未命名資產';
     const invalidPrice = price === null || (price < ZERO && row.assetType !== 'cash' && !isBorrowing(row));
     if (quantity === null || invalidPrice) {
@@ -94,10 +116,18 @@ export function valueSnapshot(snapshot: SnapshotInput, boundaryMs: number, label
       rows.push({ row, currency, quantity: quantity ?? ZERO, price: null, local: ZERO, hkd: null });
       continue;
     }
-    if (price === ZERO && quantity !== ZERO) {
-      issue('price_zero', 'valuation', 'review', `${name} 的保存價格為零，請確認並非缺價。`, { accountSource: row.accountSource });
+    if (price === ZERO && quantity !== ZERO && row.assetType !== 'cash' && !isBorrowing(row)) {
+      // 每日快照遇上缺價會寫入零，與真正歸零無法分辨。
+      issue('price_zero', 'valuation', 'blocking', `${name} 的保存價格為零，未能分辨是缺價還是真正歸零，未能估值。`, { accountSource: row.accountSource });
+      rows.push({ row, currency, quantity, price: null, local: ZERO, hkd: null });
+      continue;
     }
-    const local = multiply(quantity, price!);
+    let local = multiply(quantity, price!);
+    if (isBorrowing(row) && local > ZERO) {
+      local = -local;
+      if (stored !== null && stored > ZERO) stored = -stored;
+      issue('liability_sign', 'valuation', 'review', `${name} 標明為負債，但以正數保存；現列為負債，不計入資產。`, { accountSource: row.accountSource });
+    }
     const converted = convertStrict(local, currency, 'HKD', rates);
     let hkd: Decimal | null = null;
     if (converted.ok) {
@@ -146,10 +176,25 @@ export function valueSnapshot(snapshot: SnapshotInput, boundaryMs: number, label
     issue('stored_total_mismatch', 'valuation', 'review', '逐項加總與快照所存總值不同，本報告採用逐項加總。', { amountHKD: toText(net - storedTotal) });
   }
 
+  // 同一上市證券如有不同類型，以價值最大一筆的類型為準。
+  const listedTypes = new Map<string, ValuedRow>();
+  const conflicts = new Map<string, Set<string>>();
+  const listedKey = (entry: ValuedRow) => `${codeOf(entry.row)}|${entry.currency}`;
+  for (const entry of rows.filter((item) => isListed(item.row.assetType))) {
+    const key = listedKey(entry);
+    const current = listedTypes.get(key);
+    if (!current || (entry.hkd ?? ZERO) > (current.hkd ?? ZERO)) listedTypes.set(key, entry);
+    conflicts.set(key, (conflicts.get(key) ?? new Set()).add(entry.row.assetType));
+  }
+  for (const [key, types] of conflicts) {
+    if (types.size > 1) issue('asset_type_conflict', 'valuation', 'review', `${listedTypes.get(key)!.row.name} 在不同帳戶分別登記為股票及基金，現合併為一項，請統一類型。`);
+  }
+  const typeOf = (entry: ValuedRow) => (isListed(entry.row.assetType) ? listedTypes.get(listedKey(entry))!.row.assetType : entry.row.assetType);
+
   // 正值與負值分開合併，避免負現金抵銷正值資產而令分佈圖分母失真。
   const groups = new Map<string, ValuedRow[]>();
   for (const entry of rows.filter((item) => item.hkd === null || item.hkd >= ZERO)) {
-    const key = [entry.row.assetType, (entry.row.ticker || entry.row.name).trim().toUpperCase(), entry.currency].join('|');
+    const key = [typeOf(entry), codeOf(entry.row), entry.currency].join('|');
     groups.set(key, [...(groups.get(key) ?? []), entry]);
   }
   const holdings = [...groups.entries()].map(([key, entries]): ReportV2Holding & { sort: Decimal } => {
@@ -172,7 +217,7 @@ export function valueSnapshot(snapshot: SnapshotInput, boundaryMs: number, label
       key,
       ticker: entries[0].row.ticker,
       name: entries[0].row.name,
-      assetType: entries[0].row.assetType,
+      assetType: typeOf(entries[0]),
       currency: entries[0].currency,
       quantity: toText(quantity),
       price: price === null ? null : toText(price),
@@ -194,7 +239,7 @@ export function valueSnapshot(snapshot: SnapshotInput, boundaryMs: number, label
     .map(({ sort: _sort, ...holding }) => holding);
 
   const typeTotals = new Map<string, Decimal>();
-  for (const entry of positives) typeTotals.set(entry.row.assetType, (typeTotals.get(entry.row.assetType) ?? ZERO) + entry.hkd);
+  for (const entry of positives) typeTotals.set(typeOf(entry), (typeTotals.get(typeOf(entry)) ?? ZERO) + entry.hkd);
   const allocation = complete && assets > ZERO
     ? [...typeTotals.entries()].filter(([, value]) => value > ZERO)
         .sort(([, left], [, right]) => (left > right ? -1 : left < right ? 1 : 0))
@@ -218,7 +263,7 @@ export function valueSnapshot(snapshot: SnapshotInput, boundaryMs: number, label
   }
   for (const [market, group] of markets) {
     if (group.unknown > 0) alignmentReasons.push('price_time_unknown');
-    const invalid = group.times.some((time) => market === '全天候資產'
+    const invalid = group.times.some((time) => market === '全天候資產' || isTrading(market, boundaryMs)
       ? Math.abs(time - boundaryMs) > CONTINUOUS_PRICE_TOLERANCE_MS
       : time > boundaryMs + ALIGNMENT_TOLERANCE_MS || time < boundaryMs - LAST_CLOSE_MAX_AGE_MS);
     if (invalid) alignmentReasons.push('price_time_off_boundary');

@@ -128,6 +128,30 @@ export function normalScenario(): MonthlyFactsInput {
   }));
 }
 
+/** 內部轉帳在月底轉出、下月一日才到帳：快照漏計 3,000，計算損益時補回，只有手續費 5 元屬成本。 */
+export function transitScenario(): MonthlyFactsInput {
+  const accounts = (first: number, second: number) => [
+    cash(first, { assetId: 'demo-t-1', accountSource: 'Futu' }), cash(second, { assetId: 'demo-t-2', accountSource: 'IB' }),
+  ];
+  return confirmAll(monthInput({
+    opening: snapshot(MONTH_START, accounts(5_000, 1_000)), closing: snapshot(MONTH_END, accounts(1_995, 1_000)),
+    cashFlows: [
+      flow('demo-t-out', 'withdrawal', 3_005, '2026-11-30', { accountSource: 'Futu', transferGroupId: 'demo-transit', effectiveAt: '2026-11-30T10:00:00+08:00' }),
+      flow('demo-t-in', 'deposit', 3_000, '2026-12-01', { accountSource: 'IB', transferGroupId: 'demo-transit', effectiveAt: '2026-12-01T10:00:00+08:00' }),
+    ],
+  }));
+}
+
+/** 核對示範：綜合個案另加一筆美元入金，入帳匯率取自當日快照，可模擬事後更正匯率。 */
+export function reviewScenario(usdRate: number): MonthlyFactsInput {
+  const base = normalScenario();
+  return {
+    ...base, confirmations: [],
+    cashFlows: [...base.cashFlows, flow('demo-r-usd', 'deposit', 100, '2026-11-14', { currency: 'USD', effectiveAt: '2026-11-14T11:35:00+08:00' })],
+    fxRatesByDate: { '2026-11-14': { HKD: 1, USD: usdRate, JPY: 0.051 } },
+  };
+}
+
 /** 資料不全：缺少日圓匯率、資產缺價、單邊轉帳、未分類調整及重複疑點。 */
 export function incompleteScenario(): MonthlyFactsInput {
   return monthInput({

@@ -11,6 +11,7 @@ import {
   selectQuarterMonthEndSnapshots
 } from "./snapshotComparison.js";
 import { readAdminPortfolioAssets } from "./portfolioSnapshotAdmin.js";
+import { describeSecurities, selectSearchSecurities } from "./searchPrivacy.js";
 import { buildReportAllocationSummaryFromHoldings } from "../src/lib/portfolio/reportAllocationSummary.js";
 import {
   convertToHKDValue,
@@ -457,13 +458,12 @@ function buildAnalysisRequestFromAssets(params) {
     })).sort((left, right) => right.totalValueHKD - left.totalValueHKD)
   };
 }
-function getSearchTargetAssets(assets) {
-  return [...assets].filter((asset) => asset.assetType === "stock" || asset.assetType === "etf").sort((left, right) => getAssetMarketValueHKD(right) - getAssetMarketValueHKD(left)).slice(0, 12);
+function getSearchTargets(assets) {
+  return selectSearchSecurities([...assets].sort((left, right) => getAssetMarketValueHKD(right) - getAssetMarketValueHKD(left)));
 }
+const SEARCH_SCOPE_NOTE = "\u6DB5\u84CB\u8CC7\u7522\u985E\u5225\uFF1A\u80A1\u7968\u3001\u57FA\u91D1\u3001\u50B5\u5238\u3001\u52A0\u5BC6\u8CA8\u5E63\u53CA\u73FE\u91D1\uFF08\u4EE5\u4E0A\u4EE3\u865F\u53EA\u5C6C\u90E8\u5206\u516C\u958B\u8B49\u5238\uFF0C\u6B21\u5E8F\u8207\u6BD4\u91CD\u7121\u95DC\uFF09";
 function getSearchSummaryPrompt(params) {
-  const searchTargets = getSearchTargetAssets(params.assets);
-  const tickers = searchTargets.map((asset) => `${asset.symbol} (${asset.name})`).join("\u3001") || "\u76EE\u524D\u7121\u4E3B\u8981\u80A1\u7968\u6216 ETF \u6301\u5009";
-  const assetTypeSummary = [...new Set(params.assets.map((asset) => asset.assetType))].join("\u3001");
+  const tickers = describeSecurities(getSearchTargets(params.assets)) || "\u6C92\u6709\u6307\u5B9A\uFF0C\u8ACB\u53EA\u6574\u7406\u6574\u9AD4\u5E02\u5834\u80CC\u666F";
   if (params.mode === "quarterly") {
     return [
       "\u8ACB\u4F7F\u7528 Google Search \u5E6B\u6211\u6574\u7406\u6295\u8CC7\u7D44\u5408\u76F8\u95DC\u7684\u5916\u90E8\u5E02\u5834\u6458\u8981\uFF0C\u53EA\u8F38\u51FA\u6458\u8981\u6587\u5B57\uFF0C\u4E0D\u8981\u505A\u6295\u8CC7\u5206\u6790\u6216\u5EFA\u8B70\u3002",
@@ -472,7 +472,7 @@ function getSearchSummaryPrompt(params) {
       "2. \u76EE\u524D\u4E3B\u8981\u6301\u5009\u8FD1\u6CC1",
       "3. \u53EF\u80FD\u5F71\u97FF\u672C\u5B63\u5EA6\u6295\u8CC7\u7D44\u5408\u7684\u95DC\u9375\u80CC\u666F",
       `\u4E3B\u8981\u80A1\u7968 / ETF \u4EE3\u78BC\uFF1A${tickers}`,
-      `\u7D44\u5408\u8CC7\u7522\u985E\u5225\uFF1A${assetTypeSummary}`,
+      SEARCH_SCOPE_NOTE,
       "\u8ACB\u7528\u7E41\u9AD4\u4E2D\u6587\uFF0C\u5BEB\u6210\u53EF\u76F4\u63A5\u63D0\u4F9B\u7D66\u53E6\u4E00\u500B AI \u505A\u5B63\u5EA6\u5831\u544A\u7684\u80CC\u666F\u6458\u8981\u3002"
     ].join("\n");
   }
@@ -488,7 +488,7 @@ function getSearchSummaryPrompt(params) {
     "6. \u532F\u7387\u8207 USD / HKD / JPY \u5F71\u97FF",
     "7. \u4E0B\u6708\u503C\u5F97\u89C0\u5BDF\u7684 3-5 \u500B\u5916\u90E8\u56E0\u7D20",
     `\u4E3B\u8981\u80A1\u7968 / ETF \u4EE3\u78BC\uFF1A${tickers}`,
-    `\u7D44\u5408\u8CC7\u7522\u985E\u5225\uFF1A${assetTypeSummary}`,
+    SEARCH_SCOPE_NOTE,
     "\u8ACB\u512A\u5148\u6574\u7406\u53EF\u80FD\u5F71\u97FF\u4E0A\u8FF0\u6301\u5009\u8207\u8CC7\u7522\u985E\u5225\u7684\u5171\u540C\u80CC\u666F\uFF0C\u4E0D\u8981\u9010\u9805\u8986\u8FF0\u6240\u6709\u65B0\u805E\u3002",
     "\u8ACB\u7528\u7E41\u9AD4\u4E2D\u6587\uFF0C\u63A7\u5236\u5728 800-1200 \u4E2D\u6587\u5B57\u4EE5\u5167\uFF0C\u5BEB\u6210\u53EF\u76F4\u63A5\u63D0\u4F9B\u7D66\u53E6\u4E00\u500B AI \u505A\u6BCF\u6708\u8CC7\u7522\u8A3A\u65B7\u7684\u80CC\u666F\u6458\u8981\u3002"
   ].join("\n");

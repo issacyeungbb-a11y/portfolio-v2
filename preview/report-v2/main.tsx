@@ -13,16 +13,19 @@ import { buildMonthlyCopyText } from '../../src/lib/portfolio/monthlyReportCopy'
 import { buildMonthlyFactsV2 } from '../../src/lib/reportV2/buildFacts.js';
 import { applyFlowAnnotations } from '../../src/lib/reportV2/flows.js';
 import { describeReason } from '../../src/lib/reportV2/present.js';
+import { evidenceOf, markInvalidated } from '../../src/lib/reportV2/review.js';
+import { describeSecurities, sanitizeSearchQuestion, selectSearchSecurities } from '../../server/searchPrivacy.js';
 import type { AnalysisSession, DisplayCurrency } from '../../src/types/portfolio';
-import type { FlowAnnotation, MonthlyFactsInput, MonthlyFlowReview, ReportFactsV2 } from '../../src/types/reportV2';
-import { caseA, caseAMorning, caseAUnverified, caseB, incompleteScenario, normalScenario } from './scenarios';
+import type { FlowAnnotation, FlowReviewHistoryEntry, MonthlyFactsInput, MonthlyFlowReview, ReportFactsV2 } from '../../src/types/reportV2';
+import { caseA, caseAMorning, caseAUnverified, caseB, incompleteScenario, normalScenario, reviewScenario, transitScenario } from './scenarios';
 import { legacySession, quarterlyReport, v2Session } from './sessions';
 
-type Tab = 'reports' | 'review' | 'quarterly' | 'custom';
+type Tab = 'reports' | 'review' | 'quarterly' | 'privacy' | 'custom';
 const tabs: Array<{ value: Tab; label: string }> = [
   { value: 'reports', label: '月報畫面' },
   { value: 'review', label: '流水核對示範' },
   { value: 'quarterly', label: '季報幣別修正' },
+  { value: 'privacy', label: '外部搜尋私隱' },
   { value: 'custom', label: '自訂驗收個案' },
 ];
 const formatTime = (value: string) => value ? new Intl.DateTimeFormat('zh-HK', { timeZone: 'Asia/Hong_Kong', dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value)) : '尚未生成';
@@ -36,6 +39,7 @@ const initialSessions: AnalysisSession[] = [
   label('個案甲（早上六時快照）')(v2Session('case-a-morning', caseAMorning(), 2)),
   label('個案甲（流水未核實）')(v2Session('case-a-unverified', caseAUnverified(), 3)),
   label('個案乙')(v2Session('case-b', caseB(), 1)),
+  label('轉帳途中跨月')(v2Session('transit', transitScenario(), 1)),
   label('舊版月報')(legacySession('legacy', normalScenario())),
 ];
 
@@ -66,30 +70,89 @@ function Reports({ currency }: { currency: DisplayCurrency }) {
   );
 }
 
+const SAVED_USD_RATE = 7.783;
+const CORRECTED_USD_RATE = 7.7;
+
 function Review({ currency }: { currency: DisplayCurrency }) {
-  const base = useMemo<MonthlyFactsInput>(() => ({ ...normalScenario(), confirmations: [] }), []);
+  const [usdRate, setUsdRate] = useState(SAVED_USD_RATE);
+  const base = useMemo<MonthlyFactsInput>(() => reviewScenario(usdRate), [usdRate]);
   const [review, setReview] = useState<MonthlyFlowReview>({ monthKey: base.monthKey, version: 0, annotations: {}, confirmations: [] });
+  const [history, setHistory] = useState<FlowReviewHistoryEntry[]>([]);
+  const calculate = (input: MonthlyFactsInput, state: MonthlyFlowReview) =>
+    buildMonthlyFactsV2({ ...input, cashFlows: applyFlowAnnotations(input.cashFlows, state.annotations), confirmations: state.confirmations });
   const cashFlows = applyFlowAnnotations(base.cashFlows, review.annotations);
-  const facts = buildMonthlyFactsV2({ ...base, cashFlows, confirmations: review.confirmations });
-  const change = (next: FlowReviewChange) => setReview((current) => {
-    const version = current.version + 1;
+  const facts = calculate(base, review);
+  const now = () => new Date().toISOString();
+  const save = (next: MonthlyFlowReview, detail: Omit<FlowReviewHistoryEntry, 'version' | 'at'>) => {
+    setReview(next);
+    setHistory((entries) => [{ version: next.version, at: now(), ...detail }, ...entries]);
+  };
+  const change = (next: FlowReviewChange) => {
+    const annotations = { ...review.annotations };
     if (next.action === 'annotate') {
-      const annotation = Object.fromEntries(Object.entries(next.annotation).filter(([, value]) => value)) as FlowAnnotation;
-      return { ...current, version, annotations: { ...current.annotations, [next.recordId]: annotation } };
+      annotations[next.recordId] = Object.fromEntries(Object.entries(next.annotation).filter(([, value]) => value)) as FlowAnnotation;
     }
-    const others = current.confirmations.filter((entry) => entry.accountSource !== next.accountSource);
-    return { ...current, version, confirmations: next.action === 'confirm'
-      ? [...others, { accountSource: next.accountSource, digest: next.digest, confirmedAt: new Date().toISOString() }] : others };
-  });
+    const { flows } = calculate(base, { ...review, annotations });
+    const { confirmations, invalidated } = markInvalidated(review.confirmations, flows, now());
+    const version = review.version + 1;
+    if (next.action === 'annotate') {
+      return save({ ...review, version, annotations, confirmations }, { action: 'annotate', recordId: next.recordId, invalidated });
+    }
+    const { accountSource } = next;
+    const others = confirmations.filter((entry) => entry.accountSource !== accountSource);
+    const confirmation = next.action === 'confirm' ? { accountSource, digest: next.digest, confirmedAt: now(), evidence: evidenceOf(flows, accountSource) } : null;
+    save({ ...review, version, confirmations: confirmation ? [...others, confirmation] : others }, { action: next.action, accountSource, confirmation, invalidated });
+  };
+  const changeRate = () => {
+    const nextRate = usdRate === SAVED_USD_RATE ? CORRECTED_USD_RATE : SAVED_USD_RATE;
+    const { confirmations, invalidated } = markInvalidated(review.confirmations, calculate(reviewScenario(nextRate), review).flows, now());
+    setUsdRate(nextRate);
+    if (invalidated.length) save({ ...review, version: review.version + 1, confirmations }, { action: 'invalidate', invalidated });
+  };
   return (
     <>
+      <section className="card">
+        <h2>模擬匯率更正</h2>
+        <p className="table-hint">11 月 14 日有一筆 100 美元入金，入帳匯率取自當日快照，現為 <strong data-testid="usd-rate">{usdRate}</strong>。確認流水後更改匯率，原有確認即告失效；改回原值亦須重新確認。</p>
+        <button className="button button-secondary" type="button" onClick={changeRate}>
+          把當日匯率改為 {usdRate === SAVED_USD_RATE ? CORRECTED_USD_RATE : SAVED_USD_RATE}
+        </button>
+      </section>
       <MonthlyFlowReviewPanel
-        view={{ monthKey: base.monthKey, label: facts.period.label, review, facts,
+        view={{ monthKey: base.monthKey, label: facts.period.label, review, facts, history,
           records: cashFlows.map((record) => ({ ...record, annotated: Boolean(review.annotations[record.id]) })) }}
         busy={false} error={null} onReload={nothing} onChange={change}
       />
       <section className="card"><h2>即時計算結果</h2><MonthlyReportV2Summary facts={facts} displayCurrency={currency} /></section>
     </>
+  );
+}
+
+const demoHoldings = [
+  { symbol: 'DEMO-US', name: 'Demo US Holdings', assetType: 'stock' },
+  { symbol: 'DEMO-HK', name: '示範港股（富途帳戶 300 股 成本 21.6 元）', assetType: 'stock' },
+  { symbol: 'DEMO-ETF', name: 'Demo Index Fund', assetType: 'etf' },
+  { symbol: 'DEMO-JP', name: 'Demo Japan Industries', assetType: 'stock' },
+  { symbol: 'DEMO-COIN', name: '示範加密貨幣', assetType: 'crypto' },
+  { symbol: 'CASH', name: '示範現金', assetType: 'cash' },
+];
+
+/** 直接使用正式流程的篩選函數；只在瀏覽器內運算，不會進行任何搜尋。 */
+function Privacy() {
+  const [question, setQuestion] = useState('我在富途用八萬元買了 321 股 DEMO-US，成本 12.5 美元，最新業績如何？聯儲局 2026 年減息有何影響？');
+  const kept = sanitizeSearchQuestion(question, demoHoldings.map((holding) => holding.symbol));
+  return (
+    <section className="card preview-case">
+      <h2>外部搜尋私隱</h2>
+      <p className="table-hint">本頁只顯示篩選結果，不會進行搜尋。新舊月報、季報及季報追問共用同一套規則。</p>
+      <h3>月報及季報：模擬持倉（由大至小）</h3>
+      <ul className="report-v2-limitations">{demoHoldings.map((holding) => <li key={holding.symbol}>{holding.symbol}｜{holding.name}</li>)}</ul>
+      <p>實際送出：<strong data-testid="search-targets">{describeSecurities(selectSearchSecurities(demoHoldings)) || '沒有'}</strong></p>
+      <h3>季報追問</h3>
+      <label className="form-field"><span>輸入任何問題試驗</span><textarea value={question} rows={4} onChange={(event) => setQuestion(event.target.value)} /></label>
+      <p>實際送出：<strong data-testid="search-question">{kept || '（全句涉及私人資料，不送出問題內容）'}</strong></p>
+      <p className="table-hint">季報內文、金額及對話上下文一律不送出。</p>
+    </section>
   );
 }
 
@@ -111,7 +174,7 @@ function Quarterly({ currency }: { currency: DisplayCurrency }) {
   );
 }
 
-const templates = { 個案甲: caseAUnverified, 個案乙: () => ({ ...caseB(), confirmations: [] }), 資料齊全: () => ({ ...normalScenario(), confirmations: [] }), 資料不全: incompleteScenario };
+const templates = { 個案甲: caseAUnverified, 個案乙: () => ({ ...caseB(), confirmations: [] }), 資料齊全: () => ({ ...normalScenario(), confirmations: [] }), 轉帳途中: transitScenario, 資料不全: incompleteScenario };
 
 function Custom({ currency }: { currency: DisplayCurrency }) {
   const [text, setText] = useState(() => JSON.stringify(caseAUnverified(), null, 2));
@@ -175,7 +238,7 @@ function App() {
         </div>
       </header>
       {tab === 'reports' ? <Reports currency={currency} /> : tab === 'review' ? <Review currency={currency} />
-        : tab === 'quarterly' ? <Quarterly currency={currency} /> : <Custom currency={currency} />}
+        : tab === 'quarterly' ? <Quarterly currency={currency} /> : tab === 'privacy' ? <Privacy /> : <Custom currency={currency} />}
     </main>
   );
 }

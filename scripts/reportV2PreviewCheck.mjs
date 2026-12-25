@@ -54,7 +54,7 @@ await Promise.all([[390, 844], [768, 1024], [1440, 900]].map(async ([width, heig
   const page = await open(width, height);
   const views = [
     ['normal', () => selectReport(page, '資料齊全')], ['incomplete', () => selectReport(page, '資料不全')], ['legacy', () => selectReport(page, '舊版月報')],
-    ['review', () => tab(page, '流水核對示範')], ['quarterly', () => tab(page, '季報幣別修正')], ['custom', () => tab(page, '自訂驗收個案')],
+    ['review', () => tab(page, '流水核對示範')], ['quarterly', () => tab(page, '季報幣別修正')], ['privacy', () => tab(page, '外部搜尋私隱')], ['custom', () => tab(page, '自訂驗收個案')],
   ];
   for (const [name, go] of views) {
     await go();
@@ -62,7 +62,7 @@ await Promise.all([[390, 844], [768, 1024], [1440, 900]].map(async ([width, heig
     if (shots) await page.screenshot({ path: `${shots}/${width}-${name}.png`, fullPage: true });
   }
   await page.context().close();
-  pass(`${width} 像素：六個畫面均沒有整頁橫向溢出`);
+  pass(`${width} 像素：七個畫面均沒有整頁橫向溢出`);
 }));
 
 const page = await open(1440, 900);
@@ -119,6 +119,39 @@ await page.locator('[data-record="demo-n-1"] select').selectOption('income');
 await page.locator('[data-record="demo-n-1"]').getByRole('button', { name: '儲存註明' }).click();
 assert.equal(await line(page, 'investmentResult'), '不提供');
 pass(`流水核對：未確認時不提供損益，確認後為 ${verified}，其後改動註明即須重新確認`);
+
+// 重新載入後再試匯率更正：確認失效，改回原值亦不會自動恢復，歷史仍可查閱。
+await tab(page, '月報畫面');
+await tab(page, '流水核對示範');
+const confirmEvery = async () => { while (await page.getByRole('button', { name: /^確認/ }).count()) await page.getByRole('button', { name: /^確認/ }).first().click(); };
+await confirmEvery();
+assert.equal(await line(page, 'flowStatus'), '流水已核實');
+await page.getByRole('button', { name: /^把當日匯率改為/ }).click();
+assert.equal(await line(page, 'flowStatus'), '確認後有改動，須重新核對');
+assert.equal(await line(page, 'investmentResult'), '不提供');
+await page.getByRole('button', { name: /^把當日匯率改為/ }).click();
+assert.equal(await page.getByTestId('usd-rate').innerText(), '7.783');
+assert.equal(await line(page, 'investmentResult'), '不提供');
+await confirmEvery();
+assert.equal(await line(page, 'flowStatus'), '流水已核實');
+await page.locator('.flow-review-history summary').click();
+const reviewHistory = await page.locator('.flow-review-history').innerText();
+for (const text of ['的確認已失效', '匯率 7.783', '匯率 7.7']) assert.ok(reviewHistory.includes(text), `核對歷史缺少「${text}」`);
+if (shots) await page.screenshot({ path: `${shots}/1440-review-history.png`, fullPage: true });
+pass('匯率更正：確認即時失效，改回原值仍須重新確認，舊確認的匯率及金額可在核對歷史查閱');
+
+await tab(page, '月報畫面');
+await selectReport(page, '轉帳途中跨月');
+assert.deepEqual([await line(page, 'assetChange'), await line(page, 'investmentResult')], ['HKD -3,005.00', 'HKD -5.00']);
+pass('跨月轉帳：帳面變化 −3,005，投資損益只有手續費 −5');
+
+await tab(page, '外部搜尋私隱');
+const targets = await page.getByTestId('search-targets').innerText();
+assert.equal(targets, 'DEMO-ETF (Demo Index Fund)、DEMO-HK、DEMO-US (Demo US Holdings)');
+const sentQuestion = await page.getByTestId('search-question').innerText();
+assert.doesNotMatch(sentQuestion, /富途|八萬|321|12\.5|成本/);
+assert.match(sentQuestion, /最新業績如何.*聯儲局 2026 年減息有何影響/);
+pass(`外部搜尋：四隻證券只送三隻，私人名稱及分句已剔除，實際送出「${sentQuestion}」`);
 
 await tab(page, '季報幣別修正');
 await setCurrency(page, 'HKD');

@@ -1,12 +1,15 @@
-import { FieldPath, type Firestore } from 'firebase-admin/firestore';
 import { getFirebaseAdminDb } from './firebaseAdmin.js';
 import { runPortfolioAnalysisRequest } from './analyzePortfolio.js';
-import { loadMonthlyFactsInput, parseMonth, ReportV2Error, reportPortfolioRef, type ReportV2Dependencies } from './monthlyReportV2.js';
+import {
+  loadMonthlyFactsInput, parseMonth, recordInvalidatedConfirmations, ReportV2Error, reportPortfolioRef, revisionRange, toRevisions,
+  type ReportV2Dependencies, type SavedRevision,
+} from './monthlyReportV2.js';
 import {
   buildAnalysisRequestFromAssets, buildAnalysisSessionWritePayload, buildReportDataQualitySummary, buildReportFactsPayload,
   generateGroundedSearchSummary, getScheduledAnalysisModel, isAbortTimeoutError, normalizeSnapshotDocument,
   readAnalysisPromptSettings, REPORT_TEXT_FORMAT_RULES, sanitizeForFirestore, SCHEDULED_MODEL_TIMEOUT_MS,
 } from './scheduledAnalysis.js';
+import { approveSearchTargets, selectSearchSecurities } from './searchPrivacy.js';
 import { buildReportAllocationSummaryFromHoldings } from '../src/lib/portfolio/reportAllocationSummary.js';
 import { buildMonthlyFactsV2 } from '../src/lib/reportV2/buildFacts.js';
 import { DAY_MS, hongKongMidnight } from '../src/lib/reportV2/period.js';
@@ -17,7 +20,7 @@ import type { AssetType, AccountSource, ReportFactsPayload } from '../src/types/
 import type { PortfolioAnalysisRequest, PortfolioAnalysisResponse } from '../src/types/portfolioAnalysis';
 import type { ReportFactsV2, SnapshotInput } from '../src/types/reportV2';
 
-export const REPORT_V2_PROMPT_VERSION = '2026-12-phase1-1';
+export const REPORT_V2_PROMPT_VERSION = '2026-12-phase1-2';
 /** 現有搜尋只能查「過去一個月」；月結後超過一星期便會混入其他月份的消息。 */
 const SEARCH_WINDOW_MS = 7 * DAY_MS;
 const MODEL_BUDGET_MS = 270_000;
@@ -136,22 +139,11 @@ function strictSnapshot(snapshot: ReturnType<typeof normalizeSnapshotDocument>, 
   return { ...snapshot, holdings, totalValueHKD: holdings.reduce((value, holding) => value + holding.marketValueHKD, 0) };
 }
 
-interface SavedRevision { id: string; revision: number; inputDigest?: string; isTimeoutFallback: boolean }
-
-const revisionRange = (db: Firestore, monthKey: string) => reportPortfolioRef(db).collection('analysisSessions')
-  // 編號為四位數字；冒號緊接在數字之後，剛好作為範圍上限。
-  .where(FieldPath.documentId(), '>=', `monthly-${monthKey}-r`).where(FieldPath.documentId(), '<', `monthly-${monthKey}-r:`);
-
-function toRevisions(query: { docs: Array<{ id: string; data: () => Record<string, unknown> }> }): SavedRevision[] {
-  return query.docs.map((entry) => {
-    const data = entry.data();
-    const meta = data.reportV2 as { inputDigest?: string } | undefined;
-    return { id: entry.id, revision: Number(entry.id.split('-r').at(-1)), inputDigest: meta?.inputDigest, isTimeoutFallback: data.isTimeoutFallback === true };
-  }).filter((entry) => Number.isInteger(entry.revision)).sort((left, right) => left.revision - right.revision);
+/** 只有最新一版的資料與現時相同才沿用；資料曾經改變後又改回，仍須另建版本，令最新版本反映現況。 */
+function reusable(revisions: SavedRevision[], digest: string): SavedRevision | undefined {
+  const latest = revisions.at(-1);
+  return latest && latest.inputDigest === digest && !latest.isTimeoutFallback ? latest : undefined;
 }
-
-const reusable = (revisions: SavedRevision[], digest: string) =>
-  revisions.find((entry) => entry.inputDigest === digest && !entry.isTimeoutFallback);
 
 export interface GenerateDependencies extends ReportV2Dependencies {
   search?: typeof generateGroundedSearchSummary;
@@ -159,22 +151,11 @@ export interface GenerateDependencies extends ReportV2Dependencies {
   readPromptSettings?: typeof readAnalysisPromptSettings;
 }
 
-const MAX_SEARCH_SYMBOLS = 8;
-
-/**
- * 交給外部搜尋的內容：只有公開股票或基金的代號及名稱。
- * 不帶數量及價格；按代號排列以免透露比重；最多八個且不超過持倉項數一半，故不會等同完整持倉清單。
- */
+/** 交給外部搜尋的內容：只有部分公開股票或基金的代號及名稱；挑選規則與舊版月報及季報共用。 */
 export function buildSearchTargets(facts: ReportFactsV2) {
-  const limit = Math.min(MAX_SEARCH_SYMBOLS, Math.max(1, Math.floor(facts.holdings.length / 2)));
-  const listed = facts.holdings.filter((holding) => (holding.assetType === 'stock' || holding.assetType === 'etf') && holding.ticker)
-    .slice(0, limit).sort((left, right) => left.ticker.localeCompare(right.ticker))
-    .map((holding) => ({ symbol: holding.ticker, name: holding.name, assetType: holding.assetType }));
-  // 其他類別只提供類別名稱，不提供個別資產。
-  const otherTypes = [...new Set(facts.holdings.map((holding) => holding.assetType))].filter((type) => type !== 'stock' && type !== 'etf')
-    .map((assetType) => ({ symbol: '', name: '', assetType }));
-  return [...listed, ...otherTypes].map((entry) => ({ ...entry, currency: 'HKD', quantity: 0, currentPrice: 0 })) as
-    unknown as Parameters<typeof generateGroundedSearchSummary>[0]['assets'];
+  const targets = selectSearchSecurities(facts.holdings.map(({ ticker, name, assetType }) => ({ symbol: ticker, name, assetType })))
+    .map((entry) => ({ ...entry, currency: 'HKD', quantity: 0, currentPrice: 0 }));
+  return approveSearchTargets(targets) as unknown as Parameters<typeof generateGroundedSearchSummary>[0]['assets'];
 }
 
 /** 建立一份新的月報版本。原有月報（包括舊版）一律保留，不會覆蓋。 */
@@ -183,9 +164,10 @@ export async function runMonthlyReportV2(month: unknown, generationJobId: string
   const now = dependencies.now ?? Date.now;
   const startedAt = now();
   const monthKey = parseMonth(month, startedAt);
-  const { input, closingDocument } = await loadMonthlyFactsInput(monthKey, { db, now });
+  const { input, review, closingDocument } = await loadMonthlyFactsInput(monthKey, { db, now });
   const facts = buildMonthlyFactsV2(input);
   if (!input.closing || !closingDocument) throw new ReportV2Error(`未找到${facts.period.label}的期末快照，未能生成月報。`);
+  await recordInvalidatedConfirmations(review, facts.flows, { db, now });
 
   const existing = reusable(toRevisions(await revisionRange(db, monthKey).get()), facts.inputs.inputDigest);
   const reuse = (saved: SavedRevision) => ({

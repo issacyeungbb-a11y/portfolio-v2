@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import type { FlowReviewChange } from '../../hooks/useMonthlyFlowReview';
-import { accountLabel, flowStatusLabels, formatAmount, NOT_AVAILABLE } from '../../lib/reportV2/present.js';
-import type { FlowAnnotation, FlowClassification, MonthlyFlowReviewView } from '../../types/reportV2';
+import { parseInstant, toHongKongIso } from '../../lib/reportV2/period.js';
+import { accountLabel, flowStatusLabels, formatAmount, formatHongKongTime, NOT_AVAILABLE } from '../../lib/reportV2/present.js';
+import type { FlowAnnotation, FlowClassification, FlowConfirmationEvidence, FlowReviewHistoryEntry, MonthlyFlowReviewView } from '../../types/reportV2';
 
 interface MonthlyFlowReviewPanelProps {
   view: MonthlyFlowReviewView | null;
@@ -34,7 +35,7 @@ function RecordRow({ record, initial, busy, onSave }: {
         <span>{needsAmount ? NOT_AVAILABLE : formatAmount(String(record.amount), record.currency || '幣別不詳')}</span>
       </div>
       <p className="table-hint">
-        來源：{record.source}{record.note ? `｜備註：${record.note}` : ''}{record.annotated ? '｜已有註明' : ''}
+        來源：{record.source}{record.note ? `｜備註：${record.note}` : ''}{record.inheritedAnnotation ? '｜沿用相鄰月份的註明' : record.annotated ? '｜已有註明' : ''}
       </p>
       <div className="flow-review-fields">
         <label className="form-field">
@@ -67,6 +68,42 @@ function RecordRow({ record, initial, busy, onSave }: {
   );
 }
 
+const actionLabels: Record<FlowReviewHistoryEntry['action'], string> = {
+  annotate: '改動註明', confirm: '確認流水', unconfirm: '取消確認', invalidate: '生成月報時發現資料已改動',
+};
+const evidenceText = (evidence: FlowConfirmationEvidence | undefined) => evidence
+  ? `外部淨入金 ${formatAmount(evidence.netExternalHKD, 'HKD', { sign: true })}（${evidence.records
+      .map((record) => `${record.date} ${formatAmount(record.amountLocal, record.currency, { sign: true })}${record.currency !== 'HKD' ? `，匯率 ${record.fxRate ?? NOT_AVAILABLE}` : ''}`)
+      .join('；') || '沒有流水'}）`
+  : '當時沒有保存明細';
+const timeText = (value: string) => {
+  const at = parseInstant(value);
+  return at === null ? value : formatHongKongTime(toHongKongIso(at));
+};
+
+/** 每次確認、改動及失效的紀錄，只增不改。 */
+function ReviewHistory({ entries }: { entries: FlowReviewHistoryEntry[] }) {
+  return (
+    <details className="flow-review-history">
+      <summary>核對歷史（{entries.length} 次）</summary>
+      <ul className="report-v2-limitations">
+        {entries.map((entry) => (
+          <li key={entry.version} data-history={entry.version}>
+            第 {entry.version} 次｜{timeText(entry.at)}｜{actionLabels[entry.action]}
+            {entry.accountSource ? `｜${accountLabel(entry.accountSource)}` : ''}
+            {entry.action === 'confirm' && entry.confirmation ? `｜${evidenceText(entry.confirmation.evidence)}` : ''}
+            {entry.invalidated.map((item) => (
+              <div key={item.accountSource}>
+                {accountLabel(item.accountSource)}於 {timeText(item.confirmedAt)} 的確認已失效｜當時：{evidenceText(item.evidence)}｜改動後：{evidenceText(item.current)}
+              </div>
+            ))}
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
 /** 逐帳戶核對某月份的資金流水；所有註明另行保存，原始流水不變。 */
 export function MonthlyFlowReviewPanel({ view, busy, error, onReload, onChange }: MonthlyFlowReviewPanelProps) {
   const flows = view?.facts.flows;
@@ -81,6 +118,11 @@ export function MonthlyFlowReviewPanel({ view, busy, error, onReload, onChange }
         {flows ? <span className="chip chip-soft">{flowStatusLabels[flows.status]}</span> : null}
       </div>
       {error ? <p className="status-message status-message-error" role="alert">{error}</p> : null}
+      {view?.reportOutdated ? (
+        <p className="status-message status-message-warning" role="status">
+          已保存的第 {view.latestReportRevision} 版月報之後，流水、匯率、快照或確認狀況有改動。舊版本保留不變，請核對後重新生成新版本。
+        </p>
+      ) : null}
       {!view ? (
         <p className="status-message">{busy ? '讀取中…' : '未有資料。'} <button className="button button-secondary" type="button" disabled={busy} onClick={onReload}>重新讀取</button></p>
       ) : (
@@ -103,7 +145,7 @@ export function MonthlyFlowReviewPanel({ view, busy, error, onReload, onChange }
               {view.records.map((record) => (
                 <RecordRow
                   key={`${record.source}|${record.id}|${view.review.version}`} record={record} busy={busy}
-                  initial={view.review.annotations[record.id] ?? {}}
+                  initial={view.review.annotations[record.id] ?? record.inheritedAnnotation ?? {}}
                   onSave={(annotation) => onChange({ action: 'annotate', recordId: record.id, annotation })}
                 />
               ))}
@@ -119,7 +161,7 @@ export function MonthlyFlowReviewPanel({ view, busy, error, onReload, onChange }
                 <li key={account} data-account={account}>
                   <div>
                     <strong>{accountLabel(account)}</strong>
-                    <span className="table-hint">{count} 筆流水｜{confirmed ? '已確認' : outdated ? '確認後有改動，須重新核對' : '未確認'}</span>
+                    <span className="table-hint">{count} 筆流水｜{confirmed ? '已確認' : outdated ? '原有確認已失效，須重新核對' : '未確認'}</span>
                   </div>
                   {confirmed ? (
                     <button className="button button-secondary" type="button" disabled={busy} onClick={() => onChange({ action: 'unconfirm', accountSource: account })}>取消確認</button>
@@ -133,6 +175,7 @@ export function MonthlyFlowReviewPanel({ view, busy, error, onReload, onChange }
               );
             })}
           </ul>
+          {view.history?.length ? <ReviewHistory entries={view.history} /> : null}
         </>
       )}
     </section>

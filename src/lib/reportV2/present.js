@@ -1,4 +1,4 @@
-import { parseDecimal, toFixedText, decimal, multiply, roundTo, sum } from "./decimal.js";
+import { parseDecimal, toFixedText, toText, decimal, multiply, roundTo, sum } from "./decimal.js";
 import { convertStrict, normalizeFxRates } from "./valuation.js";
 const NOT_CONVERTIBLE = "\u7121\u6CD5\u63DB\u7B97";
 const NOT_AVAILABLE = "\u672A\u6709\u8CC7\u6599";
@@ -10,7 +10,8 @@ const reasonLabels = {
   valuation_time_unknown: "\u4F30\u503C\u6642\u9593\u672A\u4FDD\u5B58",
   valuation_off_boundary: "\u4F30\u503C\u6642\u9593\u8207\u6708\u4EFD\u754C\u7DDA\u6709\u504F\u5DEE",
   price_time_unknown: "\u90E8\u5206\u8CC7\u7522\u6C92\u6709\u5831\u50F9\u6642\u9593",
-  price_time_off_boundary: "\u90E8\u5206\u5831\u50F9\u6642\u9593\u4E0D\u7B26\u5408\u6708\u4EFD\u754C\u7DDA",
+  price_time_off_boundary: "\u90E8\u5206\u5831\u50F9\u6642\u9593\u4E0D\u7B26\u5408\u4F30\u503C\u6642\u9EDE",
+  price_fallback: "\u90E8\u5206\u8CC7\u7522\u6CBF\u7528\u8F03\u820A\u50F9\u683C",
   snapshot_date_conflict: "\u5FEB\u7167\u65E5\u671F\u8207\u4F30\u503C\u6642\u9593\u4E0D\u7B26",
   endpoint_order_invalid: "\u671F\u521D\u4F30\u503C\u4E0D\u65E9\u65BC\u671F\u672B\u4F30\u503C",
   endpoint_too_far: "\u5FEB\u7167\u65E5\u671F\u8207\u6708\u4EFD\u754C\u7DDA\u76F8\u5DEE\u904E\u9060",
@@ -96,6 +97,7 @@ function buildReportSections(facts, currency) {
   const { performance, flows, period } = facts;
   const rates = closing?.fxRates ?? opening?.fxRates ?? { HKD: "1" };
   const money = (value, sign = false) => presentHKD(value, currency, rates, { sign });
+  const transit = toText((parseDecimal(flows.closingTransitHKD) ?? 0n) - (parseDecimal(flows.openingTransitHKD) ?? 0n));
   const residual = (total, parts) => roundingNote(total, parts, currency, rates);
   const join = (...notes) => notes.filter(Boolean).join("\uFF5C") || void 0;
   const verified = flows.status === "verified";
@@ -153,7 +155,8 @@ function buildReportSections(facts, currency) {
         value: performance.investmentResultHKD === null ? "\u4E0D\u63D0\u4F9B" : money(performance.investmentResultHKD, true),
         note: performance.investmentResultHKD === null ? describeReasons(performance.investmentResultReasons) : join(
           `\u6DE8\u8CC7\u7522\u8B8A\u5316\u6E1B\u53BB\u5169\u6B21\u4F30\u503C\u4E4B\u9593\u7684\u5916\u90E8\u6DE8\u5165\u91D1 ${money(flows.windowNetExternalHKD, true)}`,
-          residual(performance.investmentResultHKD, [[performance.assetChangeHKD, 1], [flows.windowNetExternalHKD, -1]])
+          transit === "0" ? "" : `\u4E26\u8ABF\u6574\u8F49\u5E33\u9014\u4E2D\u8CC7\u91D1 ${money(transit, true)}`,
+          residual(performance.investmentResultHKD, [[performance.assetChangeHKD, 1], [flows.windowNetExternalHKD, -1], [transit, 1]])
         )
       },
       returnLine("snapshotPeriod", "\u5FEB\u7167\u671F\u9593\u56DE\u5831", performance.snapshotPeriod),

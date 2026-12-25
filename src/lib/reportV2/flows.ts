@@ -29,6 +29,8 @@ export interface FlowResult {
   /** 從期初估值移到自然月零時所需剔除的資金。 */
   openingAdjustment: Decimal;
   closingAdjustment: Decimal;
+  /** 指定估值時間仍在途中的內部轉帳；正數代表快照漏計，負數代表重複計入，無法判斷時為 null。 */
+  transitAt: (valuationMs: number, includedEventIds?: string[]) => Decimal | null;
   excludedIds: string[];
 }
 
@@ -54,6 +56,18 @@ const flowDate = (record: CashFlowRecord) => {
   return record.date && hongKongMidnight(record.date) !== null ? record.date : null;
 };
 
+type SavedRates = MonthlyFactsInput['fxRatesByDate'];
+
+/** 入帳匯率：先用紀錄自身匯率，其次用當日快照已保存的匯率；不會套用即時或固定匯率。 */
+export function resolveFlowRate(record: CashFlowRecord, date: string, ratesByDate: SavedRates): { rate: Decimal | null; source: ReportV2Flow['fxSource'] } {
+  const currency = normalizeCurrencyCode(record.currency || '');
+  if (currency === 'HKD') return { rate: ONE, source: 'fixed_hkd' };
+  const recorded = parseDecimal(record.fxRateToHKD);
+  if (recorded !== null && recorded > ZERO) return { rate: recorded, source: 'record' };
+  const saved = parseDecimal(Object.entries(ratesByDate?.[date] ?? {}).find(([code]) => normalizeCurrencyCode(code) === currency)?.[1]);
+  return saved !== null && saved > ZERO ? { rate: saved, source: 'snapshot_of_date' } : { rate: null, source: 'missing' };
+}
+
 const signature = (record: CashFlowRecord) => ({
   type: record.type,
   amount: parseDecimal(record.amount)?.toString() ?? null,
@@ -61,14 +75,32 @@ const signature = (record: CashFlowRecord) => ({
   date: flowDate(record),
 });
 
-/** 每個帳戶的流水摘要；任何影響計算的欄位改動，舊有的核對確認即告失效。 */
-export function flowDigests(records: CashFlowRecord[], accounts: string[]): Record<string, string> {
+/** 兩份副本均有填寫而數值不同的欄位，同屬衝突；只有一份填寫則不算。 */
+function sameDetails(left: CashFlowRecord, right: CashFlowRecord): boolean {
+  const details = (record: CashFlowRecord) => [
+    record.accountSource || null, record.classification ?? null, record.transferGroupId ?? null,
+    parseDecimal(record.fxRateToHKD)?.toString() ?? null, parseInstant(record.effectiveAt),
+  ];
+  const others = details(right);
+  return details(left).every((value, index) => value === null || others[index] === null || value === others[index]);
+}
+
+/**
+ * 每個帳戶的流水摘要，包括實際採用的入帳匯率。
+ * 任何影響計算的改動均令舊有確認失效；只是寫法不同（例如 7.8 與 7.80）則不受影響。
+ */
+export function flowDigests(records: CashFlowRecord[], accounts: string[], ratesByDate?: SavedRates): Record<string, string> {
+  const appliedRate = (record: CashFlowRecord) => {
+    const date = flowDate(record);
+    const rate = date === null || parseDecimal(record.amount) === null ? null : resolveFlowRate(record, date, ratesByDate).rate;
+    return rate === null ? null : toText(rate);
+  };
   return Object.fromEntries(accounts.map((account) => [account, digestOf(
     records.filter((record) => record.accountSource === account)
       .map((record) => ({
         ...signature(record), id: record.id, eventId: record.eventId, source: record.source,
-        effectiveAt: record.effectiveAt ?? null, classification: record.classification ?? null,
-        transferGroupId: record.transferGroupId ?? null, fxRateToHKD: record.fxRateToHKD == null ? null : String(record.fxRateToHKD),
+        effectiveAt: parseInstant(record.effectiveAt), classification: record.classification ?? null,
+        transferGroupId: record.transferGroupId ?? null, appliedRate: appliedRate(record),
       }))
       .sort((left, right) => `${left.source}|${left.id}`.localeCompare(`${right.source}|${right.id}`)),
   )]));
@@ -109,10 +141,13 @@ export function reconcileFlows(params: {
     .filter((value): value is string => value !== null).sort().at(-1)!;
 
   // 只處理兩端估值及自然月所涵蓋日期內的紀錄；沒有有效日期者不能推定屬於其他月份。
-  const relevant = input.cashFlows.filter((record) => {
+  const inPeriod = (record: CashFlowRecord) => {
     const date = flowDate(record);
     return date === null || (date >= firstDate && date <= lastDate);
-  });
+  };
+  // 內部轉帳可能跨月到帳，同組的另一邊須一併取用才可配對。
+  const groupsInPeriod = new Set(input.cashFlows.filter(inPeriod).map((record) => record.transferGroupId).filter(Boolean));
+  const relevant = input.cashFlows.filter((record) => inPeriod(record) || groupsInPeriod.has(record.transferGroupId ?? ''));
   const excluded = new Set<string>();
 
   // 一、按原始事件識別碼去重。
@@ -127,9 +162,10 @@ export function reconcileFlows(params: {
     const preferred = copies.find((record) => record.source === '資金流水帳') ?? copies[0];
     duplicateRecordCount += copies.length - 1;
     const base = JSON.stringify(signature(preferred));
-    const conflicting = copies.filter((record) => record.amount !== null && JSON.stringify(signature(record)) !== base);
+    const conflicting = copies.filter((record) => record.amount !== null &&
+      (JSON.stringify(signature(record)) !== base || !sameDetails(preferred, record)));
     if (conflicting.length > 0) {
-      report('duplicate_conflict', 'blocking', '同一事件的兩份副本金額、日期或性質不同，須先確認哪一份正確。', copies);
+      report('duplicate_conflict', 'blocking', '同一事件的兩份副本在帳戶、金額、日期、性質或匯率上不同，須先確認哪一份正確。', copies);
       excluded.add(preferred.id);
       continue;
     }
@@ -167,21 +203,18 @@ export function reconcileFlows(params: {
     }
     const currency = normalizeCurrencyCode(record.currency || '');
     const at = parseInstant(record.effectiveAt);
+    if (record.effectiveAt && at === null) {
+      report('effective_time_invalid', 'review', '生效時間的日期或格式無效，現按登記日期處理，請更正。', [record]);
+    }
+    const registered = record.date ? hongKongMidnight(record.date) : null;
+    if (at !== null && registered !== null && (Math.abs(hongKongMidnight(date)! - registered) > DAY_MS || record.date!.slice(0, 7) !== date.slice(0, 7))) {
+      report('effective_date_differs', 'review', `登記日期為 ${record.date}，生效日期為 ${date}；現按生效日期歸入月份，請確認。`, [record]);
+    }
     const signed = record.type === 'withdrawal' ? -amount : amount;
-    let rate: Decimal | null = null;
-    let fxSource: ReportV2Flow['fxSource'] = 'missing';
-    if (currency === 'HKD') { rate = ONE; fxSource = 'fixed_hkd'; }
-    else {
-      const recorded = parseDecimal(record.fxRateToHKD);
-      const saved = Object.entries(input.fxRatesByDate?.[date] ?? {})
-        .find(([code]) => normalizeCurrencyCode(code) === currency)?.[1];
-      const daily = parseDecimal(saved);
-      if (recorded !== null && recorded > ZERO) { rate = recorded; fxSource = 'record'; }
-      else if (daily !== null && daily > ZERO) { rate = daily; fxSource = 'snapshot_of_date'; }
-      else {
-        report('flow_fx_missing', 'blocking', `缺少 ${date} 的 ${currency || '不明幣種'} 匯率，未能把資金換算為港元。`, [record]);
-        excluded.add(record.id);
-      }
+    const { rate, source: fxSource } = resolveFlowRate(record, date, input.fxRatesByDate);
+    if (rate === null) {
+      report('flow_fx_missing', 'blocking', `缺少 ${date} 的 ${currency || '不明幣種'} 匯率，未能把資金換算為港元。`, [record]);
+      excluded.add(record.id);
     }
     const hkd = rate === null ? null : multiply(signed, rate);
     const instant = at ?? hongKongMidnight(date)!;
@@ -216,6 +249,7 @@ export function reconcileFlows(params: {
   }
   let internalTransferCount = 0;
   let transferFees = ZERO;
+  const paired: Array<{ incoming: Working[]; outgoing: Working[]; records: CashFlowRecord[] }> = [];
   for (const group of transferGroups.values()) {
     const legs = group.filter((item) => item.entry.classification === 'internal_transfer');
     const fees = group.filter((item) => item.entry.classification === 'fee');
@@ -242,6 +276,7 @@ export function reconcileFlows(params: {
     }
     internalTransferCount += 1;
     transferFees += fee;
+    paired.push({ incoming, outgoing, records });
   }
   const external = working.filter((item) => item.entry.classification === 'external' && !excluded.has(item.record.id));
   for (const outgoing of external.filter((item) => item.signed < ZERO)) {
@@ -265,6 +300,36 @@ export function reconcileFlows(params: {
     if (dayStart >= valuationMs) return false;
     return null;
   };
+  /** 一組轉帳在估值時的途中資金：已轉出而應到帳者，減去已到帳者。 */
+  const transitOf = ({ incoming, outgoing }: typeof paired[number], valuationMs: number, included: Set<string>): Decimal | null => {
+    const reflected = (legs: Working[]) => {
+      const states = legs.map((item) => reflectedIn(item, valuationMs, included));
+      return states.includes(null) ? null : absolute(sum(legs.filter((_, index) => states[index]).map((item) => item.hkd!)));
+    };
+    const [sent, received] = [reflected(outgoing), reflected(incoming)];
+    if (sent === null || received === null) return null;
+    const expected = sum(incoming.map((item) => item.hkd!));
+    return (sent < expected ? sent : expected) - received;
+  };
+  const transitAt: FlowResult['transitAt'] = (valuationMs, includedEventIds = []) => {
+    const values = paired.map((group) => transitOf(group, valuationMs, new Set(includedEventIds)));
+    return values.includes(null) ? null : sum(values as Decimal[]);
+  };
+  for (const [label, snapshot, valuationMs, included] of [
+    ['期初', params.opening, params.openingMs, includedInOpening], ['期末', params.closing, params.closingMs, includedInClosing],
+  ] as const) {
+    if (!snapshot || valuationMs === null) continue;
+    for (const group of paired) {
+      const transit = transitOf(group, valuationMs, included);
+      if (transit === null) {
+        report('transfer_boundary_unknown', 'blocking', `內部轉帳與${label}快照同日，但沒有生效時間，未能判斷快照是否已反映兩邊帳戶。`, group.records);
+      } else if (transit !== ZERO) {
+        report('transfer_in_transit', 'review', transit > ZERO
+          ? `${label}估值時有內部轉帳仍在途中，快照沒有包括這筆資金；計算損益時已補回。`
+          : `${label}估值時有內部轉帳已到帳而未扣除，快照重複計入；計算損益時已剔除。`, group.records, { amountHKD: toText(transit) });
+      }
+    }
+  }
   const calendar: ResolvedFlow[] = [];
   const window: ResolvedFlow[] = [];
   let openingAdjustment = ZERO;
@@ -334,28 +399,37 @@ export function reconcileFlows(params: {
   const accountsIn = (snapshot: SnapshotInput | null) => snapshot?.holdings.map((holding) => holding.accountSource) ?? [];
   const requiredAccounts = [...new Set([...accountsIn(params.opening), ...accountsIn(params.closing), ...relevant.map((record) => record.accountSource)])]
     .filter(Boolean).sort();
-  const digestByAccount = flowDigests(relevant, requiredAccounts);
+  const digestByAccount = flowDigests(relevant, requiredAccounts, input.fxRatesByDate);
   const confirmations = new Map<string, FlowConfirmation>((input.confirmations ?? []).map((entry) => [entry.accountSource, entry]));
-  const confirmedAccounts = requiredAccounts.filter((account) => confirmations.get(account)?.digest === digestByAccount[account]);
+  const confirmedAccounts = requiredAccounts.filter((account) => {
+    const confirmation = confirmations.get(account);
+    return confirmation !== undefined && !confirmation.invalidatedAt && confirmation.digest === digestByAccount[account];
+  });
   const staleAccounts = requiredAccounts.filter((account) => confirmations.has(account) && !confirmedAccounts.includes(account));
   const blocking = issues.some((entry) => entry.severity === 'blocking');
   const status: FlowStatus = blocking ? 'needs_review'
     : staleAccounts.length ? 'stale'
     : requiredAccounts.length > 0 && confirmedAccounts.length === requiredAccounts.length ? 'verified'
     : 'unverified';
-  if (staleAccounts.length) issues.push({ code: 'confirmation_stale', area: 'flows', severity: 'blocking', accountSource: staleAccounts.join('、'), message: '確認後流水有改動，須重新核對。' });
+  if (staleAccounts.length) issues.push({ code: 'confirmation_stale', area: 'flows', severity: 'blocking', accountSource: staleAccounts.join('、'), message: '確認後流水或匯率有改動，原有確認已失效，須重新核對。' });
   const pending = requiredAccounts.filter((account) => !confirmations.has(account));
   if (pending.length) issues.push({ code: 'confirmation_missing', area: 'flows', severity: 'blocking', accountSource: pending.join('、'), message: '帳戶流水尚未確認齊全；快照所記的零值不能證明沒有出入金。' });
 
   let differenceReason: string | null = null;
-  if (difference !== ZERO) {
+  // 快照確有記錄而金額不同，屬事後改動；即使流水已確認，亦須列明。
+  const recordedMismatch = dayRows.some((day) => day.snapshotStatus === 'ledger_recorded' && day.differenceHKD !== '0');
+  if (difference !== ZERO || recordedMismatch) {
     const onlyDefaultZero = dayRows.every((day) => day.differenceHKD === '0' || day.snapshotStatus !== 'ledger_recorded');
     differenceReason = onlyDefaultZero
       ? status === 'verified' ? '舊快照沒有記錄資金流水，預設為零；現以已核實的流水帳取代。' : '舊快照沒有記錄資金流水，預設為零；流水帳尚未核實。'
       : '流水帳在快照保存後有補登或修改。';
-    issues.push({ code: 'snapshot_flow_difference', area: 'flows', severity: status === 'verified' ? 'info' : 'review', message: differenceReason, amountHKD: toText(difference) });
+    issues.push({ code: 'snapshot_flow_difference', area: 'flows', severity: status === 'verified' && !recordedMismatch ? 'info' : 'review', message: differenceReason, amountHKD: toText(difference) });
   }
 
+  const transitText = (valuationMs: number | null, snapshot: SnapshotInput | null) => {
+    const transit = valuationMs === null || !snapshot ? null : transitAt(valuationMs, snapshot.includedFlowEventIds);
+    return transit === null ? null : toText(transit);
+  };
   return {
     flows: {
       status,
@@ -366,6 +440,8 @@ export function reconcileFlows(params: {
       differenceReason,
       internalTransferCount,
       internalTransferFeesHKD: toText(transferFees),
+      openingTransitHKD: transitText(params.openingMs, params.opening),
+      closingTransitHKD: transitText(params.closingMs, params.closing),
       duplicateRecordCount,
       requiredAccounts,
       confirmedAccounts,
@@ -378,6 +454,7 @@ export function reconcileFlows(params: {
     window,
     openingAdjustment,
     closingAdjustment,
+    transitAt,
     excludedIds: [...excluded],
   };
 }

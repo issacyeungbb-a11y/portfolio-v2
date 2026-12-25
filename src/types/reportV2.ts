@@ -105,10 +105,38 @@ export interface SnapshotFlowCapture {
   digest: string | null;
 }
 
+/** 確認當刻所見的流水、匯率及港元金額，供日後查對。 */
+export interface FlowConfirmationEvidence {
+  netExternalHKD: string;
+  records: Array<Pick<ReportV2Flow, 'id' | 'date' | 'effectiveAt' | 'classification' | 'amountLocal' | 'currency' | 'fxRate' | 'fxSource' | 'amountHKD'>>;
+}
+
 export interface FlowConfirmation {
   accountSource: string;
   digest: string;
   confirmedAt: string;
+  evidence?: FlowConfirmationEvidence;
+  /** 一經記錄失效，即使資料改回原樣亦須重新確認。 */
+  invalidatedAt?: string;
+}
+
+/** 失效的確認連同當時證據及改動後的情況，一併保留。 */
+export interface InvalidatedConfirmation extends FlowConfirmation {
+  invalidatedAt: string;
+  current: FlowConfirmationEvidence;
+}
+
+export interface FlowReviewHistoryEntry {
+  version: number;
+  at: string;
+  action: 'annotate' | 'confirm' | 'unconfirm' | 'invalidate';
+  accountSource?: string;
+  recordId?: string;
+  before?: FlowAnnotation | null;
+  after?: FlowAnnotation | null;
+  /** 本次建立或取消的確認。 */
+  confirmation?: FlowConfirmation | null;
+  invalidated: InvalidatedConfirmation[];
 }
 
 export interface MonthlyFactsInput {
@@ -230,6 +258,9 @@ export interface ReportV2Flows {
   differenceReason: string | null;
   internalTransferCount: number;
   internalTransferFeesHKD: string;
+  /** 估值時已轉出而未到帳的內部轉帳；快照沒有包括，計算損益時補回。 */
+  openingTransitHKD?: string | null;
+  closingTransitHKD?: string | null;
   duplicateRecordCount: number;
   requiredAccounts: string[];
   confirmedAccounts: string[];
@@ -332,5 +363,10 @@ export interface MonthlyFlowReviewView {
   label: string;
   review: MonthlyFlowReview;
   facts: ReportFactsV2;
-  records: Array<CashFlowRecord & { note?: string; annotated: boolean }>;
+  records: Array<CashFlowRecord & { note?: string; annotated: boolean; inheritedAnnotation?: FlowAnnotation }>;
+  /** 由新至舊；只增不改。 */
+  history?: FlowReviewHistoryEntry[];
+  /** 最新一份已保存的月報，以及它是否已落後於現時資料。 */
+  latestReportRevision?: number | null;
+  reportOutdated?: boolean;
 }

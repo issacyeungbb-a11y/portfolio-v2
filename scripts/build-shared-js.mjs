@@ -47,6 +47,7 @@ const SHARED_SRC_MODULES = [
   'src/lib/reportV2/buildFacts.ts',
   'src/lib/reportV2/present.ts',
   'src/lib/reportV2/captureFields.ts',
+  'src/lib/reportV2/review.ts',
 ];
 
 const serverEntries = readdirSync(join(rootDir, 'server'))

@@ -34,7 +34,7 @@ export function linkReturns(segments: Array<{ start: Decimal; end: Decimal }>): 
 }
 
 /** 估值在入金前五分鐘內，視為入金前一刻的估值。 */
-const EXACT_VALUATION_GAP_MS = 5 * MINUTE_MS;
+export const EXACT_VALUATION_GAP_MS = 5 * MINUTE_MS;
 /** 相鄰兩次估值相隔不超過 36 小時，才可作日近似。 */
 const DAILY_GAP_MS = 1.5 * DAY_MS;
 

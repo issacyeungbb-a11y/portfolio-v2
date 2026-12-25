@@ -104,6 +104,7 @@ function moneyWeighted(opening, closing, flows) {
   return { ok: true, value: decimal((roots[0] - 1).toFixed(12)), denominator: null };
 }
 export {
+  EXACT_VALUATION_GAP_MS,
   investmentResult,
   linkReturns,
   modifiedDietz,

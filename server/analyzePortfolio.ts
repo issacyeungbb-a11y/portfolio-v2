@@ -22,6 +22,7 @@ import {
 } from './analysisModels';
 import { type AnalysisIntent, classifyIntent, intentNeedsExternalSearch } from './analysisIntent';
 import { convertToHKDValue, formatCurrencyRounded } from '../src/lib/currency.js';
+import { listPublicSecurities, describeSecurities, publicReportPeriod, sanitizeSearchQuestion, selectSearchSecurities } from './searchPrivacy.js';
 
 const ANALYZE_ROUTE = '/api/analyze' as const;
 const GEMINI_GROUNDING_TIMEOUT_MS = 8_000;
@@ -1570,15 +1571,23 @@ async function generateGeminiContentViaRest(args: {
   return payload;
 }
 
-function buildGeneralQuestionSearchPrompt(request: PortfolioAnalysisRequest, intent: AnalysisIntent) {
-  const searchTargets = [...request.holdings]
-    .filter((holding) => holding.assetType !== 'cash')
-    .sort((left, right) => right.marketValueHKD - left.marketValueHKD)
-    .slice(0, 10);
-  const tickers =
-    searchTargets.map((holding) => `${holding.ticker} (${holding.name})`).join('、') || '目前無主要持倉';
-  const question = request.analysisQuestion.trim() || '目前投資組合有咩最新外部資訊值得留意？';
-  const conversationContext = truncateConversationContext(request.conversationContext || '', 500);
+/**
+ * 追問搜尋只取公開範圍：經逐句篩選的問題、問題提及的公開代號（沒有提及則為部分公開證券）及季度名稱。
+ * 對話上下文即季報內文，載有金額及持倉，不會送出。
+ */
+function buildSearchScope(request: PortfolioAnalysisRequest) {
+  const mentioned = new Set(extractMentionedTickers(request).map((ticker) => ticker.toUpperCase()));
+  const ranked = [...request.holdings].sort((left, right) => right.marketValueHKD - left.marketValueHKD);
+  const named = ranked.filter((holding) => mentioned.has(holding.ticker.toUpperCase()));
+  return {
+    question: sanitizeSearchQuestion(request.analysisQuestion || '', request.holdings.map((holding) => holding.ticker)),
+    securities: describeSecurities(mentioned.size ? listPublicSecurities(named) : selectSearchSecurities(ranked)),
+    period: publicReportPeriod(request.conversationContext),
+  };
+}
+
+export function buildGeneralQuestionSearchPrompt(request: PortfolioAnalysisRequest, intent: AnalysisIntent) {
+  const { question, securities, period } = buildSearchScope(request);
   const retrievedDate = new Date().toISOString().slice(0, 10);
   const sourceLimit = getExternalSourceLimit(intent);
   const officialSourceRule =
@@ -1601,9 +1610,9 @@ function buildGeneralQuestionSearchPrompt(request: PortfolioAnalysisRequest, int
     '3. 若問題涉及宏觀，整理利率、通脹、美元、債息、政策、風險偏好、主要市場表現與資金流向。',
     '4. 若問題涉及持倉，整理與主要持倉最相關的近期外部資訊，並標明哪些 ticker 可能受影響。',
     '5. 若資料有衝突或不完整，請標明不確定之處；不要用舊資料扮最新。',
-    `使用者問題：${question}`,
-    `對話上下文：${conversationContext || '目前未有前文對話。'}`,
-    `主要持倉：${tickers}`,
+    `使用者問題：${question || '（問題內容涉及私人資料，沒有提供；請按問題類型及以下代號整理最新公開資訊。）'}`,
+    ...(period ? [`相關報告季度：${period}`] : []),
+    `相關公開證券代號：${securities || '沒有指定'}`,
     '請只輸出 valid JSON，不要 markdown code fence。格式：',
     `{
   "summary": "繁體中文摘要，最多 500 字",

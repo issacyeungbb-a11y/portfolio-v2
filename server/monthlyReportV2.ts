@@ -1,12 +1,13 @@
-import { Timestamp, type DocumentReference, type Firestore } from 'firebase-admin/firestore';
+import { FieldPath, Timestamp, type DocumentReference, type Firestore } from 'firebase-admin/firestore';
 import { getFirebaseAdminDb } from './firebaseAdmin.js';
 import { buildMonthlyFactsV2 } from '../src/lib/reportV2/buildFacts.js';
 import { applyFlowAnnotations } from '../src/lib/reportV2/flows.js';
+import { evidenceOf, markInvalidated } from '../src/lib/reportV2/review.js';
 import { parseDecimal, sum, toText, ZERO } from '../src/lib/reportV2/decimal.js';
-import { buildMonthPeriod, hongKongDate, hongKongMidnight, parseInstant, resolveReportMonth, shiftDate } from '../src/lib/reportV2/period.js';
+import { buildMonthPeriod, hongKongDate, hongKongMidnight, parseInstant, resolveReportMonth, shiftDate, shiftMonth } from '../src/lib/reportV2/period.js';
 import type {
-  CashFlowRecord, FlowAnnotation, FlowClassification, MonthlyFactsInput, MonthlyFlowReview, MonthlyFlowReviewView,
-  SnapshotFlowRecord, SnapshotInput,
+  CashFlowRecord, FlowAnnotation, FlowClassification, FlowReviewHistoryEntry,
+  MonthlyFactsInput, MonthlyFlowReview, MonthlyFlowReviewView, ReportV2Flows, SnapshotFlowRecord, SnapshotInput,
 } from '../src/types/reportV2';
 
 /** 端點快照缺失時，最多向前後各找五日；使用替代日期會明確標示。 */
@@ -60,7 +61,8 @@ export function toSnapshotInput(document: Stored): SnapshotInput {
       price: numeric(holding.currentPrice),
       marketValueHKD: numeric(holding.marketValueHKD),
       averageCost: numeric(holding.averageCost),
-      priceAsOf: instant(holding.quoteAsOf) ?? instant(holding.priceAsOf),
+      // 舊快照的 priceAsOf 欄其實是抓取價格的時間，不能當作市場報價時間；沒有 quoteAsOf 即為不詳。
+      priceAsOf: instant(holding.quoteAsOf),
       ...(holding.isLiability === true ? { isLiability: true } : {}),
     })),
   };
@@ -165,12 +167,17 @@ export async function loadMonthlyFactsInput(monthKey: string, dependencies: Repo
   const portfolio = reportPortfolioRef(db);
   const from = shiftDate(period.startDate, -ENDPOINT_TOLERANCE_DAYS);
   const to = shiftDate(period.nextStartDate, ENDPOINT_TOLERANCE_DAYS);
-  const [snapshotQuery, ledgerQuery, movementQuery, review] = await Promise.all([
+  const [snapshotQuery, ledgerQuery, movementQuery, review, previousReview, nextReview] = await Promise.all([
     portfolio.collection('portfolioSnapshots').where('date', '>=', from).where('date', '<=', to).get(),
     portfolio.collection('accountCashFlows').get(),
     portfolio.collection('cryptoMovements').where('date', '>=', from).where('date', '<=', to).get(),
     dependencies.review ? Promise.resolve(dependencies.review) : readMonthlyReview(monthKey, { db }),
+    readMonthlyReview(shiftMonth(monthKey, -1), { db }),
+    readMonthlyReview(shiftMonth(monthKey, 1), { db }),
   ]);
+  // 註明針對紀錄本身：在相鄰月份把生效時間改到本月的流水，本月亦須看見；本月自己的註明優先。
+  const inherited = { ...previousReview.annotations, ...nextReview.annotations };
+  const annotations = { ...inherited, ...review.annotations };
   const rows = (query: { docs: Array<{ id: string; data: () => Record<string, unknown> }> }): Stored[] =>
     query.docs.map((entry) => ({ ...entry.data(), id: entry.id }));
   const snapshots = rows(snapshotQuery).filter((entry) => /^daily-\d{4}-\d{2}-\d{2}$/.test(entry.id));
@@ -184,16 +191,22 @@ export async function loadMonthlyFactsInput(monthKey: string, dependencies: Repo
   const inRange = (date: string | null) => date === null || hongKongMidnight(date) === null || (date >= firstDate && date <= lastDate);
   const ledger = rows(ledgerQuery).map(toCashFlow);
   const transfers = cryptoTransferRecords(rows(movementQuery), ledger);
-  // 生效時間可令紀錄跨日，故前後各留一日，由計算核心按生效時間歸屬。
-  const near = (record: CashFlowRecord) => inRange(record.date) || (record.effectiveAt != null && record.date !== null &&
-    record.date >= shiftDate(firstDate, -1) && record.date <= shiftDate(lastDate, 1));
-  const records = [...ledger, ...transfers].filter(near)
+  // 登記或生效日期任何一個在範圍內都要讀入，由計算核心按生效日期歸屬；遲登記的資金不可靜默遺漏。
+  const near = (record: CashFlowRecord) => {
+    const effective = parseInstant(annotations[record.id]?.effectiveAt ?? record.effectiveAt);
+    return inRange(record.date) || (effective !== null && inRange(hongKongDate(effective)));
+  };
+  const candidates = [...ledger, ...transfers];
+  const groupOf = (record: CashFlowRecord) => annotations[record.id]?.transferGroupId ?? record.transferGroupId;
+  // 跨月到帳的內部轉帳須連同另一邊一併讀入。
+  const groups = new Set(candidates.filter(near).map(groupOf).filter(Boolean));
+  const records = candidates.filter((record) => near(record) || groups.has(groupOf(record) ?? null))
     .sort((left, right) => `${left.source}|${left.id}`.localeCompare(`${right.source}|${right.id}`));
 
   const within = snapshots.map((snapshot) => ({ snapshot, input: toSnapshotInput(snapshot) }))
     .filter(({ input }) => input.date >= firstDate && input.date <= lastDate)
     .sort((left, right) => left.input.date.localeCompare(right.input.date));
-  const cashFlows = applyFlowAnnotations(records.map(({ note: _note, ...record }) => record), review.annotations);
+  const cashFlows = applyFlowAnnotations(records.map(({ note: _note, ...record }) => record), annotations);
   // 只有資金進出前後的估值會用於分段計算，其餘不必列入，避免無關改動令版本增加。
   const flowDates = new Set(cashFlows.flatMap((record) => {
     const at = parseInstant(record.effectiveAt);
@@ -211,20 +224,65 @@ export async function loadMonthlyFactsInput(monthKey: string, dependencies: Repo
     fxRatesByDate: Object.fromEntries(within.filter(({ input: entry }) => entry.fxRates && flowDates.has(entry.date)).map(({ input: entry }) => [entry.date, entry.fxRates])),
     confirmations: review.confirmations,
   };
-  return { input, review, records, closingDocument: closing };
+  return { input, review, inherited, records, closingDocument: closing };
+}
+
+export interface SavedRevision { id: string; revision: number; inputDigest?: string; isTimeoutFallback: boolean }
+
+export const revisionRange = (db: Firestore, monthKey: string) => reportPortfolioRef(db).collection('analysisSessions')
+  // 編號為四位數字；冒號緊接在數字之後，剛好作為範圍上限。
+  .where(FieldPath.documentId(), '>=', `monthly-${monthKey}-r`).where(FieldPath.documentId(), '<', `monthly-${monthKey}-r:`);
+
+export function toRevisions(query: { docs: Array<{ id: string; data: () => Record<string, unknown> }> }): SavedRevision[] {
+  return query.docs.map((entry) => {
+    const data = entry.data();
+    const meta = data.reportV2 as { inputDigest?: string } | undefined;
+    return { id: entry.id, revision: Number(entry.id.split('-r').at(-1)), inputDigest: meta?.inputDigest, isTimeoutFallback: data.isTimeoutFallback === true };
+  }).filter((entry) => Number.isInteger(entry.revision)).sort((left, right) => left.revision - right.revision);
+}
+
+const versionOf = (value: Record<string, unknown> | undefined) => numeric(value?.version) ?? 0;
+
+/** 核對紀錄與歷史在同一交易內寫入；歷史只可新增，不可覆蓋。 */
+async function saveReview(db: Firestore, expected: number, next: MonthlyFlowReview, at: string, detail: Omit<FlowReviewHistoryEntry, 'version' | 'at'>): Promise<boolean> {
+  const ref = reviewRef(db, next.monthKey);
+  return db.runTransaction(async (transaction) => {
+    if (versionOf((await transaction.get(ref)).data()) !== expected) return false;
+    transaction.set(ref, { ...next, updatedAt: at });
+    transaction.create(ref.collection('history').doc(`v${String(next.version).padStart(5, '0')}`), { version: next.version, at, ...detail });
+    return true;
+  });
+}
+
+/** 生成月報時，如發現確認已不相符，即時留下失效紀錄。其他人剛好更新核對紀錄時不作改動，由該次更新自行處理。 */
+export async function recordInvalidatedConfirmations(review: MonthlyFlowReview, flows: ReportV2Flows, dependencies: ReportV2Dependencies = {}) {
+  const at = new Date((dependencies.now ?? Date.now)()).toISOString();
+  const { confirmations, invalidated } = markInvalidated(review.confirmations, flows, at);
+  if (invalidated.length === 0) return;
+  await saveReview(dependencies.db ?? getFirebaseAdminDb(), review.version, { ...review, version: review.version + 1, confirmations }, at, { action: 'invalidate', invalidated });
 }
 
 export async function getMonthlyFlowReviewView(month: unknown, dependencies: ReportV2Dependencies = {}): Promise<MonthlyFlowReviewView> {
   const now = (dependencies.now ?? Date.now)();
   const monthKey = parseMonth(month, now);
-  const { input, review, records } = await loadMonthlyFactsInput(monthKey, dependencies);
+  const db = dependencies.db ?? getFirebaseAdminDb();
+  const [{ input, review, inherited, records }, savedReports, historyQuery] = await Promise.all([
+    loadMonthlyFactsInput(monthKey, dependencies), revisionRange(db, monthKey).get(), reviewRef(db, monthKey).collection('history').get(),
+  ]);
   const facts = buildMonthlyFactsV2(input);
+  const latest = toRevisions(savedReports).at(-1);
   const effective = new Map(input.cashFlows.map((record) => [`${record.source}|${record.id}`, record]));
   return {
     monthKey, label: facts.period.label, review, facts,
     records: records.map((record) => ({
-      ...effective.get(`${record.source}|${record.id}`)!, ...(record.note ? { note: record.note } : {}), annotated: Boolean(review.annotations[record.id]),
+      ...effective.get(`${record.source}|${record.id}`)!, ...(record.note ? { note: record.note } : {}),
+      annotated: Boolean(review.annotations[record.id] ?? inherited[record.id]),
+      ...(!review.annotations[record.id] && inherited[record.id] ? { inheritedAnnotation: inherited[record.id] } : {}),
     })),
+    history: historyQuery.docs.map((entry) => ({ invalidated: [], ...entry.data() }) as unknown as FlowReviewHistoryEntry)
+      .sort((left, right) => right.version - left.version),
+    latestReportRevision: latest?.revision ?? null,
+    reportOutdated: latest !== undefined && latest.inputDigest !== facts.inputs.inputDigest,
   };
 }
 
@@ -274,37 +332,38 @@ export async function updateMonthlyReview(
   const review = await readMonthlyReview(monthKey, { db });
   if (expectedVersion !== review.version) throw new ReportV2Error('核對紀錄已被更新，請重新整理後再試。', 409);
   const at = new Date(now).toISOString();
-  const next: MonthlyFlowReview = { ...review, version: review.version + 1, annotations: { ...review.annotations }, confirmations: [...review.confirmations] };
-  let detail: Record<string, unknown>;
-  const { records, input } = await loadMonthlyFactsInput(monthKey, { db, now: () => now, review });
+  const next: MonthlyFlowReview = { ...review, version: review.version + 1, annotations: { ...review.annotations } };
+  let detail: Omit<FlowReviewHistoryEntry, 'version' | 'at' | 'invalidated'>;
 
   if (change.action === 'annotate') {
+    const { records } = await loadMonthlyFactsInput(monthKey, { db, now: () => now, review });
     const record = records.find((entry) => entry.id === change.recordId);
     if (!record) throw new ReportV2Error('找不到這筆流水，請重新整理。', 404);
     const annotation = parseAnnotation(change.annotation);
     if (annotation.amountHKD && record.amount !== null) throw new ReportV2Error('原始紀錄已有金額，不可在此改寫。');
     if (Object.keys(annotation).length) next.annotations[record.id] = annotation;
     else delete next.annotations[record.id];
-    detail = { recordId: record.id, before: review.annotations[record.id] ?? null, after: next.annotations[record.id] ?? null };
+    detail = { action: 'annotate', recordId: record.id, before: review.annotations[record.id] ?? null, after: next.annotations[record.id] ?? null };
   } else if (change.action === 'confirm' || change.action === 'unconfirm') {
-    next.confirmations = next.confirmations.filter((entry) => entry.accountSource !== change.accountSource);
-    if (change.action === 'confirm') {
-      const { flows } = buildMonthlyFactsV2(input);
-      const digest = flows.digestByAccount[change.accountSource];
-      if (!digest) throw new ReportV2Error('本月沒有這個帳戶。', 404);
-      // 使用者確認的必須是伺服器現時所見的同一批流水。
-      if (digest !== change.digest) throw new ReportV2Error('流水剛有改動，請重新整理及核對後再確認。', 409);
-      next.confirmations.push({ accountSource: change.accountSource, digest, confirmedAt: at });
-    }
-    detail = { accountSource: change.accountSource };
+    detail = { action: change.action, accountSource: change.accountSource };
   } else throw new ReportV2Error('不支援的核對操作。');
 
-  const ref = reviewRef(db, monthKey);
-  await db.runTransaction(async (transaction) => {
-    const latest = await transaction.get(ref);
-    if ((numeric(latest.data()?.version) ?? 0) !== review.version) throw new ReportV2Error('核對紀錄已被更新，請重新整理後再試。', 409);
-    transaction.set(ref, { ...next, updatedAt: at });
-    transaction.set(ref.collection('history').doc(`v${String(next.version).padStart(5, '0')}`), { version: next.version, at, action: change.action, ...detail });
-  });
+  // 按改動後的註明重新計算，任何不再相符的確認即時失效並保留原有證據。
+  const { flows } = buildMonthlyFactsV2((await loadMonthlyFactsInput(monthKey, { db, now: () => now, review: next })).input);
+  const { confirmations, invalidated } = markInvalidated(review.confirmations, flows, at);
+  next.confirmations = confirmations;
+  if (change.action === 'confirm' || change.action === 'unconfirm') {
+    next.confirmations = confirmations.filter((entry) => entry.accountSource !== change.accountSource);
+    detail.confirmation = confirmations.find((entry) => entry.accountSource === change.accountSource) ?? null;
+  }
+  if (change.action === 'confirm') {
+    const digest = flows.digestByAccount[change.accountSource];
+    if (!digest) throw new ReportV2Error('本月沒有這個帳戶。', 404);
+    // 使用者確認的必須是伺服器現時所見的同一批流水及匯率。
+    if (digest !== change.digest) throw new ReportV2Error('流水或匯率剛有改動，請重新整理及核對後再確認。', 409);
+    detail.confirmation = { accountSource: change.accountSource, digest, confirmedAt: at, evidence: evidenceOf(flows, change.accountSource) };
+    next.confirmations.push(detail.confirmation);
+  }
+  if (!await saveReview(db, review.version, next, at, { ...detail, invalidated })) throw new ReportV2Error('核對紀錄已被更新，請重新整理後再試。', 409);
   return getMonthlyFlowReviewView(monthKey, { db, now: () => now });
 }

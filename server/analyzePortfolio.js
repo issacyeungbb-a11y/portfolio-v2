@@ -8,6 +8,7 @@ import {
 } from "./analysisModels.js";
 import { classifyIntent, intentNeedsExternalSearch } from "./analysisIntent.js";
 import { convertToHKDValue, formatCurrencyRounded } from "../src/lib/currency.js";
+import { listPublicSecurities, describeSecurities, publicReportPeriod, sanitizeSearchQuestion, selectSearchSecurities } from "./searchPrivacy.js";
 const ANALYZE_ROUTE = "/api/analyze";
 const GEMINI_GROUNDING_TIMEOUT_MS = 8e3;
 const GEMINI_GROUNDING_TOTAL_BUDGET_MS = 12e3;
@@ -1070,11 +1071,18 @@ async function generateGeminiContentViaRest(args) {
   }
   return payload;
 }
+function buildSearchScope(request) {
+  const mentioned = new Set(extractMentionedTickers(request).map((ticker) => ticker.toUpperCase()));
+  const ranked = [...request.holdings].sort((left, right) => right.marketValueHKD - left.marketValueHKD);
+  const named = ranked.filter((holding) => mentioned.has(holding.ticker.toUpperCase()));
+  return {
+    question: sanitizeSearchQuestion(request.analysisQuestion || "", request.holdings.map((holding) => holding.ticker)),
+    securities: describeSecurities(mentioned.size ? listPublicSecurities(named) : selectSearchSecurities(ranked)),
+    period: publicReportPeriod(request.conversationContext)
+  };
+}
 function buildGeneralQuestionSearchPrompt(request, intent) {
-  const searchTargets = [...request.holdings].filter((holding) => holding.assetType !== "cash").sort((left, right) => right.marketValueHKD - left.marketValueHKD).slice(0, 10);
-  const tickers = searchTargets.map((holding) => `${holding.ticker} (${holding.name})`).join("\u3001") || "\u76EE\u524D\u7121\u4E3B\u8981\u6301\u5009";
-  const question = request.analysisQuestion.trim() || "\u76EE\u524D\u6295\u8CC7\u7D44\u5408\u6709\u54A9\u6700\u65B0\u5916\u90E8\u8CC7\u8A0A\u503C\u5F97\u7559\u610F\uFF1F";
-  const conversationContext = truncateConversationContext(request.conversationContext || "", 500);
+  const { question, securities, period } = buildSearchScope(request);
   const retrievedDate = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
   const sourceLimit = getExternalSourceLimit(intent);
   const officialSourceRule = intent === "earnings_analysis" ? [
@@ -1093,9 +1101,9 @@ function buildGeneralQuestionSearchPrompt(request, intent) {
     "3. \u82E5\u554F\u984C\u6D89\u53CA\u5B8F\u89C0\uFF0C\u6574\u7406\u5229\u7387\u3001\u901A\u8139\u3001\u7F8E\u5143\u3001\u50B5\u606F\u3001\u653F\u7B56\u3001\u98A8\u96AA\u504F\u597D\u3001\u4E3B\u8981\u5E02\u5834\u8868\u73FE\u8207\u8CC7\u91D1\u6D41\u5411\u3002",
     "4. \u82E5\u554F\u984C\u6D89\u53CA\u6301\u5009\uFF0C\u6574\u7406\u8207\u4E3B\u8981\u6301\u5009\u6700\u76F8\u95DC\u7684\u8FD1\u671F\u5916\u90E8\u8CC7\u8A0A\uFF0C\u4E26\u6A19\u660E\u54EA\u4E9B ticker \u53EF\u80FD\u53D7\u5F71\u97FF\u3002",
     "5. \u82E5\u8CC7\u6599\u6709\u885D\u7A81\u6216\u4E0D\u5B8C\u6574\uFF0C\u8ACB\u6A19\u660E\u4E0D\u78BA\u5B9A\u4E4B\u8655\uFF1B\u4E0D\u8981\u7528\u820A\u8CC7\u6599\u626E\u6700\u65B0\u3002",
-    `\u4F7F\u7528\u8005\u554F\u984C\uFF1A${question}`,
-    `\u5C0D\u8A71\u4E0A\u4E0B\u6587\uFF1A${conversationContext || "\u76EE\u524D\u672A\u6709\u524D\u6587\u5C0D\u8A71\u3002"}`,
-    `\u4E3B\u8981\u6301\u5009\uFF1A${tickers}`,
+    `\u4F7F\u7528\u8005\u554F\u984C\uFF1A${question || "\uFF08\u554F\u984C\u5167\u5BB9\u6D89\u53CA\u79C1\u4EBA\u8CC7\u6599\uFF0C\u6C92\u6709\u63D0\u4F9B\uFF1B\u8ACB\u6309\u554F\u984C\u985E\u578B\u53CA\u4EE5\u4E0B\u4EE3\u865F\u6574\u7406\u6700\u65B0\u516C\u958B\u8CC7\u8A0A\u3002\uFF09"}`,
+    ...period ? [`\u76F8\u95DC\u5831\u544A\u5B63\u5EA6\uFF1A${period}`] : [],
+    `\u76F8\u95DC\u516C\u958B\u8B49\u5238\u4EE3\u865F\uFF1A${securities || "\u6C92\u6709\u6307\u5B9A"}`,
     "\u8ACB\u53EA\u8F38\u51FA valid JSON\uFF0C\u4E0D\u8981 markdown code fence\u3002\u683C\u5F0F\uFF1A",
     `{
   "summary": "\u7E41\u9AD4\u4E2D\u6587\u6458\u8981\uFF0C\u6700\u591A 500 \u5B57",
@@ -1718,6 +1726,7 @@ export {
   analyzePortfolio,
   analyzeWithClaude,
   buildEarningsEvidencePack,
+  buildGeneralQuestionSearchPrompt,
   buildPrompt,
   clearExternalEvidenceCacheForTest,
   getAnalyzePortfolioErrorResponse,

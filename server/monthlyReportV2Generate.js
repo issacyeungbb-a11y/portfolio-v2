@@ -1,7 +1,14 @@
-import { FieldPath } from "firebase-admin/firestore";
 import { getFirebaseAdminDb } from "./firebaseAdmin.js";
 import { runPortfolioAnalysisRequest } from "./analyzePortfolio.js";
-import { loadMonthlyFactsInput, parseMonth, ReportV2Error, reportPortfolioRef } from "./monthlyReportV2.js";
+import {
+  loadMonthlyFactsInput,
+  parseMonth,
+  recordInvalidatedConfirmations,
+  ReportV2Error,
+  reportPortfolioRef,
+  revisionRange,
+  toRevisions
+} from "./monthlyReportV2.js";
 import {
   buildAnalysisRequestFromAssets,
   buildAnalysisSessionWritePayload,
@@ -16,13 +23,14 @@ import {
   sanitizeForFirestore,
   SCHEDULED_MODEL_TIMEOUT_MS
 } from "./scheduledAnalysis.js";
+import { approveSearchTargets, selectSearchSecurities } from "./searchPrivacy.js";
 import { buildReportAllocationSummaryFromHoldings } from "../src/lib/portfolio/reportAllocationSummary.js";
 import { buildMonthlyFactsV2 } from "../src/lib/reportV2/buildFacts.js";
 import { DAY_MS, hongKongMidnight } from "../src/lib/reportV2/period.js";
 import { buildLimitations, buildReportSections, formatRatio, presentHKD } from "../src/lib/reportV2/present.js";
 import { parseDecimal, toNumber, ZERO } from "../src/lib/reportV2/decimal.js";
 import { convertStrict, normalizeFxRates } from "../src/lib/reportV2/valuation.js";
-const REPORT_V2_PROMPT_VERSION = "2026-12-phase1-1";
+const REPORT_V2_PROMPT_VERSION = "2026-12-phase1-2";
 const SEARCH_WINDOW_MS = 7 * DAY_MS;
 const MODEL_BUDGET_MS = 27e4;
 const NO_RESULT_NOTICE = "\uFF08\u7CFB\u7D71\u63D0\u793A\uFF1A\u672C\u6708\u6295\u8CC7\u640D\u76CA\u672A\u80FD\u6838\u5BE6\uFF0C\u6B63\u6587\u5982\u63D0\u53CA\u5347\u8DCC\uFF0C\u53EA\u5C6C\u5E33\u9762\u8B8A\u5316\uFF0C\u4E0D\u4EE3\u8868\u6295\u8CC7\u76C8\u8667\u3002\uFF09";
@@ -145,30 +153,23 @@ function strictSnapshot(snapshot, fxRates) {
   });
   return { ...snapshot, holdings, totalValueHKD: holdings.reduce((value, holding) => value + holding.marketValueHKD, 0) };
 }
-const revisionRange = (db, monthKey) => reportPortfolioRef(db).collection("analysisSessions").where(FieldPath.documentId(), ">=", `monthly-${monthKey}-r`).where(FieldPath.documentId(), "<", `monthly-${monthKey}-r:`);
-function toRevisions(query) {
-  return query.docs.map((entry) => {
-    const data = entry.data();
-    const meta = data.reportV2;
-    return { id: entry.id, revision: Number(entry.id.split("-r").at(-1)), inputDigest: meta?.inputDigest, isTimeoutFallback: data.isTimeoutFallback === true };
-  }).filter((entry) => Number.isInteger(entry.revision)).sort((left, right) => left.revision - right.revision);
+function reusable(revisions, digest) {
+  const latest = revisions.at(-1);
+  return latest && latest.inputDigest === digest && !latest.isTimeoutFallback ? latest : void 0;
 }
-const reusable = (revisions, digest) => revisions.find((entry) => entry.inputDigest === digest && !entry.isTimeoutFallback);
-const MAX_SEARCH_SYMBOLS = 8;
 function buildSearchTargets(facts) {
-  const limit = Math.min(MAX_SEARCH_SYMBOLS, Math.max(1, Math.floor(facts.holdings.length / 2)));
-  const listed = facts.holdings.filter((holding) => (holding.assetType === "stock" || holding.assetType === "etf") && holding.ticker).slice(0, limit).sort((left, right) => left.ticker.localeCompare(right.ticker)).map((holding) => ({ symbol: holding.ticker, name: holding.name, assetType: holding.assetType }));
-  const otherTypes = [...new Set(facts.holdings.map((holding) => holding.assetType))].filter((type) => type !== "stock" && type !== "etf").map((assetType) => ({ symbol: "", name: "", assetType }));
-  return [...listed, ...otherTypes].map((entry) => ({ ...entry, currency: "HKD", quantity: 0, currentPrice: 0 }));
+  const targets = selectSearchSecurities(facts.holdings.map(({ ticker, name, assetType }) => ({ symbol: ticker, name, assetType }))).map((entry) => ({ ...entry, currency: "HKD", quantity: 0, currentPrice: 0 }));
+  return approveSearchTargets(targets);
 }
 async function runMonthlyReportV2(month, generationJobId, dependencies = {}) {
   const db = dependencies.db ?? getFirebaseAdminDb();
   const now = dependencies.now ?? Date.now;
   const startedAt = now();
   const monthKey = parseMonth(month, startedAt);
-  const { input, closingDocument } = await loadMonthlyFactsInput(monthKey, { db, now });
+  const { input, review, closingDocument } = await loadMonthlyFactsInput(monthKey, { db, now });
   const facts = buildMonthlyFactsV2(input);
   if (!input.closing || !closingDocument) throw new ReportV2Error(`\u672A\u627E\u5230${facts.period.label}\u7684\u671F\u672B\u5FEB\u7167\uFF0C\u672A\u80FD\u751F\u6210\u6708\u5831\u3002`);
+  await recordInvalidatedConfirmations(review, facts.flows, { db, now });
   const existing = reusable(toRevisions(await revisionRange(db, monthKey).get()), facts.inputs.inputDigest);
   const reuse = (saved) => ({
     sessionDocId: saved.id,

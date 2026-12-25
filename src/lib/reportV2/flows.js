@@ -24,23 +24,47 @@ const flowDate = (record) => {
   if (at !== null) return hongKongDate(at);
   return record.date && hongKongMidnight(record.date) !== null ? record.date : null;
 };
+function resolveFlowRate(record, date, ratesByDate) {
+  const currency = normalizeCurrencyCode(record.currency || "");
+  if (currency === "HKD") return { rate: ONE, source: "fixed_hkd" };
+  const recorded = parseDecimal(record.fxRateToHKD);
+  if (recorded !== null && recorded > ZERO) return { rate: recorded, source: "record" };
+  const saved = parseDecimal(Object.entries(ratesByDate?.[date] ?? {}).find(([code]) => normalizeCurrencyCode(code) === currency)?.[1]);
+  return saved !== null && saved > ZERO ? { rate: saved, source: "snapshot_of_date" } : { rate: null, source: "missing" };
+}
 const signature = (record) => ({
   type: record.type,
   amount: parseDecimal(record.amount)?.toString() ?? null,
   currency: normalizeCurrencyCode(record.currency || ""),
   date: flowDate(record)
 });
-function flowDigests(records, accounts) {
+function sameDetails(left, right) {
+  const details = (record) => [
+    record.accountSource || null,
+    record.classification ?? null,
+    record.transferGroupId ?? null,
+    parseDecimal(record.fxRateToHKD)?.toString() ?? null,
+    parseInstant(record.effectiveAt)
+  ];
+  const others = details(right);
+  return details(left).every((value, index) => value === null || others[index] === null || value === others[index]);
+}
+function flowDigests(records, accounts, ratesByDate) {
+  const appliedRate = (record) => {
+    const date = flowDate(record);
+    const rate = date === null || parseDecimal(record.amount) === null ? null : resolveFlowRate(record, date, ratesByDate).rate;
+    return rate === null ? null : toText(rate);
+  };
   return Object.fromEntries(accounts.map((account) => [account, digestOf(
     records.filter((record) => record.accountSource === account).map((record) => ({
       ...signature(record),
       id: record.id,
       eventId: record.eventId,
       source: record.source,
-      effectiveAt: record.effectiveAt ?? null,
+      effectiveAt: parseInstant(record.effectiveAt),
       classification: record.classification ?? null,
       transferGroupId: record.transferGroupId ?? null,
-      fxRateToHKD: record.fxRateToHKD == null ? null : String(record.fxRateToHKD)
+      appliedRate: appliedRate(record)
     })).sort((left, right) => `${left.source}|${left.id}`.localeCompare(`${right.source}|${right.id}`))
   )]));
 }
@@ -68,10 +92,12 @@ function reconcileFlows(params) {
   const monthEnd = hongKongMidnight(period.nextStartDate);
   const firstDate = [period.startDate, params.openingMs === null ? null : hongKongDate(params.openingMs)].filter((value) => value !== null).sort()[0];
   const lastDate = [period.nextStartDate, params.closingMs === null ? null : hongKongDate(params.closingMs)].filter((value) => value !== null).sort().at(-1);
-  const relevant = input.cashFlows.filter((record) => {
+  const inPeriod = (record) => {
     const date = flowDate(record);
     return date === null || date >= firstDate && date <= lastDate;
-  });
+  };
+  const groupsInPeriod = new Set(input.cashFlows.filter(inPeriod).map((record) => record.transferGroupId).filter(Boolean));
+  const relevant = input.cashFlows.filter((record) => inPeriod(record) || groupsInPeriod.has(record.transferGroupId ?? ""));
   const excluded = /* @__PURE__ */ new Set();
   const events = /* @__PURE__ */ new Map();
   for (const record of relevant) {
@@ -84,9 +110,9 @@ function reconcileFlows(params) {
     const preferred = copies.find((record) => record.source === "\u8CC7\u91D1\u6D41\u6C34\u5E33") ?? copies[0];
     duplicateRecordCount += copies.length - 1;
     const base = JSON.stringify(signature(preferred));
-    const conflicting = copies.filter((record) => record.amount !== null && JSON.stringify(signature(record)) !== base);
+    const conflicting = copies.filter((record) => record.amount !== null && (JSON.stringify(signature(record)) !== base || !sameDetails(preferred, record)));
     if (conflicting.length > 0) {
-      report("duplicate_conflict", "blocking", "\u540C\u4E00\u4E8B\u4EF6\u7684\u5169\u4EFD\u526F\u672C\u91D1\u984D\u3001\u65E5\u671F\u6216\u6027\u8CEA\u4E0D\u540C\uFF0C\u9808\u5148\u78BA\u8A8D\u54EA\u4E00\u4EFD\u6B63\u78BA\u3002", copies);
+      report("duplicate_conflict", "blocking", "\u540C\u4E00\u4E8B\u4EF6\u7684\u5169\u4EFD\u526F\u672C\u5728\u5E33\u6236\u3001\u91D1\u984D\u3001\u65E5\u671F\u3001\u6027\u8CEA\u6216\u532F\u7387\u4E0A\u4E0D\u540C\uFF0C\u9808\u5148\u78BA\u8A8D\u54EA\u4E00\u4EFD\u6B63\u78BA\u3002", copies);
       excluded.add(preferred.id);
       continue;
     }
@@ -120,26 +146,18 @@ function reconcileFlows(params) {
     }
     const currency = normalizeCurrencyCode(record.currency || "");
     const at = parseInstant(record.effectiveAt);
+    if (record.effectiveAt && at === null) {
+      report("effective_time_invalid", "review", "\u751F\u6548\u6642\u9593\u7684\u65E5\u671F\u6216\u683C\u5F0F\u7121\u6548\uFF0C\u73FE\u6309\u767B\u8A18\u65E5\u671F\u8655\u7406\uFF0C\u8ACB\u66F4\u6B63\u3002", [record]);
+    }
+    const registered = record.date ? hongKongMidnight(record.date) : null;
+    if (at !== null && registered !== null && (Math.abs(hongKongMidnight(date) - registered) > DAY_MS || record.date.slice(0, 7) !== date.slice(0, 7))) {
+      report("effective_date_differs", "review", `\u767B\u8A18\u65E5\u671F\u70BA ${record.date}\uFF0C\u751F\u6548\u65E5\u671F\u70BA ${date}\uFF1B\u73FE\u6309\u751F\u6548\u65E5\u671F\u6B78\u5165\u6708\u4EFD\uFF0C\u8ACB\u78BA\u8A8D\u3002`, [record]);
+    }
     const signed = record.type === "withdrawal" ? -amount : amount;
-    let rate = null;
-    let fxSource = "missing";
-    if (currency === "HKD") {
-      rate = ONE;
-      fxSource = "fixed_hkd";
-    } else {
-      const recorded2 = parseDecimal(record.fxRateToHKD);
-      const saved = Object.entries(input.fxRatesByDate?.[date] ?? {}).find(([code]) => normalizeCurrencyCode(code) === currency)?.[1];
-      const daily = parseDecimal(saved);
-      if (recorded2 !== null && recorded2 > ZERO) {
-        rate = recorded2;
-        fxSource = "record";
-      } else if (daily !== null && daily > ZERO) {
-        rate = daily;
-        fxSource = "snapshot_of_date";
-      } else {
-        report("flow_fx_missing", "blocking", `\u7F3A\u5C11 ${date} \u7684 ${currency || "\u4E0D\u660E\u5E63\u7A2E"} \u532F\u7387\uFF0C\u672A\u80FD\u628A\u8CC7\u91D1\u63DB\u7B97\u70BA\u6E2F\u5143\u3002`, [record]);
-        excluded.add(record.id);
-      }
+    const { rate, source: fxSource } = resolveFlowRate(record, date, input.fxRatesByDate);
+    if (rate === null) {
+      report("flow_fx_missing", "blocking", `\u7F3A\u5C11 ${date} \u7684 ${currency || "\u4E0D\u660E\u5E63\u7A2E"} \u532F\u7387\uFF0C\u672A\u80FD\u628A\u8CC7\u91D1\u63DB\u7B97\u70BA\u6E2F\u5143\u3002`, [record]);
+      excluded.add(record.id);
     }
     const hkd = rate === null ? null : multiply(signed, rate);
     const instant = at ?? hongKongMidnight(date);
@@ -182,6 +200,7 @@ function reconcileFlows(params) {
   }
   let internalTransferCount = 0;
   let transferFees = ZERO;
+  const paired = [];
   for (const group of transferGroups.values()) {
     const legs = group.filter((item) => item.entry.classification === "internal_transfer");
     const fees = group.filter((item) => item.entry.classification === "fee");
@@ -207,6 +226,7 @@ function reconcileFlows(params) {
     }
     internalTransferCount += 1;
     transferFees += fee;
+    paired.push({ incoming, outgoing, records });
   }
   const external = working.filter((item) => item.entry.classification === "external" && !excluded.has(item.record.id));
   for (const outgoing of external.filter((item) => item.signed < ZERO)) {
@@ -224,6 +244,34 @@ function reconcileFlows(params) {
     if (dayStart >= valuationMs) return false;
     return null;
   };
+  const transitOf = ({ incoming, outgoing }, valuationMs, included) => {
+    const reflected = (legs) => {
+      const states = legs.map((item) => reflectedIn(item, valuationMs, included));
+      return states.includes(null) ? null : absolute(sum(legs.filter((_, index) => states[index]).map((item) => item.hkd)));
+    };
+    const [sent, received] = [reflected(outgoing), reflected(incoming)];
+    if (sent === null || received === null) return null;
+    const expected = sum(incoming.map((item) => item.hkd));
+    return (sent < expected ? sent : expected) - received;
+  };
+  const transitAt = (valuationMs, includedEventIds = []) => {
+    const values = paired.map((group) => transitOf(group, valuationMs, new Set(includedEventIds)));
+    return values.includes(null) ? null : sum(values);
+  };
+  for (const [label, snapshot, valuationMs, included] of [
+    ["\u671F\u521D", params.opening, params.openingMs, includedInOpening],
+    ["\u671F\u672B", params.closing, params.closingMs, includedInClosing]
+  ]) {
+    if (!snapshot || valuationMs === null) continue;
+    for (const group of paired) {
+      const transit = transitOf(group, valuationMs, included);
+      if (transit === null) {
+        report("transfer_boundary_unknown", "blocking", `\u5167\u90E8\u8F49\u5E33\u8207${label}\u5FEB\u7167\u540C\u65E5\uFF0C\u4F46\u6C92\u6709\u751F\u6548\u6642\u9593\uFF0C\u672A\u80FD\u5224\u65B7\u5FEB\u7167\u662F\u5426\u5DF2\u53CD\u6620\u5169\u908A\u5E33\u6236\u3002`, group.records);
+      } else if (transit !== ZERO) {
+        report("transfer_in_transit", "review", transit > ZERO ? `${label}\u4F30\u503C\u6642\u6709\u5167\u90E8\u8F49\u5E33\u4ECD\u5728\u9014\u4E2D\uFF0C\u5FEB\u7167\u6C92\u6709\u5305\u62EC\u9019\u7B46\u8CC7\u91D1\uFF1B\u8A08\u7B97\u640D\u76CA\u6642\u5DF2\u88DC\u56DE\u3002` : `${label}\u4F30\u503C\u6642\u6709\u5167\u90E8\u8F49\u5E33\u5DF2\u5230\u5E33\u800C\u672A\u6263\u9664\uFF0C\u5FEB\u7167\u91CD\u8907\u8A08\u5165\uFF1B\u8A08\u7B97\u640D\u76CA\u6642\u5DF2\u5254\u9664\u3002`, group.records, { amountHKD: toText(transit) });
+      }
+    }
+  }
   const calendar = [];
   const window = [];
   let openingAdjustment = ZERO;
@@ -295,21 +343,29 @@ function reconcileFlows(params) {
   const recorded = sum([...days.values()].map((day) => day.snapshot));
   const accountsIn = (snapshot) => snapshot?.holdings.map((holding) => holding.accountSource) ?? [];
   const requiredAccounts = [.../* @__PURE__ */ new Set([...accountsIn(params.opening), ...accountsIn(params.closing), ...relevant.map((record) => record.accountSource)])].filter(Boolean).sort();
-  const digestByAccount = flowDigests(relevant, requiredAccounts);
+  const digestByAccount = flowDigests(relevant, requiredAccounts, input.fxRatesByDate);
   const confirmations = new Map((input.confirmations ?? []).map((entry) => [entry.accountSource, entry]));
-  const confirmedAccounts = requiredAccounts.filter((account) => confirmations.get(account)?.digest === digestByAccount[account]);
+  const confirmedAccounts = requiredAccounts.filter((account) => {
+    const confirmation = confirmations.get(account);
+    return confirmation !== void 0 && !confirmation.invalidatedAt && confirmation.digest === digestByAccount[account];
+  });
   const staleAccounts = requiredAccounts.filter((account) => confirmations.has(account) && !confirmedAccounts.includes(account));
   const blocking = issues.some((entry) => entry.severity === "blocking");
   const status = blocking ? "needs_review" : staleAccounts.length ? "stale" : requiredAccounts.length > 0 && confirmedAccounts.length === requiredAccounts.length ? "verified" : "unverified";
-  if (staleAccounts.length) issues.push({ code: "confirmation_stale", area: "flows", severity: "blocking", accountSource: staleAccounts.join("\u3001"), message: "\u78BA\u8A8D\u5F8C\u6D41\u6C34\u6709\u6539\u52D5\uFF0C\u9808\u91CD\u65B0\u6838\u5C0D\u3002" });
+  if (staleAccounts.length) issues.push({ code: "confirmation_stale", area: "flows", severity: "blocking", accountSource: staleAccounts.join("\u3001"), message: "\u78BA\u8A8D\u5F8C\u6D41\u6C34\u6216\u532F\u7387\u6709\u6539\u52D5\uFF0C\u539F\u6709\u78BA\u8A8D\u5DF2\u5931\u6548\uFF0C\u9808\u91CD\u65B0\u6838\u5C0D\u3002" });
   const pending = requiredAccounts.filter((account) => !confirmations.has(account));
   if (pending.length) issues.push({ code: "confirmation_missing", area: "flows", severity: "blocking", accountSource: pending.join("\u3001"), message: "\u5E33\u6236\u6D41\u6C34\u5C1A\u672A\u78BA\u8A8D\u9F4A\u5168\uFF1B\u5FEB\u7167\u6240\u8A18\u7684\u96F6\u503C\u4E0D\u80FD\u8B49\u660E\u6C92\u6709\u51FA\u5165\u91D1\u3002" });
   let differenceReason = null;
-  if (difference !== ZERO) {
+  const recordedMismatch = dayRows.some((day) => day.snapshotStatus === "ledger_recorded" && day.differenceHKD !== "0");
+  if (difference !== ZERO || recordedMismatch) {
     const onlyDefaultZero = dayRows.every((day) => day.differenceHKD === "0" || day.snapshotStatus !== "ledger_recorded");
     differenceReason = onlyDefaultZero ? status === "verified" ? "\u820A\u5FEB\u7167\u6C92\u6709\u8A18\u9304\u8CC7\u91D1\u6D41\u6C34\uFF0C\u9810\u8A2D\u70BA\u96F6\uFF1B\u73FE\u4EE5\u5DF2\u6838\u5BE6\u7684\u6D41\u6C34\u5E33\u53D6\u4EE3\u3002" : "\u820A\u5FEB\u7167\u6C92\u6709\u8A18\u9304\u8CC7\u91D1\u6D41\u6C34\uFF0C\u9810\u8A2D\u70BA\u96F6\uFF1B\u6D41\u6C34\u5E33\u5C1A\u672A\u6838\u5BE6\u3002" : "\u6D41\u6C34\u5E33\u5728\u5FEB\u7167\u4FDD\u5B58\u5F8C\u6709\u88DC\u767B\u6216\u4FEE\u6539\u3002";
-    issues.push({ code: "snapshot_flow_difference", area: "flows", severity: status === "verified" ? "info" : "review", message: differenceReason, amountHKD: toText(difference) });
+    issues.push({ code: "snapshot_flow_difference", area: "flows", severity: status === "verified" && !recordedMismatch ? "info" : "review", message: differenceReason, amountHKD: toText(difference) });
   }
+  const transitText = (valuationMs, snapshot) => {
+    const transit = valuationMs === null || !snapshot ? null : transitAt(valuationMs, snapshot.includedFlowEventIds);
+    return transit === null ? null : toText(transit);
+  };
   return {
     flows: {
       status,
@@ -320,6 +376,8 @@ function reconcileFlows(params) {
       differenceReason,
       internalTransferCount,
       internalTransferFeesHKD: toText(transferFees),
+      openingTransitHKD: transitText(params.openingMs, params.opening),
+      closingTransitHKD: transitText(params.closingMs, params.closing),
       duplicateRecordCount,
       requiredAccounts,
       confirmedAccounts,
@@ -332,11 +390,13 @@ function reconcileFlows(params) {
     window,
     openingAdjustment,
     closingAdjustment,
+    transitAt,
     excludedIds: [...excluded]
   };
 }
 export {
   applyFlowAnnotations,
   flowDigests,
-  reconcileFlows
+  reconcileFlows,
+  resolveFlowRate
 };

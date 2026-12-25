@@ -133,6 +133,43 @@ await check('模型逾時只保存數據版，其後重新生成會另建完整�
   assert.equal((await runMonthlyReportV2('2026-11', 'job-6', dependencies)).sessionDocId, 'monthly-2026-11-r0004');
   await app.collection('accountCashFlows').doc('ledger-late').delete();
 });
+await check('匯率改變令確認失效並寫入歷史；改回原值不自動恢復；每次均另建月報版本，舊版本逐字不變', async () => {
+  const month = '2026-10';
+  await seedSnapshot('2026-10-01', 9, 1_000);
+  await seedSnapshot('2026-10-15', 9, 1_000);
+  await app.collection('accountCashFlows').doc('fx-flow').set({ accountSource: 'Other', type: 'deposit', amount: 100, currency: 'USD', date: '2026-10-15' });
+  const rateDay = app.collection('portfolioSnapshots').doc('daily-2026-10-15');
+  const setRate = (USD: number) => rateDay.update({ fxRatesUsed: { USD, JPY: 0.052, HKD: 1 } });
+  const confirmAll = async () => {
+    let view = await getMonthlyFlowReviewView(month, { db, now });
+    for (const accountSource of view.facts.flows.requiredAccounts.filter((entry) => !view.facts.flows.confirmedAccounts.includes(entry))) {
+      view = await updateMonthlyReview(month, { action: 'confirm', accountSource, digest: view.facts.flows.digestByAccount[accountSource] }, view.review.version, { db, now });
+    }
+    return view;
+  };
+  const searchless = { ...dependencies, search: async () => { throw new Error('舊月份不應搜尋'); } } as typeof dependencies;
+  const saved = async (revision: number) => JSON.stringify((await app.collection('analysisSessions').doc(`monthly-${month}-r000${revision}`).get()).data());
+  assert.equal((await confirmAll()).facts.flows.calendarNetExternalHKD, '780');
+  assert.equal((await runMonthlyReportV2(month, 'fx-1', searchless)).sessionDocId, `monthly-${month}-r0001`);
+  const first = await saved(1);
+  await setRate(7.7);
+  const changed = await getMonthlyFlowReviewView(month, { db, now });
+  assert.deepEqual([changed.facts.flows.status, changed.facts.performance.investmentResultHKD, changed.reportOutdated], ['stale', null, true]);
+  const results = await Promise.all(['fx-2', 'fx-3'].map((id) => runMonthlyReportV2(month, id, searchless)));
+  assert.deepEqual([results.map((entry) => entry.sessionDocId), results.filter((entry) => entry.created).length], [[`monthly-${month}-r0002`, `monthly-${month}-r0002`], 1]);
+  await setRate(7.8);
+  const reverted = await getMonthlyFlowReviewView(month, { db, now });
+  assert.equal(reverted.facts.flows.status, 'stale');
+  const events = reverted.history!.filter((entry) => entry.action === 'invalidate');
+  assert.equal(events.length, 1);
+  assert.deepEqual([events[0].invalidated[0].evidence?.netExternalHKD, events[0].invalidated[0].current.netExternalHKD], ['780', '770']);
+  assert.equal((await confirmAll()).facts.flows.status, 'verified');
+  assert.equal((await runMonthlyReportV2(month, 'fx-4', searchless)).sessionDocId, `monthly-${month}-r0003`);
+  assert.equal(await saved(1), first);
+  const history = await app.collection('analysisSettings').doc(`report-v2-review-${month}`).collection('history').get();
+  assert.equal(history.size, (await getMonthlyFlowReviewView(month, { db, now })).review.version);
+  for (const reference of [rateDay, app.collection('portfolioSnapshots').doc('daily-2026-10-01'), app.collection('accountCashFlows').doc('fx-flow')]) await reference.delete();
+});
 await check('改動當前持倉及即時匯率後，歷史月份的事實資料完全相同', async () => {
   const before = (await getMonthlyFlowReviewView('2026-11', { db, now })).facts;
   await app.collection('assets').doc('a').set({ quantity: 12_345, currentPrice: 9_999, currency: 'JPY' });

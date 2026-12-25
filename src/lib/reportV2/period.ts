@@ -17,10 +17,16 @@ export function hongKongMidnight(date: string): number | null {
   return utc - HONG_KONG_OFFSET_MS;
 }
 
-/** 只接受附有時區的時間戳；只有日期或沒有時區者回傳 null。 */
+const INSTANT = /^(\d{4}-\d{2}-\d{2})(T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,9})?)?)(?:Z|([+-](?:0\d|1[0-4])):?([0-5]\d))$/;
+
+/**
+ * 只接受附有時區的時間戳；只有日期或沒有時區者回傳 null。
+ * 日期必須真實存在：十一月三十一日不可滾入十二月一日，否則資金會歸錯月份。
+ */
 export function parseInstant(value: unknown): number | null {
-  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}.*(?:Z|[+-]\d{2}:?\d{2})$/.test(value)) return null;
-  const time = Date.parse(value);
+  const parts = typeof value === 'string' ? INSTANT.exec(value) : null;
+  if (!parts || hongKongMidnight(parts[1]) === null) return null;
+  const time = Date.parse(`${parts[1]}${parts[2]}${parts[3] ? `${parts[3]}:${parts[4]}` : 'Z'}`);
   return Number.isFinite(time) ? time : null;
 }
 
