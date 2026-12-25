@@ -289,8 +289,9 @@ async function readPreviousReport(db, monthKey) {
   return legacy.exists ? { monthKey: previousMonth, id: legacy.id, facts: null, narrative: null } : null;
 }
 async function withPhase4(facts, db, evidence) {
-  const [saved, settings, previous] = await Promise.all([evidence ?? readEvidence(facts.period.monthKey, facts.period, db), readResearchSettings(db), readPreviousReport(db, facts.period.monthKey)]);
-  return attachPhase4(facts, { raw: saved.raw, attempts: saved.attempts, settings, previous });
+  const [saved, settings, previous, versions] = await Promise.all([evidence ?? readEvidence(facts.period.monthKey, facts.period, db), readResearchSettings(db), readPreviousReport(db, facts.period.monthKey), revisionRange(db, facts.period.monthKey).get()]);
+  const sameMonth = readSavedReport(toRevisions(versions).at(-1)?.facts, {}).facts;
+  return attachPhase4(facts, { raw: saved.raw, attempts: saved.attempts, settings, previous, sameMonth });
 }
 const versionOf = (value) => numeric(value?.version) ?? 0;
 async function saveReview(db, expected, next, at, detail) {
@@ -342,8 +343,14 @@ const riskHoldings = (closing) => [...new Map((closing?.holdings ?? []).map((hol
   { ticker: holding.ticker, name: holding.name, assetType: holding.assetType, currency: holding.currency }
 ])).values()];
 async function readTracked(db, monthKey) {
-  const latest = toRevisions(await revisionRange(db, monthKey).get()).at(-1);
-  return (latest?.facts?.actions?.items ?? []).map((entry) => ({ id: entry.id, kind: entry.kind, text: actionText(entry), status: entry.status }));
+  const { facts } = readSavedReport(toRevisions(await revisionRange(db, monthKey).get()).at(-1)?.facts, {});
+  return (facts?.actions?.items ?? []).map((entry) => ({
+    id: entry.id,
+    kind: entry.kind,
+    text: actionText(entry),
+    status: entry.status,
+    ...facts.risk?.rules.some((rule) => rule.conflict && entry.id === `rule:${rule.ruleId}`) ? { conflict: entry.blocker } : {}
+  }));
 }
 async function getReportSettingsView(month, dependencies = {}) {
   const db = dependencies.db ?? getFirebaseAdminDb();

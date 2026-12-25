@@ -26,7 +26,7 @@ import type { FlowAnnotation, FlowReviewHistoryEntry, MonthlyFactsInput, Monthly
 import { caseA, caseAMorning, caseAUnverified, caseB, incompleteScenario, listed, normalScenario, reviewScenario, transitScenario } from './scenarios';
 import { alignedDecisionScenario, attributionScenario, caseC, caseD, decisionScenario } from './phase2Scenarios';
 import { debtOnlyScenario, overlapScenario, riskScenario, stressScenario } from './phase3Scenarios';
-import { phase4Demos } from './phase4Scenarios';
+import { conflictDemo, phase4Demos } from './phase4Scenarios';
 import { applySettingsChange, demoSettingsView } from './settingsDemo';
 import { demoTrades, demoTradesWithoutTime, midnightDemo } from './midnightScenario';
 import { legacySession, quarterlyReport, v2Session } from './sessions';
@@ -62,7 +62,7 @@ const initialSessions: AnalysisSession[] = [
   label('驗收16 主題重疊')(v2Session('case-16', overlapScenario(), 2)),
   label('驗收17 壓力測試')(v2Session('case-17', stressScenario(), 3)),
   label('驗收18 只有借款')(v2Session('case-18', debtOnlyScenario(), 4)),
-  ...phase4Demos().map((entry) => label(entry.label)(v2Session(entry.id, entry.input, entry.revision, buildDataOnlyReport(entry.facts, entry.facts.narrative ?? undefined), entry.facts))),
+  ...[...phase4Demos(), conflictDemo()].map((entry) => label(entry.label)(v2Session(entry.id, entry.input, entry.revision, buildDataOnlyReport(entry.facts, entry.facts.narrative ?? undefined), entry.facts))),
   label('舊版月報')(legacySession('legacy', normalScenario())),
 ];
 

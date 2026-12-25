@@ -3,6 +3,7 @@ import type { ReportV2Risk, ReportV2Stress, RiskInput, RiskInstrument, RiskMetri
 import { decimal, divide, parseDecimal, sum, toText, ZERO, type Decimal } from './decimal.js';
 import { buildCollateral, buildDefence, currentAave, currentLoans, effectivePolicy } from './defence.js';
 import { buildExposure, publishedCompositions, riskKey, themeFinder, unionOf } from './exposure.js';
+import { conflictOf, sameLimit } from './ruleStatus.js';
 import { DEMO_SCENARIOS, runStress } from './stress.js';
 import type { ValuationResult } from './valuation.js';
 
@@ -71,12 +72,16 @@ function observe(metric: RiskMetric, risk: Omit<ReportV2Risk, 'rules'>): { low: 
 function evaluate(rules: RiskRule[], policyDate: string, risk: Omit<ReportV2Risk, 'rules'>): RuleResult[] {
   return [...new Set(rules.map((rule) => rule.ruleId))].flatMap((ruleId): RuleResult[] => {
     const versions = rules.filter((rule) => rule.ruleId === ruleId);
-    const rule = effectivePolicy(versions, policyDate);
-    if (!rule || rule.retired) return [];
+    const latest = effectivePolicy(versions, policyDate);
+    if (!latest || latest.retired) return [];
+    // 同一版本有兩筆內容不同的紀錄時，以最先確認的一筆為準，並停止判斷。
+    const rule = versions.find((entry) => entry.version === latest.version && entry.confirmed) ?? latest;
+    const rewritten = versions.find((entry) => entry.version === rule.version && !entry.retired && !sameLimit(entry, rule));
     const { recordedAt: _recordedAt, ...shown } = rule;
     const earlier = versions.filter((entry) => entry.version < rule.version && entry.confirmed).sort((left, right) => left.version - right.version).at(-1);
     const previous = earlier ? { version: earlier.version, threshold: String(earlier.threshold), comparator: earlier.comparator } : null;
     const unavailable = (reason: string, observed: string | null = null): RuleResult[] => [{ ...shown, observed, status: 'unavailable', reasons: [reason], previous }];
+    if (rewritten) return [{ ...unavailable('threshold_conflict')[0], conflict: conflictOf(rewritten) }];
     const threshold = parseDecimal(rule.threshold);
     if (threshold === null) return unavailable('threshold_invalid');
     const range = observe(rule.metric, risk);

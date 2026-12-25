@@ -41,6 +41,7 @@ export const phase3ReasonLabels: Record<string, string> = {
   defence_policy_missing: '尚未確認防守淨額的計算政策',
   depends_on_unknown: '結論取決於未展開基金或未分類資產，不作判斷',
   threshold_invalid: '門檻無效',
+  threshold_conflict: '門檻衝突：同一版本的紀錄與已核准門檻不符，沿用原值並暫停判斷，須另立新版本批准',
 };
 export const themeLabels: Record<RiskTheme, string> = { ai: '人工智能', semiconductor: '半導體', crypto: '加密資產', rates: '利率', china_tech: '中國科技' };
 const kindLabels: Record<ExposureKind, string> = { direct: '直接持有', business: '企業業務相關', fund: '基金底層', leveraged: '槓桿或反向產品' };
@@ -169,7 +170,7 @@ export function buildRiskDetailSections(facts: ReportFactsV2, tools: PresentTool
     ...section('riskPolicies', '政策及門檻紀錄', [
       ...(risk.defence.policy.version === null ? [] : [{ key: 'defence', label: '防守淨額', value: `第 ${risk.defence.policy.version} 版`, note: `理由：${risk.defence.policy.reason}` }]),
       ...risk.rules.map((rule) => ({ key: rule.ruleId, label: metricLabel(rule.metric), value: ruleLimit(rule), note: join(
-        rule.previous ? `舊值（第 ${rule.previous.version} 版）${ruleLimit({ ...rule, ...rule.previous })}` : '', `理由：${rule.reason}`, `解除條件：${rule.release}`) })),
+        rule.previous ? `舊值（第 ${rule.previous.version} 版）${ruleLimit({ ...rule, ...rule.previous })}` : '', rule.conflict ? reasons(['threshold_conflict']) : '', `理由：${rule.reason}`, `解除條件：${rule.release}`) })),
     ]),
   ];
 }

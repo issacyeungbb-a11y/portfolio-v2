@@ -188,11 +188,14 @@ export interface ReportV2Collateral {
   reasons: string[];
   positions: AaveResult[];
 }
+/** 版本相同而內容不同的紀錄；只作保留，不用作判斷，亦不列為有效門檻。 */
+export interface RuleConflict extends Pick<RiskRule, 'version' | 'comparator' | 'denominator' | 'metric' | 'confirmed'> { threshold: string }
 export interface RuleResult extends Omit<RiskRule, 'recordedAt'> {
   observed: string | null;
   status: 'triggered' | 'not_triggered' | 'example' | 'unavailable';
   reasons: string[];
   previous: { version: number; threshold: string; comparator: RiskComparator } | null;
+  conflict?: RuleConflict;
 }
 
 export interface StressItem {

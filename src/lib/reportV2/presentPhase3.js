@@ -32,7 +32,8 @@ const phase3ReasonLabels = {
   loan_exceeds_borrowing: "\u9084\u6B3E\u7D00\u9304\u7684\u672C\u91D1\u591A\u65BC\u5FEB\u7167\u6240\u8A18\u501F\u8CB8",
   defence_policy_missing: "\u5C1A\u672A\u78BA\u8A8D\u9632\u5B88\u6DE8\u984D\u7684\u8A08\u7B97\u653F\u7B56",
   depends_on_unknown: "\u7D50\u8AD6\u53D6\u6C7A\u65BC\u672A\u5C55\u958B\u57FA\u91D1\u6216\u672A\u5206\u985E\u8CC7\u7522\uFF0C\u4E0D\u4F5C\u5224\u65B7",
-  threshold_invalid: "\u9580\u6ABB\u7121\u6548"
+  threshold_invalid: "\u9580\u6ABB\u7121\u6548",
+  threshold_conflict: "\u9580\u6ABB\u885D\u7A81\uFF1A\u540C\u4E00\u7248\u672C\u7684\u7D00\u9304\u8207\u5DF2\u6838\u51C6\u9580\u6ABB\u4E0D\u7B26\uFF0C\u6CBF\u7528\u539F\u503C\u4E26\u66AB\u505C\u5224\u65B7\uFF0C\u9808\u53E6\u7ACB\u65B0\u7248\u672C\u6279\u51C6"
 };
 const themeLabels = { ai: "\u4EBA\u5DE5\u667A\u80FD", semiconductor: "\u534A\u5C0E\u9AD4", crypto: "\u52A0\u5BC6\u8CC7\u7522", rates: "\u5229\u7387", china_tech: "\u4E2D\u570B\u79D1\u6280" };
 const kindLabels = { direct: "\u76F4\u63A5\u6301\u6709", business: "\u4F01\u696D\u696D\u52D9\u76F8\u95DC", fund: "\u57FA\u91D1\u5E95\u5C64", leveraged: "\u69D3\u687F\u6216\u53CD\u5411\u7522\u54C1" };
@@ -219,6 +220,7 @@ function buildRiskDetailSections(facts, tools) {
       ...risk.defence.policy.version === null ? [] : [{ key: "defence", label: "\u9632\u5B88\u6DE8\u984D", value: `\u7B2C ${risk.defence.policy.version} \u7248`, note: `\u7406\u7531\uFF1A${risk.defence.policy.reason}` }],
       ...risk.rules.map((rule) => ({ key: rule.ruleId, label: metricLabel(rule.metric), value: ruleLimit(rule), note: join(
         rule.previous ? `\u820A\u503C\uFF08\u7B2C ${rule.previous.version} \u7248\uFF09${ruleLimit({ ...rule, ...rule.previous })}` : "",
+        rule.conflict ? reasons(["threshold_conflict"]) : "",
         `\u7406\u7531\uFF1A${rule.reason}`,
         `\u89E3\u9664\u689D\u4EF6\uFF1A${rule.release}`
       ) }))

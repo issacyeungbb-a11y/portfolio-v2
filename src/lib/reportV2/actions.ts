@@ -22,10 +22,10 @@ export interface PreviousReport {
 }
 
 const thresholdOf = (rule: RuleResult): ActionThreshold => ({
-  ruleId: rule.ruleId, value: String(rule.threshold), comparator: rule.comparator, version: rule.version, effectiveFrom: rule.effectiveFrom, reason: rule.reason, text: ruleLimit(rule),
+  ruleId: rule.ruleId, value: String(rule.threshold), comparator: rule.comparator, version: rule.version, effectiveFrom: rule.effectiveFrom, reason: rule.reason, text: ruleLimit(rule), metric: rule.metric, denominator: rule.denominator,
 });
 const observedText = (rule: RuleResult) => (rule.observed === null ? null : rule.denominator === null ? formatFactor(rule.observed) : formatRatio(rule.observed, {}));
-const sameLimit = (left: ActionThreshold, right: ActionThreshold) => left.value === right.value && left.comparator === right.comparator && left.text === right.text;
+const sameThreshold = (left: ActionThreshold, right: ActionThreshold) => left.value === right.value && left.comparator === right.comparator && left.text === right.text;
 
 /** 上月的文字建議如已引用警戒線或證據，會由相應項目追蹤，不另立重複項目。 */
 function suggestionsOf(previous: PreviousReport): Array<{ id: string; text: string; evidence: string[] }> {
@@ -76,16 +76,15 @@ export function buildActions(input: {
     const id = `rule:${rule.ruleId}`;
     const before = earlier.get(id)?.threshold ?? null;
     const current = thresholdOf(rule);
-    const changed = before !== null && !sameLimit(before, current);
-    // 版本沒有更新而門檻不同，屬未經批准的改寫：保留原值，不作判斷。
-    const unapproved = changed && current.version <= before.version;
-    const status: ActionStatus = unapproved || rule.status === 'unavailable' ? 'insufficient' : rule.status === 'triggered' ? 'triggered' : 'pending';
+    // 未經批准的改寫已由 settleRules 還原為核准門檻，並標示為未能判斷。
+    const changed = before !== null && !rule.conflict && !sameThreshold(before, current);
+    const status: ActionStatus = rule.status === 'unavailable' ? 'insufficient' : rule.status === 'triggered' ? 'triggered' : 'pending';
     const cleared = earlier.get(id)?.status === 'triggered' && status === 'pending';
     items.push(make({
-      id, kind: 'rule', text: `監察${metricLabel(rule.metric)}：${(unapproved ? before : current).text}`, status, observed: observedText(rule), threshold: unapproved ? before : current,
-      thresholdChange: changed && !unapproved ? { from: before, to: current } : null, release: rule.release,
+      id, kind: 'rule', text: `監察${metricLabel(rule.metric)}：${current.text}`, status, observed: observedText(rule), threshold: current,
+      thresholdChange: changed ? { from: before, to: current } : null, release: rule.release,
       outcome: cleared ? '本月觀察值已不符合觸發條件；這只反映數值改變，不代表曾按建議行動' : null,
-      blocker: unapproved ? '門檻與已核准的同一版本不符，沿用原值並停止判斷' : rule.status === 'unavailable' ? '資料不足，未能與門檻比較' : status === 'triggered' ? '仍在觸發範圍，尚未符合解除條件' : null,
+      blocker: rule.conflict ? '門檻衝突：同一版本的紀錄與已核准門檻不符，沿用原值並暫停判斷，須另立新版本批准' : rule.status === 'unavailable' ? '資料不足，未能與門檻比較' : status === 'triggered' ? '仍在觸發範圍，尚未符合解除條件' : null,
     }));
   }
   for (const before of earlier.values()) {

@@ -259,8 +259,7 @@ export function checkClaims(item: NarrativeItem, facts: ReportFactsV2, catalog: 
         if ((match = /^(.+?)的?警戒線(已觸發|未觸發|仍未觸發)$/.exec(body))) {
           const rule = rules.find((entry) => listed.has(`riskRules.rule-${entry.ruleId}`) && nameOf(`riskRules.rule-${entry.ruleId}`, `${match![1]}警戒線`));
           if (rule) id = `riskRules.rule-${rule.ruleId}`;
-          const halted = trackedItems.some((entry) => entry.id === `rule:${rule?.ruleId}` && entry.status === 'insufficient');
-          return same(!halted && rule?.status === (match[2] === '已觸發' ? 'triggered' : 'not_triggered'), 'value');
+          return same(rule?.status === (match[2] === '已觸發' ? 'triggered' : 'not_triggered'), 'value');
         }
         // 「已處理」只可由使用者就同一事項的註明證明。
         if (/(?:已|經已|曾|了).*(?:採納|處理|執行|落實|完成|照辦)|(?:採納|處理|執行|落實|完成)了/.test(body)) {

@@ -3,8 +3,10 @@ import { digestOf } from "./digest.js";
 import { buildEvidence } from "./evidence.js";
 import { parseInstant } from "./period.js";
 import { buildResearch } from "./research.js";
+import { settleRules } from "./ruleStatus.js";
 const EMPTY_RESEARCH_SETTINGS = { version: 0, records: [], updates: [], actions: [] };
-function attachPhase4(facts, input) {
+function attachPhase4(base, input) {
+  const facts = settleRules(base, [input.previous?.facts, input.sameMonth]);
   const { startAt, endAt } = facts.period;
   const { research, evidence: company } = buildResearch(input.settings.records, facts, parseInstant(startAt), parseInstant(endAt));
   const evidence = buildEvidence({ startAt, cutoffAt: endAt, raw: [...input.raw, ...company], attempts: input.attempts, facts });

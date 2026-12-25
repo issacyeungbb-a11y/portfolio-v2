@@ -30,7 +30,7 @@ import type { ReportFactsV2, SnapshotInput } from '../src/types/reportV2';
 import type { ReportV2Narrative } from '../src/types/reportV2Phase4';
 
 export { buildDataOnlyReport };
-export const REPORT_V2_PROMPT_VERSION = '2026-12-phase4-3';
+export const REPORT_V2_PROMPT_VERSION = '2026-12-phase4-4';
 const MODEL_BUDGET_MS = 270_000;
 /** 少於此時限便不再重試，直接使用數據版。 */
 const MIN_RETRY_MS = 30_000;
@@ -84,6 +84,7 @@ function phase3Rules(facts: ReportFactsV2): string[] {
       : risk.collateral.status === 'no_borrowing' ? '' : '借貸的抵押資料不足。只可寫「未能評估」，不可估計健康因子或清算價，亦不可稱借貸安全或危險。',
     risk.defence.policy.status === 'applied' ? '防守淨額按使用者已確認的政策計算，不可更改當中包括的項目。' : '防守淨額的計算政策尚未確認，不可自行計算防守淨額，亦不可把穩定幣或長債當作現金。',
     applied.length ? '只有【警戒線】標示「已觸發」者才可稱為觸發；不可更改門檻，亦不可自行加入其他門檻。' : '沒有已確認並可判斷的警戒線，不可稱任何警告已觸發，亦不可自行訂立門檻。',
+    risk.rules.some((rule) => rule.conflict) ? '標示門檻衝突的警戒線只可寫「未能判斷」；不可稱已觸發或未觸發，亦不可採用其他門檻。' : '',
     '目標比重及再平衡規則如未列出，只可稱為示例。使用者能承受個別股票大幅回落，不代表整個組合、借貸或槓桿亦可承受。',
   ].filter(Boolean);
 }

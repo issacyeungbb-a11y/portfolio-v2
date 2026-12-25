@@ -1,4 +1,4 @@
-import type { RiskComparator } from './reportV2Phase3';
+import type { RiskComparator, RiskDenominator, RiskMetric } from './reportV2Phase3';
 
 export type MacroScope = 'rates_growth' | 'fx_flows' | 'ai' | 'crypto';
 export type EvidenceScope = MacroScope | 'company';
@@ -43,7 +43,7 @@ export interface ReportV2Evidence {
 
 export type ActionStatus = 'pending' | 'triggered' | 'handled' | 'expired' | 'insufficient';
 export type ActionKind = 'rule' | 'data' | 'macro' | 'suggestion' | 'user';
-export interface ActionThreshold { ruleId: string; value: string; comparator: RiskComparator; version: number; effectiveFrom: string; reason: string; text: string }
+export interface ActionThreshold { ruleId: string; value: string; comparator: RiskComparator; version: number; effectiveFrom: string; reason: string; text: string; metric?: RiskMetric; denominator?: RiskDenominator | null }
 export interface TrackedAction {
   id: string;
   kind: ActionKind;

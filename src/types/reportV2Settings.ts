@@ -13,7 +13,7 @@ export interface ReportSettingsView {
   risk: RiskSettings;
   research: ResearchSettings;
   /** 所選月份最新月報的跟進項目；未有新版月報時為空。 */
-  tracked: Array<Pick<TrackedAction, 'id' | 'kind' | 'text' | 'status'>>;
+  tracked: Array<Pick<TrackedAction, 'id' | 'kind' | 'text' | 'status'> & { conflict?: string }>;
   /** 期末持倉及其現行主題分類，供設定表格選擇。 */
   instruments: Array<RiskInstrument & { name: string; themes: RiskTheme[]; classified: boolean }>;
   /** 仍在追蹤範圍內的成交，由新至舊。 */

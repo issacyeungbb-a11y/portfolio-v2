@@ -5,11 +5,14 @@ import { digestOf } from './digest.js';
 import { buildEvidence } from './evidence.js';
 import { parseInstant } from './period.js';
 import { buildResearch } from './research.js';
+import { settleRules } from './ruleStatus.js';
 
 export const EMPTY_RESEARCH_SETTINGS: ResearchSettings = { version: 0, records: [], updates: [], actions: [] };
 
-/** 在已核對的資產事實之上加入證據、研究及追蹤；不會改動任何金額、回報或核對狀態。 */
-export function attachPhase4(facts: ReportFactsV2, input: { raw: RawEvidence[]; attempts: SourceAttempt[]; settings: ResearchSettings; previous: PreviousReport | null }): ReportFactsV2 {
+/** 在已核對的資產事實之上加入證據、研究及追蹤；不會改動任何金額、回報或核對狀態。sameMonth 為本月較早保存的版本。 */
+export function attachPhase4(base: ReportFactsV2, input: { raw: RawEvidence[]; attempts: SourceAttempt[]; settings: ResearchSettings; previous: PreviousReport | null; sameMonth?: ReportFactsV2 | null }): ReportFactsV2 {
+  // 先確定警戒線的有效狀態，其後全部內容均以此為準。
+  const facts = settleRules(base, [input.previous?.facts, input.sameMonth]);
   const { startAt, endAt } = facts.period;
   const { research, evidence: company } = buildResearch(input.settings.records, facts, parseInstant(startAt)!, parseInstant(endAt)!);
   const evidence = buildEvidence({ startAt, cutoffAt: endAt, raw: [...input.raw, ...company], attempts: input.attempts, facts });

@@ -184,6 +184,7 @@ function RuleForm({ view, busy, onChange }: FormProps) {
   const denominator = current ? current.denominator ?? '' : kind === 'health_factor' ? '' : form.denominator;
   const base = { effectiveFrom: form.effectiveFrom, reason: form.reason };
   const describe = (rule: RiskRule) => `${metricLabel(rule.metric)}｜${ruleLimit(rule)}`;
+  const conflicts = view.tracked.filter((entry) => entry.conflict);
   return (
     <section data-settings="risk-rule">
       <h3>警戒線</h3>
@@ -203,6 +204,7 @@ function RuleForm({ view, busy, onChange }: FormProps) {
             comparator: form.comparator as RiskComparator, threshold: isRatio(kind, denominator) ? percentToRatio(form.threshold) : form.threshold, release: form.release, confirmed: form.confirmed === 'yes', ...base } })}>儲存警戒線</button>
         {current ? <button className="button button-secondary" type="button" disabled={busy || !form.effectiveFrom || !form.reason.trim()} onClick={() => onChange({ action: 'risk-rule-add', rule: { ruleId: current.ruleId, retired: true, ...base } })}>由生效日期起停用</button> : null}
       </div>
+      {conflicts.map((entry) => <p key={entry.id} role="status" data-conflict={entry.id}>月報現行有效：{entry.text}。{entry.conflict}。</p>)}
       {view.risk.rules.length ? <ul className="report-v2-limitations">{[...view.risk.rules].reverse().map((rule) => <li key={`${rule.ruleId}-${rule.version}`}>{describe(rule)}｜第 {rule.version} 版｜{rule.effectiveFrom} 起{rule.retired ? '停用' : `生效｜${rule.confirmed ? '已確認' : '示例'}`}｜理由：{rule.reason}</li>)}</ul> : null}
     </section>
   );

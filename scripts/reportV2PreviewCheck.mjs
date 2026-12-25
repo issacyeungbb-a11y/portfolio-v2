@@ -251,6 +251,13 @@ assert.match(await sectionText('tracking'), /已批准變更[\s\S]*40\.00%[\s\S]
 assert.match(await sectionText('tracking'), /監察人工智能曝險：高於 30\.00%[\s\S]*已觸發/);
 assert.doesNotMatch(await sectionText('tracking'), /監察人工智能曝險：高於 40/);
 assert.match(await sectionText('trackingNotes'), /首次列出時原文：監察人工智能曝險：高於 40\.00%/);
+await selectReport(page, '門檻衝突');
+assert.match(await sectionText('riskRules'), /人工智能曝險[\s\S]*未能判斷[\s\S]*高於 40\.00%[\s\S]*門檻衝突/);
+assert.match(await sectionText('riskPolicies'), /高於 40\.00%[\s\S]*門檻衝突/);
+assert.match(await sectionText('tracking'), /監察人工智能曝險：高於 40\.00%[\s\S]*資料不足[\s\S]*門檻衝突/);
+assert.doesNotMatch(await page.locator('body').innerText(), /人工智能曝險[^\n]*\n?[^\n]*(?:已觸發|未觸發|高於 30\.00%)/);
+await everyCurrencyMatches();
+pass('門檻衝突：主表、明細、跟進項目及複製均沿用已核准的四成，列為未能判斷並說明原因');
 await selectReport(page, '驗收24');
 assert.match(await sectionText('changes'), /投資損益[\s\S]*HKD \+14,040\.00/);
 await everyCurrencyMatches();

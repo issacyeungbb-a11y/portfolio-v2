@@ -13,10 +13,12 @@ const thresholdOf = (rule) => ({
   version: rule.version,
   effectiveFrom: rule.effectiveFrom,
   reason: rule.reason,
-  text: ruleLimit(rule)
+  text: ruleLimit(rule),
+  metric: rule.metric,
+  denominator: rule.denominator
 });
 const observedText = (rule) => rule.observed === null ? null : rule.denominator === null ? formatFactor(rule.observed) : formatRatio(rule.observed, {});
-const sameLimit = (left, right) => left.value === right.value && left.comparator === right.comparator && left.text === right.text;
+const sameThreshold = (left, right) => left.value === right.value && left.comparator === right.comparator && left.text === right.text;
 function suggestionsOf(previous) {
   const source = previous.narrative ?? previous.facts;
   const content = source?.narrative?.content;
@@ -63,21 +65,20 @@ function buildActions(input) {
     const id = `rule:${rule.ruleId}`;
     const before = earlier.get(id)?.threshold ?? null;
     const current = thresholdOf(rule);
-    const changed = before !== null && !sameLimit(before, current);
-    const unapproved = changed && current.version <= before.version;
-    const status = unapproved || rule.status === "unavailable" ? "insufficient" : rule.status === "triggered" ? "triggered" : "pending";
+    const changed = before !== null && !rule.conflict && !sameThreshold(before, current);
+    const status = rule.status === "unavailable" ? "insufficient" : rule.status === "triggered" ? "triggered" : "pending";
     const cleared = earlier.get(id)?.status === "triggered" && status === "pending";
     items.push(make({
       id,
       kind: "rule",
-      text: `\u76E3\u5BDF${metricLabel(rule.metric)}\uFF1A${(unapproved ? before : current).text}`,
+      text: `\u76E3\u5BDF${metricLabel(rule.metric)}\uFF1A${current.text}`,
       status,
       observed: observedText(rule),
-      threshold: unapproved ? before : current,
-      thresholdChange: changed && !unapproved ? { from: before, to: current } : null,
+      threshold: current,
+      thresholdChange: changed ? { from: before, to: current } : null,
       release: rule.release,
       outcome: cleared ? "\u672C\u6708\u89C0\u5BDF\u503C\u5DF2\u4E0D\u7B26\u5408\u89F8\u767C\u689D\u4EF6\uFF1B\u9019\u53EA\u53CD\u6620\u6578\u503C\u6539\u8B8A\uFF0C\u4E0D\u4EE3\u8868\u66FE\u6309\u5EFA\u8B70\u884C\u52D5" : null,
-      blocker: unapproved ? "\u9580\u6ABB\u8207\u5DF2\u6838\u51C6\u7684\u540C\u4E00\u7248\u672C\u4E0D\u7B26\uFF0C\u6CBF\u7528\u539F\u503C\u4E26\u505C\u6B62\u5224\u65B7" : rule.status === "unavailable" ? "\u8CC7\u6599\u4E0D\u8DB3\uFF0C\u672A\u80FD\u8207\u9580\u6ABB\u6BD4\u8F03" : status === "triggered" ? "\u4ECD\u5728\u89F8\u767C\u7BC4\u570D\uFF0C\u5C1A\u672A\u7B26\u5408\u89E3\u9664\u689D\u4EF6" : null
+      blocker: rule.conflict ? "\u9580\u6ABB\u885D\u7A81\uFF1A\u540C\u4E00\u7248\u672C\u7684\u7D00\u9304\u8207\u5DF2\u6838\u51C6\u9580\u6ABB\u4E0D\u7B26\uFF0C\u6CBF\u7528\u539F\u503C\u4E26\u66AB\u505C\u5224\u65B7\uFF0C\u9808\u53E6\u7ACB\u65B0\u7248\u672C\u6279\u51C6" : rule.status === "unavailable" ? "\u8CC7\u6599\u4E0D\u8DB3\uFF0C\u672A\u80FD\u8207\u9580\u6ABB\u6BD4\u8F03" : status === "triggered" ? "\u4ECD\u5728\u89F8\u767C\u7BC4\u570D\uFF0C\u5C1A\u672A\u7B26\u5408\u89E3\u9664\u689D\u4EF6" : null
     }));
   }
   for (const before of earlier.values()) {

@@ -145,6 +145,26 @@ test('驗收21：模型把四成門檻改為三成，兩次均拒收；設定及
   assert.match(run.session(1).result, /暫未生成/);
 });
 
+test('同版改值：本月首次訂立的門檻亦按已保存版本核對；沿用原值並暫停判斷，設定、舊版本及原因均保留', async () => {
+  const run = setup();
+  await runMonthlyReportV2('2026-11', 'first', run.dependencies);
+  assert.equal(run.v2(1).risk!.rules[0].status, 'not_triggered');
+  const before = JSON.stringify(run.session(1));
+  const key = `${APP}/analysisSettings/report-v2-risk`;
+  run.data.set(key, { version: 1, rules: [{ ...rule, threshold: '0.3' }] });
+  const settings = JSON.stringify(run.data.get(key));
+  await runMonthlyReportV2('2026-11', 'second', run.dependencies);
+  const saved = run.v2(2).risk!.rules[0];
+  assert.deepEqual([saved.status, saved.threshold, saved.conflict!.threshold, run.v2(2).actions!.items.find((entry) => entry.kind === 'rule')!.threshold!.value], ['unavailable', '0.4', '0.3', '0.4']);
+  assert.match(run.calls.at(-1)!.analysisQuestion, /人工智能曝險：未能判斷/);
+  assert.doesNotMatch(run.calls.at(-1)!.analysisQuestion, /人工智能曝險[^\n]*(?:觸發|30\.00%)/);
+  assert.match(run.session(2).result, /./);
+  assert.deepEqual([JSON.stringify(run.session(1)), JSON.stringify(run.data.get(key))], [before, settings]);
+  // 相同衝突重做不會產生新版本；設定畫面同樣列出原因。
+  assert.equal((await runMonthlyReportV2('2026-11', 'third', run.dependencies)).created, false);
+  assert.match((await getReportSettingsView('2026-11', { db: run.db, now })).tracked.find((entry) => entry.kind === 'rule')!.conflict!, /門檻衝突/);
+});
+
 test('驗收23：虛構證據、錯誤金額及逾時均使用數據版；已確認的舊版本逐字不變', async () => {
   const forged = (facts: ReportFactsV2) => JSON.stringify({ ...simple(facts), observations: [{ text: '示範公司宣佈新產品。', factIds: [], evidenceIds: ['E-ffffffffff'] }] });
   const amount = (facts: ReportFactsV2) => JSON.stringify({ ...simple(facts), summary: [{ text: '本月獲利 HKD 88,888。', factIds: [], evidenceIds: [] }] });

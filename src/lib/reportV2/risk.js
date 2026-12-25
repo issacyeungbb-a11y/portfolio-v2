@@ -1,6 +1,7 @@
 import { decimal, divide, parseDecimal, sum, toText, ZERO } from "./decimal.js";
 import { buildCollateral, buildDefence, currentAave, currentLoans, effectivePolicy } from "./defence.js";
 import { buildExposure, publishedCompositions, riskKey, themeFinder, unionOf } from "./exposure.js";
+import { conflictOf, sameLimit } from "./ruleStatus.js";
 import { DEMO_SCENARIOS, runStress } from "./stress.js";
 const EMPTY_RISK_SETTINGS = { version: 0, profiles: [], funds: [], loans: [], aave: [], scenarios: [], rules: [], defence: [] };
 const scenarioTargets = (scenarios) => new Map(scenarios.flatMap((scenario) => scenario.shocks).flatMap(({ target }) => target.kind === "asset" ? [[riskKey(target), target]] : []));
@@ -60,12 +61,15 @@ function observe(metric, risk) {
 function evaluate(rules, policyDate, risk) {
   return [...new Set(rules.map((rule) => rule.ruleId))].flatMap((ruleId) => {
     const versions = rules.filter((rule2) => rule2.ruleId === ruleId);
-    const rule = effectivePolicy(versions, policyDate);
-    if (!rule || rule.retired) return [];
+    const latest = effectivePolicy(versions, policyDate);
+    if (!latest || latest.retired) return [];
+    const rule = versions.find((entry) => entry.version === latest.version && entry.confirmed) ?? latest;
+    const rewritten = versions.find((entry) => entry.version === rule.version && !entry.retired && !sameLimit(entry, rule));
     const { recordedAt: _recordedAt, ...shown } = rule;
     const earlier = versions.filter((entry) => entry.version < rule.version && entry.confirmed).sort((left, right) => left.version - right.version).at(-1);
     const previous = earlier ? { version: earlier.version, threshold: String(earlier.threshold), comparator: earlier.comparator } : null;
     const unavailable = (reason, observed = null) => [{ ...shown, observed, status: "unavailable", reasons: [reason], previous }];
+    if (rewritten) return [{ ...unavailable("threshold_conflict")[0], conflict: conflictOf(rewritten) }];
     const threshold = parseDecimal(rule.threshold);
     if (threshold === null) return unavailable("threshold_invalid");
     const range = observe(rule.metric, risk);

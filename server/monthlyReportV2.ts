@@ -323,8 +323,10 @@ export async function readPreviousReport(db: Firestore, monthKey: string): Promi
 
 /** 在已核對的事實上加入已保存的證據、研究紀錄及上月追蹤；不會連線。 */
 export async function withPhase4(facts: ReportFactsV2, db: Firestore, evidence?: Pick<SavedEvidence, 'raw' | 'attempts'>): Promise<ReportFactsV2> {
-  const [saved, settings, previous] = await Promise.all([evidence ?? readEvidence(facts.period.monthKey, facts.period, db), readResearchSettings(db), readPreviousReport(db, facts.period.monthKey)]);
-  return attachPhase4(facts, { raw: saved.raw, attempts: saved.attempts, settings, previous });
+  const [saved, settings, previous, versions] = await Promise.all([evidence ?? readEvidence(facts.period.monthKey, facts.period, db), readResearchSettings(db), readPreviousReport(db, facts.period.monthKey), revisionRange(db, facts.period.monthKey).get()]);
+  // 本月首次訂立的門檻沒有上月紀錄，以本月較早的版本核對。
+  const sameMonth = readSavedReport(toRevisions(versions).at(-1)?.facts, {}).facts;
+  return attachPhase4(facts, { raw: saved.raw, attempts: saved.attempts, settings, previous, sameMonth });
 }
 
 const versionOf = (value: Record<string, unknown> | undefined) => numeric(value?.version) ?? 0;
@@ -381,8 +383,10 @@ const riskHoldings = (closing: SnapshotInput | null) => [...new Map((closing?.ho
 ])).values()];
 
 async function readTracked(db: Firestore, monthKey: string): Promise<ReportSettingsView['tracked']> {
-  const latest = toRevisions(await revisionRange(db, monthKey).get()).at(-1);
-  return (latest?.facts?.actions?.items ?? []).map((entry) => ({ id: entry.id, kind: entry.kind, text: actionText(entry), status: entry.status }));
+  const { facts } = readSavedReport(toRevisions(await revisionRange(db, monthKey).get()).at(-1)?.facts, {});
+  return (facts?.actions?.items ?? []).map((entry) => ({
+    id: entry.id, kind: entry.kind, text: actionText(entry), status: entry.status, ...(facts!.risk?.rules.some((rule) => rule.conflict && entry.id === `rule:${rule.ruleId}`) ? { conflict: entry.blocker! } : {}),
+  }));
 }
 export async function getReportSettingsView(month: unknown, dependencies: ReportV2Dependencies = {}): Promise<ReportSettingsView> {
   const db = dependencies.db ?? getFirebaseAdminDb();
