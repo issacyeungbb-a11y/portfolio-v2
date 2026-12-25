@@ -297,9 +297,10 @@ async function runMonthlyReportV2(month, generationJobId, dependencies = {}) {
   const startedAt = now();
   const monthKey = parseMonth(month, startedAt);
   const deadline = startedAt + MODEL_BUDGET_MS;
+  const startedFrom = toRevisions(await revisionRange(db, monthKey).get()).at(-1)?.id;
   for (let round = 1; round <= MAX_ROUNDS; round += 1) {
     if (round > 1 && deadline - now() < MIN_RETRY_MS) break;
-    const saved = await generateRevision(monthKey, generationJobId, { ...dependencies, db, now }, { deadline, round });
+    const saved = await generateRevision(monthKey, generationJobId, { ...dependencies, db, now }, { deadline, round, startedFrom });
     if (saved) return saved;
     console.info("[reportV2] \u6708\u5831\u8CC7\u6599\u5728\u751F\u6210\u671F\u9593\u5DF2\u66F4\u65B0", { monthKey, round });
   }
@@ -365,7 +366,7 @@ async function generateRevision(monthKey, generationJobId, dependencies, options
     const duplicate = reusable(revisions, facts.inputs);
     if (duplicate) return reuse(duplicate);
     const last = revisions.at(-1);
-    if (last && last.id !== earlier.at(-1)?.id && response.isTimeoutFallback === true && last.inputDigest === current.inputDigest && last.contextDigest === current.contextDigest) return { ...reuse(last), isTimeoutFallback: last.isTimeoutFallback };
+    if (last && last.id !== options.startedFrom && response.isTimeoutFallback === true && last.inputDigest === current.inputDigest && last.contextDigest === current.contextDigest) return { ...reuse(last), isTimeoutFallback: last.isTimeoutFallback };
     const revision = (last?.revision ?? 0) + 1;
     const id = `monthly-${monthKey}-r${String(revision).padStart(4, "0")}`;
     const payload = {

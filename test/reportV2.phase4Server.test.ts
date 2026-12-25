@@ -331,3 +331,20 @@ test('週期監察：訊號於十一月產生才可用；只有十二月的最�
   assert.deepEqual(await report('2026-11-20T00:00:00Z'), ['available', true, false]);
   assert.deepEqual(await report('2026-12-20T00:00:00Z'), ['missing', false, true]);
 });
+
+test('並行工作：重做期間另一工作已就相同資料存有數據版，本次正文亦被拒收時沿用該版，不另存重複版本', async () => {
+  const refused = () => '不是所需的結構 1';
+  let nested: Awaited<ReturnType<typeof runMonthlyReportV2>> | undefined;
+  const run = setup({ answers: [async () => {
+    run.data.set(`${APP}/accountCashFlows/demo-race`, { accountSource: 'Futu', type: 'deposit', amount: 500, currency: 'HKD', date: '2026-11-20' });
+    nested = await runMonthlyReportV2('2026-11', 'job-fast', run.dependencies);
+    return refused();
+  }, refused] });
+  const slow = await runMonthlyReportV2('2026-11', 'job-slow', run.dependencies);
+  assert.deepEqual([nested!.sessionDocId, nested!.created], ['monthly-2026-11-r0001', true]);
+  assert.deepEqual([slow.sessionDocId, slow.created, slow.isTimeoutFallback], ['monthly-2026-11-r0001', false, true]);
+  assert.equal(run.session(2), undefined);
+  // 其後由使用者再次要求生成，仍會重試並另存新版本。
+  const later = await runMonthlyReportV2('2026-11', 'job-later', run.dependencies);
+  assert.deepEqual([later.sessionDocId, later.created], ['monthly-2026-11-r0002', true]);
+});

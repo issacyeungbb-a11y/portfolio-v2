@@ -264,7 +264,7 @@ await check('第四階段：同一排程同時執行只存一份證據及月報�
   };
   await confirmMonth();
   const entry = (title: string, publishedAt: string) => ({ scope: 'rates_growth' as const, title, period: null, publishedAt, publicationBasis: 'stated_time' as const, value: '4.10', previous: '4.32', unit: '%', sourceName: '模擬', sourceUrl: 'https://example.com', retrievedAt: new Date(now()).toISOString() });
-  const answer = JSON.stringify({ summary: [{ text: '本月投資損益為 {{fact:performance.investmentResult}}。', factIds: ['performance.investmentResult'], evidenceIds: [] }], changes: [{ text: '已核對。', factIds: [], evidenceIds: [] }], health: [{ text: '集中程度偏高。', factIds: [], evidenceIds: [] }], observations: [], actions: [{ text: '暫時不建議：維持觀察。', factIds: [], evidenceIds: [] }] });
+  const answer = JSON.stringify({ summary: [{ text: '本月投資損益為 {{fact:performance.investmentResult}}。', factIds: ['performance.investmentResult'], evidenceIds: [] }], changes: [{ text: '已核對。', factIds: [], evidenceIds: [] }], health: [{ text: '留意集中程度。', factIds: [], evidenceIds: [] }], observations: [], actions: [{ text: '暫時不建議：維持觀察。', factIds: [], evidenceIds: [] }] });
   const structured = {
     ...dependencies, search: async () => { throw new Error('不應使用舊搜尋'); },
     evidenceSources: [{ name: '模擬來源', role: 'primary' as const, scopes: ['rates_growth' as const], collect: async () => [entry('七月公佈', '2026-07-15T00:00:00Z'), entry('八月公佈', '2026-08-15T00:00:00Z')] }],
@@ -289,6 +289,15 @@ await check('第四階段：同一排程同時執行只存一份證據及月報�
   assert.equal((await app.collection('analysisSettings').doc('report-v2-research').collection('history').get()).size, 1);
   await app.collection('accountCashFlows').doc('p4-late').delete();
   assert.deepEqual(await Promise.all(protectedPaths.map(read)), before);
+  // 正文全部被拒收時，並行工作亦只存一份數據版。
+  await confirmMonth();
+  const refused = { ...structured, analyze: async (input: Record<string, unknown>) => ({ ...input, provider: 'anthropic', model: 'demo-model', answer: answer.replace('留意集中程度。', '集中程度偏高。'), generatedAt: '2026-12-02T02:01:00.000Z' }) } as unknown as typeof dependencies;
+  await app.collection('accountCashFlows').doc('p4-refused').set({ accountSource: 'Futu', type: 'deposit', amount: 700, currency: 'HKD', date: '2026-07-21' });
+  await confirmMonth();
+  const held = await Promise.all(['p4-5', 'p4-6', 'p4-7'].map((id) => runMonthlyReportV2(month, id, refused)));
+  assert.deepEqual([[...new Set(held.map((job) => job.sessionDocId))], held.filter((job) => job.created).length], [[`monthly-${month}-r0003`], 1]);
+  assert.deepEqual((await saved(3)).reportFactsPayload.v2.narrative.problems, ['level_without_threshold']);
+  await app.collection('accountCashFlows').doc('p4-refused').delete();
   for (const date of ['2026-07-01', '2026-08-01']) await app.collection('portfolioSnapshots').doc(`daily-${date}`).delete();
 });
 await check('第四階段：舊工作等候模型期間補錄入金，較新工作先保存；舊工作返回後不會把過時內容存為最新版，資料持續改變則停止', async () => {

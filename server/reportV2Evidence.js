@@ -37,7 +37,8 @@ async function collectEvidence(input) {
     setTimeout(resolve, ms);
   }));
   const clock = Date.now();
-  const remaining = () => (input.budgetMs ?? TOTAL_BUDGET_MS) - (Date.now() - clock);
+  let exhausted = false;
+  const remaining = () => exhausted ? 0 : (input.budgetMs ?? TOTAL_BUDGET_MS) - (Date.now() - clock);
   const found = new Map(input.saved.raw.map((entry) => [evidenceId(entry), entry]));
   const attempts = [...input.saved.attempts];
   const covered = (scope) => [...found.values()].some((entry) => entry.scope === scope && classifyEvidence(entry, startMs, cutoffMs) === "usable");
@@ -45,7 +46,8 @@ async function collectEvidence(input) {
   const run = async (source, scopes) => {
     for (let attempt = 1; attempt <= MAX_TRIES; attempt += 1) {
       const record = (outcome, usable = 0) => attempts.push({ source: source.name, role: source.role, scopes, attempt, outcome, at: new Date(now()).toISOString(), usable });
-      const timeoutMs = Math.min(remaining(), REQUEST_TIMEOUT_MS * 2);
+      const left = remaining();
+      const timeoutMs = Math.min(left, REQUEST_TIMEOUT_MS * 2);
       if (timeoutMs <= 0) {
         record("budget");
         return;
@@ -53,7 +55,10 @@ async function collectEvidence(input) {
       let timer;
       try {
         const limit = new Promise((_resolve, reject) => {
-          timer = setTimeout(() => reject(new EvidenceSourceError("temporary", "timeout")), timeoutMs);
+          timer = setTimeout(() => {
+            exhausted ||= timeoutMs === left;
+            reject(new EvidenceSourceError("temporary", "timeout"));
+          }, timeoutMs);
         });
         const entries = (await Promise.race([source.collect({ monthKey, startAt, cutoffAt, scopes, now, timeoutMs }), limit])).filter((entry) => scopes.includes(entry.scope));
         for (const entry of entries.slice(0, MAX_ITEMS)) if (!found.has(evidenceId(entry))) found.set(evidenceId(entry), entry);

@@ -51,7 +51,9 @@ export async function collectEvidence(input: {
   const [startMs, cutoffMs] = [parseInstant(startAt)!, parseInstant(cutoffAt)!];
   const wait = input.wait ?? ((ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); }));
   const clock = Date.now();
-  const remaining = () => (input.budgetMs ?? TOTAL_BUDGET_MS) - (Date.now() - clock);
+  // 因總時限而中止後即視為用盡；計時器可能早一毫秒觸發，不可再試一次。
+  let exhausted = false;
+  const remaining = () => (exhausted ? 0 : (input.budgetMs ?? TOTAL_BUDGET_MS) - (Date.now() - clock));
   const found = new Map(input.saved.raw.map((entry) => [evidenceId(entry), entry]));
   const attempts = [...input.saved.attempts];
   const covered = (scope: MacroScope) => [...found.values()].some((entry) => entry.scope === scope && classifyEvidence(entry, startMs, cutoffMs) === 'usable');
@@ -59,11 +61,12 @@ export async function collectEvidence(input: {
   const run = async (source: EvidenceSource, scopes: MacroScope[]) => {
     for (let attempt = 1; attempt <= MAX_TRIES; attempt += 1) {
       const record = (outcome: AttemptOutcome, usable = 0) => attempts.push({ source: source.name, role: source.role, scopes, attempt, outcome, at: new Date(now()).toISOString(), usable });
-      const timeoutMs = Math.min(remaining(), REQUEST_TIMEOUT_MS * 2);
+      const left = remaining();
+      const timeoutMs = Math.min(left, REQUEST_TIMEOUT_MS * 2);
       if (timeoutMs <= 0) { record('budget'); return; }
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        const limit = new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new EvidenceSourceError('temporary', 'timeout')), timeoutMs); });
+        const limit = new Promise<never>((_resolve, reject) => { timer = setTimeout(() => { exhausted ||= timeoutMs === left; reject(new EvidenceSourceError('temporary', 'timeout')); }, timeoutMs); });
         const entries = (await Promise.race([source.collect({ monthKey, startAt, cutoffAt, scopes, now, timeoutMs }), limit])).filter((entry) => scopes.includes(entry.scope as MacroScope));
         // 只保存可判定時間的資料；其餘不採用，但仍計入未採用數量，因此一併交回。
         for (const entry of entries.slice(0, MAX_ITEMS)) if (!found.has(evidenceId(entry))) found.set(evidenceId(entry), entry);

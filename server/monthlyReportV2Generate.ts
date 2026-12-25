@@ -316,9 +316,11 @@ export async function runMonthlyReportV2(month: unknown, generationJobId: string
   const startedAt = now();
   const monthKey = parseMonth(month, startedAt);
   const deadline = startedAt + MODEL_BUDGET_MS;
+  // 以工作開始時的最新版本作基準；重做時亦不改變，才可認出並行工作在此期間已存的數據版。
+  const startedFrom = toRevisions(await revisionRange(db, monthKey).get()).at(-1)?.id;
   for (let round = 1; round <= MAX_ROUNDS; round += 1) {
     if (round > 1 && deadline - now() < MIN_RETRY_MS) break;
-    const saved = await generateRevision(monthKey, generationJobId, { ...dependencies, db, now }, { deadline, round });
+    const saved = await generateRevision(monthKey, generationJobId, { ...dependencies, db, now }, { deadline, round, startedFrom });
     if (saved) return saved;
     console.info('[reportV2] 月報資料在生成期間已更新', { monthKey, round });
   }
@@ -326,7 +328,7 @@ export async function runMonthlyReportV2(month: unknown, generationJobId: string
 }
 
 /** 完成一次生成；保存前發現所用資料已過時則回傳 null，不寫入任何內容。 */
-async function generateRevision(monthKey: string, generationJobId: string, dependencies: GenerateDependencies & { db: Firestore; now: () => number }, options: { deadline: number; round: number }): Promise<GenerateResult | null> {
+async function generateRevision(monthKey: string, generationJobId: string, dependencies: GenerateDependencies & { db: Firestore; now: () => number }, options: { deadline: number; round: number; startedFrom: string | undefined }): Promise<GenerateResult | null> {
   const { db, now } = dependencies;
   const { deadline } = options;
   let loaded = await loadMonthlyFactsInput(monthKey, { db, now });
@@ -382,7 +384,7 @@ async function generateRevision(monthKey: string, generationJobId: string, depen
     if (duplicate) return reuse(duplicate);
     const last = revisions.at(-1);
     // 等候期間另一工作已就相同資料存有數據版，而本次同樣只有數據，便沿用該版。
-    if (last && last.id !== earlier.at(-1)?.id && response.isTimeoutFallback === true && last.inputDigest === current.inputDigest && last.contextDigest === current.contextDigest) return { ...reuse(last), isTimeoutFallback: last.isTimeoutFallback };
+    if (last && last.id !== options.startedFrom && response.isTimeoutFallback === true && last.inputDigest === current.inputDigest && last.contextDigest === current.contextDigest) return { ...reuse(last), isTimeoutFallback: last.isTimeoutFallback };
     const revision = (last?.revision ?? 0) + 1;
     const id = `monthly-${monthKey}-r${String(revision).padStart(4, '0')}`;
     const payload: ReportFactsPayload = {
