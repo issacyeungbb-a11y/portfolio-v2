@@ -54,6 +54,7 @@ const SHARED_SRC_MODULES = [
   'src/lib/reportV2/exposure.ts',
   'src/lib/reportV2/stress.ts',
   'src/lib/reportV2/defence.ts',
+  'src/lib/reportV2/savedReport.ts',
   'src/lib/reportV2/risk.ts',
   'src/lib/reportV2/buildFacts.ts',
   'src/lib/reportV2/present.ts',

@@ -83,6 +83,7 @@ function buildPhase3Sections(facts, tools) {
   const shares = (entry) => join(entry.shareOfAssets === null ? "" : `\u4F54\u6B63\u503C\u8CC7\u7522 ${percent(entry.shareOfAssets)}`, entry.shareOfNet === null ? "\u6DE8\u8CC7\u7522\u975E\u6B63\uFF0C\u4E0D\u8A08\u7B97\u6DE8\u503C\u6BD4\u4F8B" : `\u4F54\u6DE8\u8CC7\u7522 ${percent(entry.shareOfNet)}`);
   const kinds = (byKind) => Object.keys(kindLabels).filter((kind) => byKind[kind] !== "0").map((kind) => `${kindLabels[kind]} ${money(byKind[kind])}`).join("\u3001");
   const { defence, collateral } = risk;
+  const factor = factorText(collateral);
   const liabilities = [defence.borrowingHKD, defence.negativeCashHKD, defence.otherNegativeHKD];
   const expanded = risk.funds.filter((fund) => fund.status === "expanded").length;
   const opaque = risk.underlyings.filter((entry) => entry.opaque === "fund_unknown_part" || entry.opaque === "fund_not_expanded");
@@ -162,8 +163,8 @@ function buildPhase3Sections(facts, tools) {
       ...collateral.positions.map((entry, index) => ({
         key: `collateral-${index}`,
         label: `\u5065\u5EB7\u56E0\u5B50 ${index + 1}`,
-        value: entry.status === "assessed" ? formatFactor(entry.healthFactor) : entry.status === "no_debt" ? "\u7121\u501F\u8CB8" : "\u672A\u80FD\u8A55\u4F30",
-        note: join(entry.asOf ? `\u622A\u81F3 ${entry.asOf.slice(0, 16).replace("T", " ")}` : "", entry.mode ?? "", entry.status === "assessed" ? "\u4F4E\u65BC 1 \u5373\u53EF\u88AB\u6E05\u7B97\uFF1B\u50F9\u683C\u53CA\u9580\u6ABB\u5176\u5F8C\u53EF\u8B8A\uFF0C\u4E26\u975E\u5B89\u5168\u4FDD\u8B49" : reasons(entry.reasons))
+        value: factor(entry),
+        note: join(entry.asOf ? `\u622A\u81F3 ${entry.asOf.slice(0, 16).replace("T", " ")}` : "", entry.mode ?? "", collateral.status === "assessed" && entry.status === "assessed" ? "\u4F4E\u65BC 1 \u5373\u53EF\u88AB\u6E05\u7B97\uFF1B\u50F9\u683C\u53CA\u9580\u6ABB\u5176\u5F8C\u53EF\u8B8A\uFF0C\u4E26\u975E\u5B89\u5168\u4FDD\u8B49" : reasons(entry.reasons))
       })),
       ...defence.borrowingHKD === "0" ? [] : [{
         key: "collateral-due",
@@ -184,6 +185,7 @@ function buildPhase3Sections(facts, tools) {
     })) : [{ key: "rule-none", label: "\u8B66\u6212\u7DDA", value: "\u672A\u8A2D\u5B9A", note: "\u9808\u7531\u4F7F\u7528\u8005\u78BA\u8A8D\u9580\u6ABB\uFF0C\u7CFB\u7D71\u4E0D\u4EE3\u70BA\u6C7A\u5B9A" }] }
   ];
 }
+const factorText = (collateral) => (entry) => entry.status === "no_debt" ? "\u7121\u501F\u8CB8" : collateral.status === "assessed" && entry.status === "assessed" && entry.healthFactor !== null ? formatFactor(entry.healthFactor) : "\u672A\u80FD\u8A55\u4F30";
 function buildRiskDetailSections(facts, tools) {
   const { risk, stress } = facts;
   if (!risk || !stress || risk.status === "unavailable") return [];
@@ -212,7 +214,7 @@ function buildRiskDetailSections(facts, tools) {
       ...entry.uncovered.map((item, index) => ({ key: `uncovered-${item.key}-${index}`, label: `${item.name}\uFF08${item.ticker}\uFF09`, value: "\u672A\u6DB5\u84CB", note: join(`\u5E02\u503C ${money(item.valueHKD)}`, reasons([item.reason])) }))
     ])),
     ...section("riskLoans", "\u501F\u8CB8\u53CA\u9084\u6B3E", risk.defence.loans.map((loan, index) => ({ key: `loan-${index}`, label: loan.name, value: `${loan.currency} ${loan.principal}`, note: join(loan.dueDate === null ? "\u6C92\u6709\u56FA\u5B9A\u9084\u6B3E\u671F" : `${loan.dueDate} \u5230\u671F`, `\u7D00\u9304\u65E5\u671F ${loan.asOf}`) }))),
-    ...section("riskAave", "\u62B5\u62BC\u5E33\u6236", risk.collateral.positions.map((entry) => ({ key: entry.id, label: entry.market, value: entry.status === "assessed" ? formatFactor(entry.healthFactor) : entry.status === "no_debt" ? "\u7121\u501F\u8CB8" : "\u672A\u80FD\u8A55\u4F30", note: join(entry.collateralValue === null ? "" : `\u62B5\u62BC\u54C1 USD ${toFixedText(decimal(entry.collateralValue), 2)}`, entry.debtValue === null ? "" : `\u501F\u6B3E USD ${toFixedText(decimal(entry.debtValue), 2)}`, `\u4F86\u6E90\uFF1A${entry.source}`) }))),
+    ...section("riskAave", "\u62B5\u62BC\u5E33\u6236", risk.collateral.positions.map((entry) => ({ key: entry.id, label: entry.market, value: factorText(risk.collateral)(entry), note: join(entry.collateralValue === null ? "" : `\u62B5\u62BC\u54C1 USD ${toFixedText(decimal(entry.collateralValue), 2)}`, entry.debtValue === null ? "" : `\u501F\u6B3E USD ${toFixedText(decimal(entry.debtValue), 2)}`, `\u4F86\u6E90\uFF1A${entry.source}`) }))),
     ...section("riskPolicies", "\u653F\u7B56\u53CA\u9580\u6ABB\u7D00\u9304", [
       ...risk.defence.policy.version === null ? [] : [{ key: "defence", label: "\u9632\u5B88\u6DE8\u984D", value: `\u7B2C ${risk.defence.policy.version} \u7248`, note: `\u7406\u7531\uFF1A${risk.defence.policy.reason}` }],
       ...risk.rules.map((rule) => ({ key: rule.ruleId, label: metricLabel(rule.metric), value: ruleLimit(rule), note: join(

@@ -114,6 +114,9 @@ function assess(position, valuationMs) {
     healthFactor: toText(divide(sum(collaterals.map((value, index) => multiply(value, thresholds[index]))), debt))
   };
 }
+function withholdFactors(positions, reasons) {
+  return positions.map((entry) => entry.status === "no_debt" ? entry : { ...entry, status: "unavailable", healthFactor: null, collateralValue: null, debtValue: null, reasons: entry.reasons.length ? entry.reasons : reasons });
+}
 function buildCollateral(rows, risk, borrowing, rates, valuationMs) {
   const current = currentAave(risk.aave, valuationMs);
   const results = current.map((position) => assess(position, valuationMs));
@@ -126,7 +129,7 @@ function buildCollateral(rows, risk, borrowing, rates, valuationMs) {
   const positions = results.map(({ debt: _debt, ...result }) => result);
   const reasons = /* @__PURE__ */ new Set();
   if (borrowing === ZERO) {
-    if (results.some((entry) => entry.status !== "no_debt" && !entry.reasons.includes("aave_stale"))) return { status: "unavailable", borrowingHKD: "0", uncoveredHKD: null, reasons: ["borrowing_conflict"], positions };
+    if (results.some((entry) => entry.status !== "no_debt" && !entry.reasons.includes("aave_stale"))) return { status: "unavailable", borrowingHKD: "0", uncoveredHKD: null, reasons: ["borrowing_conflict"], positions: withholdFactors(positions, ["borrowing_conflict"]) };
     return { status: "no_borrowing", borrowingHKD: "0", uncoveredHKD: "0", reasons: [], positions: positions.filter((entry) => entry.status === "no_debt") };
   }
   if (!results.length) reasons.add("collateral_not_provided");
@@ -138,12 +141,13 @@ function buildCollateral(rows, risk, borrowing, rates, valuationMs) {
   const covered = usd === void 0 ? ZERO : multiply(sum(assessed.map((entry) => entry.debt)), usd);
   const gap = borrowing - covered;
   if (absolute(gap) > multiply(borrowing, DEBT_TOLERANCE) && results.length) reasons.add(gap > ZERO ? "borrowing_partly_uncovered" : "borrowing_conflict");
-  return { status: reasons.size ? "unavailable" : "assessed", borrowingHKD: toText(borrowing), uncoveredHKD: toText(gap > ZERO ? gap : ZERO), reasons: [...reasons], positions };
+  return { status: reasons.size ? "unavailable" : "assessed", borrowingHKD: toText(borrowing), uncoveredHKD: toText(gap > ZERO ? gap : ZERO), reasons: [...reasons], positions: reasons.size ? withholdFactors(positions, [...reasons]) : positions };
 }
 export {
   buildCollateral,
   buildDefence,
   currentAave,
   currentLoans,
-  effectivePolicy
+  effectivePolicy,
+  withholdFactors
 };

@@ -22,7 +22,7 @@ import type { AssetType, AccountSource, ReportFactsPayload } from '../src/types/
 import type { PortfolioAnalysisRequest, PortfolioAnalysisResponse } from '../src/types/portfolioAnalysis';
 import type { ReportFactsV2, SnapshotInput } from '../src/types/reportV2';
 
-export const REPORT_V2_PROMPT_VERSION = '2026-12-phase3-1';
+export const REPORT_V2_PROMPT_VERSION = '2026-12-phase3-2';
 /** 現有搜尋只能查「過去一個月」；月結後超過一星期便會混入其他月份的消息。 */
 const SEARCH_WINDOW_MS = 7 * DAY_MS;
 const MODEL_BUDGET_MS = 270_000;

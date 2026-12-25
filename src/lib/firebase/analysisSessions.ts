@@ -11,6 +11,7 @@ import {
 
 import type { AnalysisSession } from '../../types/portfolio';
 import { normalizeReportAllocationSummary } from '../portfolio/reportAllocationSummary';
+import { readSavedReport } from '../reportV2/savedReport.js';
 import { hasFirebaseConfig, missingFirebaseEnvKeys } from './client';
 import { getSharedAnalysisSessionsCollectionRef } from './sharedPortfolio';
 
@@ -30,6 +31,14 @@ function normalizeAnalysisSession(
   id: string,
   value: Record<string, unknown>,
 ): AnalysisSession {
+  const payload = typeof value.reportFactsPayload === 'object' && value.reportFactsPayload !== null
+    ? (value.reportFactsPayload as AnalysisSession['reportFactsPayload'])
+    : undefined;
+  // 舊版月報的健康因子如缺乏足夠抵押資料，讀取時即除去；資料庫內的紀錄不變。
+  const { facts, texts } = readSavedReport(payload?.v2, {
+    question: typeof value.question === 'string' ? value.question : '',
+    result: typeof value.result === 'string' ? value.result : '',
+  });
   return {
     id,
     category:
@@ -37,17 +46,15 @@ function normalizeAnalysisSession(
         ? value.category
         : 'asset_analysis',
     title: typeof value.title === 'string' ? value.title : '分析紀錄',
-    question: typeof value.question === 'string' ? value.question : '',
-    result: typeof value.result === 'string' ? value.result : '',
+    question: texts.question,
+    result: texts.result,
     model: typeof value.model === 'string' ? value.model : '',
     provider: value.provider === 'anthropic' ? 'anthropic' : 'google',
     snapshotHash: typeof value.snapshotHash === 'string' ? value.snapshotHash : '',
     delivery: value.delivery === 'scheduled' ? 'scheduled' : 'manual',
     allocationSummary: normalizeReportAllocationSummary(value.allocationSummary),
     reportFactsPayload:
-      typeof value.reportFactsPayload === 'object' && value.reportFactsPayload !== null
-        ? (value.reportFactsPayload as AnalysisSession['reportFactsPayload'])
-        : undefined,
+      payload && facts ? { ...payload, v2: facts } : payload,
     updatedAt: formatTimestamp(value.updatedAt),
     createdAt: formatTimestamp(value.createdAt),
     generationJobId: typeof value.generationJobId === 'string' ? value.generationJobId : undefined,

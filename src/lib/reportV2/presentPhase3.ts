@@ -1,6 +1,6 @@
 import type { ReportFactsV2 } from '../../types/reportV2';
 import type {
-  DefenceAsset, DefenceLiability, ExposureKind, RiskComparator, RiskDenominator, RiskMetric, RiskTheme, RuleResult, ShockTarget, StressResult, StressShock,
+  AaveResult, DefenceAsset, DefenceLiability, ExposureKind, ReportV2Collateral, RiskComparator, RiskDenominator, RiskMetric, RiskTheme, RuleResult, ShockTarget, StressResult, StressShock,
 } from '../../types/reportV2Phase3';
 import type { ReportV2Section } from './present';
 import type { PresentTools } from './presentPhase2';
@@ -86,6 +86,7 @@ export function buildPhase3Sections(facts: ReportFactsV2, tools: PresentTools): 
     join(entry.shareOfAssets === null ? '' : `佔正值資產 ${percent(entry.shareOfAssets)}`, entry.shareOfNet === null ? '淨資產非正，不計算淨值比例' : `佔淨資產 ${percent(entry.shareOfNet)}`);
   const kinds = (byKind: Record<ExposureKind, string>) => (Object.keys(kindLabels) as ExposureKind[]).filter((kind) => byKind[kind] !== '0').map((kind) => `${kindLabels[kind]} ${money(byKind[kind])}`).join('、');
   const { defence, collateral } = risk;
+  const factor = factorText(collateral);
   const liabilities = [defence.borrowingHKD, defence.negativeCashHKD, defence.otherNegativeHKD];
   const expanded = risk.funds.filter((fund) => fund.status === 'expanded').length;
   const opaque = risk.underlyings.filter((entry) => entry.opaque === 'fund_unknown_part' || entry.opaque === 'fund_not_expanded');
@@ -129,8 +130,8 @@ export function buildPhase3Sections(facts: ReportFactsV2, tools: PresentTools): 
         note: join(collateral.status === 'no_borrowing' && defence.negativeCashHKD !== '0' ? `另有負現金 ${money(defence.negativeCashHKD)}` : '', reasons(collateral.reasons),
           collateral.status === 'unavailable' && collateral.uncoveredHKD !== null && collateral.uncoveredHKD !== '0' ? `涉及借貸 ${money(collateral.uncoveredHKD)}` : '', collateral.status === 'unavailable' ? '不提供清算價' : '') },
       ...collateral.positions.map((entry, index) => ({ key: `collateral-${index}`, label: `健康因子 ${index + 1}`,
-        value: entry.status === 'assessed' ? formatFactor(entry.healthFactor!) : entry.status === 'no_debt' ? '無借貸' : '未能評估',
-        note: join(entry.asOf ? `截至 ${entry.asOf.slice(0, 16).replace('T', ' ')}` : '', entry.mode ?? '', entry.status === 'assessed' ? '低於 1 即可被清算；價格及門檻其後可變，並非安全保證' : reasons(entry.reasons)) })),
+        value: factor(entry),
+        note: join(entry.asOf ? `截至 ${entry.asOf.slice(0, 16).replace('T', ' ')}` : '', entry.mode ?? '', collateral.status === 'assessed' && entry.status === 'assessed' ? '低於 1 即可被清算；價格及門檻其後可變，並非安全保證' : reasons(entry.reasons)) })),
       ...(defence.borrowingHKD === '0' ? [] : [{ key: 'collateral-due', label: '還款到期日', value: defence.loans.length ? `已登記 ${defence.loans.length} 筆` : '未有資料',
         note: join(defence.loans.map((loan) => `${loan.valueHKD === null ? `${loan.currency} ${loan.principal}` : money(loan.valueHKD)} ${loan.status === 'open_ended' ? '沒有固定還款期' : `${loan.dueDate} 到期${loan.status === 'overdue' ? '（已過期）' : ''}`}`).join('、'),
           defence.undatedBorrowingHKD === null || defence.undatedBorrowingHKD === '0' ? '' : `到期日不詳 ${money(defence.undatedBorrowingHKD)}`, reasons(defence.loanReasons)) }]),
@@ -141,6 +142,10 @@ export function buildPhase3Sections(facts: ReportFactsV2, tools: PresentTools): 
     })) : [{ key: 'rule-none', label: '警戒線', value: '未設定', note: '須由使用者確認門檻，系統不代為決定' }] },
   ];
 }
+
+/** 只有整體已評估時才顯示健康因子；舊版已保存的個別數值同樣不顯示。 */
+const factorText = (collateral: ReportV2Collateral) => (entry: AaveResult): string => entry.status === 'no_debt' ? '無借貸'
+  : collateral.status === 'assessed' && entry.status === 'assessed' && entry.healthFactor !== null ? formatFactor(entry.healthFactor) : '未能評估';
 
 /** 底層資產、基金來源、逐項損失、借貸名稱及政策理由；內含使用者自行填寫的文字，不送往模型。 */
 export function buildRiskDetailSections(facts: ReportFactsV2, tools: PresentTools): ReportV2Section[] {
@@ -160,7 +165,7 @@ export function buildRiskDetailSections(facts: ReportFactsV2, tools: PresentTool
       ...entry.uncovered.map((item, index) => ({ key: `uncovered-${item.key}-${index}`, label: `${item.name}（${item.ticker}）`, value: '未涵蓋', note: join(`市值 ${money(item.valueHKD)}`, reasons([item.reason])) })),
     ])),
     ...section('riskLoans', '借貸及還款', risk.defence.loans.map((loan, index) => ({ key: `loan-${index}`, label: loan.name, value: `${loan.currency} ${loan.principal}`, note: join(loan.dueDate === null ? '沒有固定還款期' : `${loan.dueDate} 到期`, `紀錄日期 ${loan.asOf}`) }))),
-    ...section('riskAave', '抵押帳戶', risk.collateral.positions.map((entry) => ({ key: entry.id, label: entry.market, value: entry.status === 'assessed' ? formatFactor(entry.healthFactor!) : entry.status === 'no_debt' ? '無借貸' : '未能評估', note: join(entry.collateralValue === null ? '' : `抵押品 USD ${toFixedText(decimal(entry.collateralValue), 2)}`, entry.debtValue === null ? '' : `借款 USD ${toFixedText(decimal(entry.debtValue), 2)}`, `來源：${entry.source}`) }))),
+    ...section('riskAave', '抵押帳戶', risk.collateral.positions.map((entry) => ({ key: entry.id, label: entry.market, value: factorText(risk.collateral)(entry), note: join(entry.collateralValue === null ? '' : `抵押品 USD ${toFixedText(decimal(entry.collateralValue), 2)}`, entry.debtValue === null ? '' : `借款 USD ${toFixedText(decimal(entry.debtValue), 2)}`, `來源：${entry.source}`) }))),
     ...section('riskPolicies', '政策及門檻紀錄', [
       ...(risk.defence.policy.version === null ? [] : [{ key: 'defence', label: '防守淨額', value: `第 ${risk.defence.policy.version} 版`, note: `理由：${risk.defence.policy.reason}` }]),
       ...risk.rules.map((rule) => ({ key: rule.ruleId, label: metricLabel(rule.metric), value: ruleLimit(rule), note: join(

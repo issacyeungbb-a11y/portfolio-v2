@@ -106,6 +106,12 @@ function assess(position: AavePosition, valuationMs: number): AaveResult & { deb
     healthFactor: toText(divide(sum(collaterals.map((value, index) => multiply(value, thresholds[index]!))), debt)) };
 }
 
+/** 整體未能評估時，個別帳戶亦不提供健康因子及其計算基礎；原因併入各帳戶，沒有借款的帳戶照舊列出。 */
+export function withholdFactors(positions: AaveResult[], reasons: string[]): AaveResult[] {
+  return positions.map((entry) => entry.status === 'no_debt' ? entry
+    : { ...entry, status: 'unavailable', healthFactor: null, collateralValue: null, debtValue: null, reasons: entry.reasons.length ? entry.reasons : reasons });
+}
+
 /** 健康因子＝各抵押品價值乘適用清算門檻後求和，再除以借款總值。資料不齊即不評估，亦不提供清算價。 */
 export function buildCollateral(rows: ValuedRow[], risk: RiskInput, borrowing: Decimal, rates: FxTable, valuationMs: number): ReportV2Collateral {
   const current = currentAave(risk.aave, valuationMs);
@@ -121,7 +127,7 @@ export function buildCollateral(rows: ValuedRow[], risk: RiskInput, borrowing: D
   const reasons = new Set<string>();
   if (borrowing === ZERO) {
     // 快照沒有借貸，但抵押紀錄列有借款或未知借款，兩者矛盾，不可宣稱沒有借貸。
-    if (results.some((entry) => entry.status !== 'no_debt' && !entry.reasons.includes('aave_stale'))) return { status: 'unavailable', borrowingHKD: '0', uncoveredHKD: null, reasons: ['borrowing_conflict'], positions };
+    if (results.some((entry) => entry.status !== 'no_debt' && !entry.reasons.includes('aave_stale'))) return { status: 'unavailable', borrowingHKD: '0', uncoveredHKD: null, reasons: ['borrowing_conflict'], positions: withholdFactors(positions, ['borrowing_conflict']) };
     return { status: 'no_borrowing', borrowingHKD: '0', uncoveredHKD: '0', reasons: [], positions: positions.filter((entry) => entry.status === 'no_debt') };
   }
   if (!results.length) reasons.add('collateral_not_provided');
@@ -133,5 +139,5 @@ export function buildCollateral(rows: ValuedRow[], risk: RiskInput, borrowing: D
   const covered = usd === undefined ? ZERO : multiply(sum(assessed.map((entry) => entry.debt!)), usd);
   const gap = borrowing - covered;
   if (absolute(gap) > multiply(borrowing, DEBT_TOLERANCE) && results.length) reasons.add(gap > ZERO ? 'borrowing_partly_uncovered' : 'borrowing_conflict');
-  return { status: reasons.size ? 'unavailable' : 'assessed', borrowingHKD: toText(borrowing), uncoveredHKD: toText(gap > ZERO ? gap : ZERO), reasons: [...reasons], positions };
+  return { status: reasons.size ? 'unavailable' : 'assessed', borrowingHKD: toText(borrowing), uncoveredHKD: toText(gap > ZERO ? gap : ZERO), reasons: [...reasons], positions: reasons.size ? withholdFactors(positions, [...reasons]) : positions };
 }
