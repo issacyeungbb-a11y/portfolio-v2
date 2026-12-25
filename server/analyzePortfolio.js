@@ -8,7 +8,9 @@ import {
 } from "./analysisModels.js";
 import { classifyIntent, intentNeedsExternalSearch } from "./analysisIntent.js";
 import { convertToHKDValue, formatCurrencyRounded } from "../src/lib/currency.js";
-import { readListingEvidence } from "./publicListing.js";
+import { createModelIdentity } from "./modelIdentity.js";
+import { ModelServiceError, modelFailureOf, modelFetch } from "./modelService.js";
+import { readNamedListings } from "./publicListing.js";
 import { buildPublicSearchQuery, describeSecurities, mentionedSymbols } from "./searchPrivacy.js";
 const ANALYZE_ROUTE = "/api/analyze";
 const GEMINI_GROUNDING_TIMEOUT_MS = 8e3;
@@ -35,20 +37,14 @@ function getClaudeAnalyzeModel() {
 function getGeminiApiKey() {
   const apiKey = process.env.GEMINI_API_KEY?.trim() || process.env.GOOGLE_API_KEY?.trim();
   if (!apiKey) {
-    throw new AnalyzePortfolioError(
-      "\u672A\u8A2D\u5B9A GEMINI_API_KEY \u6216 GOOGLE_API_KEY\uFF0C\u66AB\u6642\u7121\u6CD5\u5206\u6790\u6295\u8CC7\u7D44\u5408\u3002",
-      500
-    );
+    throw new ModelServiceError("model_not_configured");
   }
   return apiKey;
 }
 function getAnthropicApiKey() {
   const apiKey = process.env.ANTHROPIC_API_KEY?.trim();
   if (!apiKey) {
-    throw new AnalyzePortfolioError(
-      "\u672A\u8A2D\u5B9A ANTHROPIC_API_KEY\uFF0C\u66AB\u6642\u7121\u6CD5\u4F7F\u7528 Claude \u5206\u6790\u6295\u8CC7\u7D44\u5408\u3002",
-      500
-    );
+    throw new ModelServiceError("model_not_configured");
   }
   return apiKey;
 }
@@ -1049,7 +1045,7 @@ async function generateGeminiContentViaRest(args) {
   if (args.jsonMode) {
     generationConfig.responseMimeType = "application/json";
   }
-  const response = await fetch(endpoint, {
+  const { payload } = await modelFetch(() => fetch(endpoint, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
@@ -1060,12 +1056,7 @@ async function generateGeminiContentViaRest(args) {
     signal: AbortSignal.timeout(
       args.timeoutMs ?? (args.googleSearch ? GEMINI_GROUNDING_TIMEOUT_MS : GEMINI_ANALYSIS_TIMEOUT_MS)
     )
-  });
-  const payload = await response.json().catch(() => null);
-  if (!response.ok) {
-    const message = typeof payload === "object" && payload !== null && "error" in payload && typeof payload.error?.message === "string" ? payload.error.message : `Gemini REST request failed with status ${response.status}`;
-    throw new AnalyzePortfolioError(message, response.status);
-  }
+  }));
   return payload;
 }
 function buildGeneralQuestionSearchPrompt(request, intent, listings = []) {
@@ -1187,7 +1178,7 @@ async function readStoredListings() {
   });
   try {
     const { getFirebaseAdminDb } = await import("./firebaseAdmin.js");
-    return await Promise.race([readListingEvidence(getFirebaseAdminDb()), timeout]);
+    return await Promise.race([readNamedListings(getFirebaseAdminDb()), timeout]);
   } catch {
     return [];
   } finally {
@@ -1301,7 +1292,11 @@ async function analyzeWithGemini(prompt, model, maxTokens, jsonMode = false, tim
     jsonMode,
     timeoutMs
   });
-  return getGeminiResponseText(response);
+  const text = getGeminiResponseText(response);
+  if (text) return text;
+  const { promptFeedback, candidates } = response;
+  const refused = promptFeedback?.blockReason || /SAFETY|PROHIBITED|BLOCKLIST|RECITATION|SPII/.test(String(candidates?.[0]?.finishReason ?? ""));
+  throw new ModelServiceError(refused ? "model_refused" : "model_empty");
 }
 async function analyzeWithClaude(systemPrompt, userPrompt, model, maxTokens = 1800, timeoutMs = CLAUDE_ANALYSIS_TIMEOUT_MS, fetchResponse = fetch) {
   const apiKey = getAnthropicApiKey();
@@ -1309,8 +1304,8 @@ async function analyzeWithClaude(systemPrompt, userPrompt, model, maxTokens = 18
   const messages = [{ role: "user", content: userPrompt }];
   let answer = "";
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    if (Date.now() >= deadline) throw new DOMException("\u5206\u6790\u6A21\u578B\u56DE\u61C9\u903E\u6642\u3002", "TimeoutError");
-    const response = await fetchResponse("https://api.anthropic.com/v1/messages", {
+    if (Date.now() >= deadline) throw new ModelServiceError("model_timeout");
+    const { response, payload: body } = await modelFetch(() => fetchResponse("https://api.anthropic.com/v1/messages", {
       method: "POST",
       headers: {
         "content-type": "application/json",
@@ -1324,12 +1319,8 @@ async function analyzeWithClaude(systemPrompt, userPrompt, model, maxTokens = 18
         messages
       }),
       signal: AbortSignal.timeout(Math.max(1, deadline - Date.now()))
-    });
-    const payload = await response.json();
-    if (!response.ok) {
-      const errorMessage = typeof payload.error === "object" && payload.error !== null && "message" in payload.error && typeof payload.error.message === "string" ? payload.error.message : "Claude \u5206\u6790\u8ACB\u6C42\u5931\u6557\uFF0C\u8ACB\u7A0D\u5F8C\u518D\u8A66\u3002";
-      throw new AnalyzePortfolioError(errorMessage, response.status);
-    }
+    }));
+    const payload = body;
     const content = Array.isArray(payload.content) ? payload.content : [];
     const text = content.map((item) => {
       if (typeof item !== "object" || item === null) {
@@ -1345,18 +1336,19 @@ async function analyzeWithClaude(systemPrompt, userPrompt, model, maxTokens = 18
       usage: payload.usage,
       continuation: attempt
     });
-    if (!text) throw new AnalyzePortfolioError("\u6A21\u578B\u672A\u6709\u56DE\u50B3\u5206\u6790\u5167\u5BB9\u3002", 502);
+    if (payload.stop_reason === "refusal") throw new ModelServiceError("model_refused");
+    if (!text) throw new ModelServiceError("model_empty");
     answer += text;
     if (payload.stop_reason === "end_turn" || payload.stop_reason === "stop_sequence") return answer;
     if (payload.stop_reason !== "max_tokens") {
-      throw new AnalyzePortfolioError(`\u6A21\u578B\u672A\u5B8C\u6210\u56DE\u61C9\uFF08${String(payload.stop_reason ?? "unknown")}\uFF09\uFF0C\u672A\u5132\u5B58\u622A\u65B7\u5831\u544A\u3002`, 502);
+      throw new ModelServiceError("model_incomplete");
     }
     messages.push({ role: "assistant", content }, {
       role: "user",
       content: "\u4E0A\u4E00\u6BB5\u56E0\u8F38\u51FA\u9577\u5EA6\u4E0A\u9650\u800C\u4E2D\u65B7\u3002\u8ACB\u5F9E\u6700\u5F8C\u4E00\u500B\u5B57\u5143\u4E4B\u5F8C\u63A5\u7E8C\u5B8C\u6210\uFF0C\u53EA\u8F38\u51FA\u5269\u9918\u5167\u5BB9\uFF0C\u4E0D\u8981\u91CD\u8907\u5DF2\u8F38\u51FA\u7684\u6587\u5B57\u3001\u4E0D\u8981\u52A0\u5165\u5F15\u8A00\u6216\u65B0\u7684\u4EE3\u78BC\u570D\u6B04\u3002"
     });
   }
-  throw new AnalyzePortfolioError("\u6A21\u578B\u591A\u6B21\u9054\u5230\u8F38\u51FA\u9577\u5EA6\u4E0A\u9650\uFF0C\u672A\u5132\u5B58\u622A\u65B7\u5831\u544A\u3002\u8ACB\u7A0D\u5F8C\u91CD\u8A66\u3002", 502);
+  throw new ModelServiceError("model_incomplete");
 }
 function getDefaultAnalysisMaxTokens(category) {
   if (category === "asset_report") {
@@ -1376,8 +1368,7 @@ function getGeneralQuestionMaxTokens(intent) {
   return 1800;
 }
 function isAbortTimeoutError(error) {
-  if (!(error instanceof Error)) return false;
-  return /abort|timeout|aborted/i.test(`${error.name} ${error.message}`);
+  return modelFailureOf(error) === "model_timeout";
 }
 function buildPortfolioOnlyTimeoutFallback(request) {
   const sorted = [...request.holdings].sort((left, right) => right.marketValueHKD - left.marketValueHKD);
@@ -1545,7 +1536,7 @@ ${originalUserPrompt}
   `.trim();
 }
 function getAnalyzePortfolioErrorResponse(error) {
-  if (error instanceof AnalyzePortfolioError) {
+  if (error instanceof AnalyzePortfolioError || error instanceof ModelServiceError) {
     return {
       status: error.status,
       body: {
@@ -1574,13 +1565,40 @@ function getAnalyzePortfolioErrorResponse(error) {
     }
   };
 }
+function toModelRequest(request, identity) {
+  const label = (entry) => {
+    const known = request.holdings.find((holding) => holding.id === entry.assetId && holding.ticker.toUpperCase() === entry.ticker.toUpperCase());
+    const safe = identity.identify(known ?? { ticker: entry.ticker, name: entry.assetName });
+    return { ...entry, assetId: "", ticker: safe, assetName: safe };
+  };
+  return {
+    ...request,
+    analysisQuestion: identity.scrub(request.analysisQuestion ?? ""),
+    analysisBackground: identity.scrub(request.analysisBackground ?? ""),
+    conversationContext: identity.scrub(request.conversationContext ?? ""),
+    holdings: request.holdings.map((holding) => {
+      const safe = identity.identify(holding);
+      return { ...holding, id: "", ticker: safe, name: safe, accountSource: "Other" };
+    }),
+    recentTransactions: request.recentTransactions?.map(label),
+    priceHistory: request.priceHistory?.map(label),
+    recentSnapshots: request.recentSnapshots?.map((snapshot) => ({ ...snapshot, holdings: snapshot.holdings.map(label) }))
+  };
+}
+function restoreAnswer(answer, identity) {
+  if (!identity) return answer;
+  const lines = (entries) => entries.map((entry) => identity.restore(entry));
+  return { ...answer, answer: identity.restore(answer.answer), usedPortfolioFacts: lines(answer.usedPortfolioFacts), uncertainty: lines(answer.uncertainty), suggestedActions: lines(answer.suggestedActions) };
+}
 async function runPortfolioAnalysisRequest(request, options) {
   const isGeneralQuestion = request.category === "general_question";
+  let listings;
+  const readListings = () => listings ??= (options?.testHooks?.readListings ?? readStoredListings)();
   const intent = isGeneralQuestion ? classifyIntent(request.analysisQuestion || "") : void 0;
   let searchResult = null;
   let macroCtx;
   if (isGeneralQuestion && intent && intentNeedsExternalSearch(intent, request.analysisQuestion || "")) {
-    searchResult = options?.testHooks?.generateExternalSearchSummary ? await options.testHooks.generateExternalSearchSummary(request, intent) : await generateGeneralQuestionSearchSummary(request, intent, options?.testHooks?.readListings);
+    searchResult = options?.testHooks?.generateExternalSearchSummary ? await options.testHooks.generateExternalSearchSummary(request, intent) : await generateGeneralQuestionSearchSummary(request, intent, readListings);
     if (intent === "earnings_analysis") {
       searchResult = ensureEarningsEvidencePack(
         searchResult,
@@ -1590,14 +1608,27 @@ async function runPortfolioAnalysisRequest(request, options) {
     }
     macroCtx = buildMacroContext(searchResult);
   }
+  const identity = options?.alreadyDeidentified ? void 0 : createModelIdentity([
+    ...request.holdings,
+    ...(request.recentTransactions ?? []).map((entry) => ({ ticker: entry.ticker, name: entry.assetName })),
+    ...(request.priceHistory ?? []).map((entry) => ({ ticker: entry.ticker, name: entry.assetName })),
+    ...(request.recentSnapshots ?? []).flatMap((entry) => entry.holdings.map((holding) => ({ ticker: holding.ticker, name: holding.assetName }))),
+    ...options?.relatedInstruments ?? []
+  ], await readListings());
+  const outbound = identity ? toModelRequest(request, identity) : request;
+  const evidencePack = searchResult?.earningsEvidencePack;
   const externalSearchSummary = searchResult?.summary ?? "";
-  const systemPrompt = options?.systemPrompt ?? buildAnalysisSystemPrompt(request, { isGeneralQuestion, intent });
-  const userPrompt = options?.systemPrompt !== void 0 ? request.analysisQuestion ?? "" : buildAnalysisUserPrompt(
-    request,
+  const systemPrompt = options?.systemPrompt ?? buildAnalysisSystemPrompt(outbound, { isGeneralQuestion, intent });
+  const userPrompt = options?.systemPrompt !== void 0 ? outbound.analysisQuestion ?? "" : buildAnalysisUserPrompt(
+    outbound,
     externalSearchSummary,
     searchResult ? {
       sources: searchResult.externalEvidence,
-      earningsEvidencePack: searchResult.earningsEvidencePack,
+      earningsEvidencePack: evidencePack && identity ? {
+        ...evidencePack,
+        companyName: evidencePack.companyName && identity.scrub(evidencePack.companyName),
+        ticker: evidencePack.ticker && identity.scrub(evidencePack.ticker)
+      } : evidencePack,
       status: searchResult.status,
       retrievedAt: searchResult.retrievedAt
     } : void 0
@@ -1633,7 +1664,8 @@ ${userPrompt}`,
   }
   let result;
   if (isGeneralQuestion) {
-    let parsed = timedOutGeneralFallback ?? parseStructuredGeneralAnswer(raw);
+    const modelAnswer = timedOutGeneralFallback ? "" : parseStructuredGeneralAnswer(raw).answer;
+    let parsed = timedOutGeneralFallback ?? restoreAnswer(parseStructuredGeneralAnswer(raw), identity);
     const checkGeneralAnswer = options?.testHooks?.qualityCheckGeneralAnswer ?? qualityCheckGeneralAnswer;
     let finalQualityFailures = [];
     const quality = checkGeneralAnswer({
@@ -1644,7 +1676,7 @@ ${userPrompt}`,
       externalEvidence: searchResult?.externalEvidence
     });
     if (!quality.ok && !timedOutGeneralFallback) {
-      const rewritePrompt = buildRewriteUserPrompt(userPrompt, parsed.answer, quality.failures);
+      const rewritePrompt = buildRewriteUserPrompt(userPrompt, modelAnswer, quality.failures.map((failure) => identity?.scrub(failure) ?? failure));
       try {
         raw = provider === "anthropic" ? await (options?.testHooks?.analyzeWithClaude ?? analyzeWithClaude)(
           systemPrompt,
@@ -1661,7 +1693,7 @@ ${rewritePrompt}`,
           true,
           QUALITY_REWRITE_TIMEOUT_MS
         );
-        parsed = parseStructuredGeneralAnswer(raw);
+        parsed = restoreAnswer(parseStructuredGeneralAnswer(raw), identity);
         const rewriteQuality = checkGeneralAnswer({
           answer: parsed.answer,
           intent,
@@ -1694,7 +1726,7 @@ ${rewritePrompt}`,
       usedExternalSourcesDetailed: searchResult?.externalEvidence ?? []
     };
   } else {
-    result = options?.systemPrompt !== void 0 ? { answer: raw.trim() } : sanitizeAnalysisResult(raw);
+    result = options?.systemPrompt !== void 0 ? { answer: identity?.restore(raw.trim()) ?? raw.trim() } : sanitizeAnalysisResult(identity?.restore(raw) ?? raw);
   }
   const dataFreshness = isGeneralQuestion ? {
     hasExternalSearch: Boolean(searchResult),
@@ -1740,5 +1772,6 @@ export {
   normalizeAnalysisRequest,
   qualityCheckGeneralAnswer,
   runPortfolioAnalysisRequest,
-  seedExternalEvidenceCacheForTest
+  seedExternalEvidenceCacheForTest,
+  toModelRequest
 };

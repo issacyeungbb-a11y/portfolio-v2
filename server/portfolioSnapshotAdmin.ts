@@ -1,7 +1,7 @@
 import { FieldValue, Timestamp, type Firestore } from 'firebase-admin/firestore';
 
 import { getFirebaseAdminDb } from './firebaseAdmin.js';
-import { fetchLiveFxRates } from './updatePrices.js';
+import { fetchLiveFxRatesWithStatus } from './updatePrices.js';
 import { withRetry } from './retry.js';
 import { convertToHKDValue } from '../src/lib/currency.js';
 import {
@@ -174,7 +174,7 @@ const isReportDataCaptureEnabled = () => process.env.REPORT_V2_DATA_CAPTURE === 
 function ratesOfSnapshotDate(date: string, snapshot: Record<string, unknown> | undefined): Record<string, unknown> | null {
   const captured = snapshot?.capturedAt instanceof Timestamp ? snapshot.capturedAt.toMillis() : parseInstant(snapshot?.capturedAt);
   const rates = snapshot?.fxRatesUsed;
-  return captured !== null && hongKongDate(captured) === date && rates && typeof rates === 'object' ? rates as Record<string, unknown> : null;
+  return captured !== null && snapshot?.fxSource !== 'default' && hongKongDate(captured) === date && rates && typeof rates === 'object' ? rates as Record<string, unknown> : null;
 }
 
 /** 讀取失敗只標示為未能取得，不可影響快照本身。 */
@@ -196,6 +196,9 @@ export async function readFlowCapture(snapshotDate: string, db?: Firestore) {
     return buildFlowCapture(date, null, null);
   }
 }
+
+/** 上一次每日更新的匯率可沿用的時限：涵蓋一次更新失敗及救援時差，並容許短暫延誤。 */
+const SNAPSHOT_FX_MAX_AGE_MS = 48 * 60 * 60 * 1000;
 
 /**
  * P0-1: 新增 fxRates 參數，允許主流程傳入 pre-fetched 匯率，避免 snapshot 獨立再抓。
@@ -241,23 +244,25 @@ export async function captureAdminPortfolioSnapshot(params: {
   }
 
   // P0-1: 匯率解析（三級 fallback）
-  let fxSource: 'cron_pipeline' | 'persisted' | 'live';
+  let fxSource: 'cron_pipeline' | 'persisted' | 'live' | 'default';
   let fxRates: FxRates;
 
   if (params.fxRates) {
     fxRates = params.fxRates;
     fxSource = 'cron_pipeline';
   } else {
-    const persisted = await readPersistedFxRates();
+    const persisted = await readPersistedFxRates(SNAPSHOT_FX_MAX_AGE_MS);
     if (persisted) {
       fxRates = persisted;
       fxSource = 'persisted';
     } else {
-      fxRates = await withRetry(() => fetchLiveFxRates(), {
+      const live = await withRetry(() => fetchLiveFxRatesWithStatus(), {
         attempts: 3,
         label: 'fetchLiveFxRates-snapshot',
       });
-      fxSource = 'live';
+      fxRates = live.rates;
+      // 內置固定匯率並非市場匯率，必須如實標示。
+      fxSource = live.usingFallback ? 'default' : 'live';
     }
   }
 

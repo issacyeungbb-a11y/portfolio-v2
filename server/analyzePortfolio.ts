@@ -22,7 +22,9 @@ import {
 } from './analysisModels';
 import { type AnalysisIntent, classifyIntent, intentNeedsExternalSearch } from './analysisIntent';
 import { convertToHKDValue, formatCurrencyRounded } from '../src/lib/currency.js';
-import { readListingEvidence, type ListedAsset } from './publicListing.js';
+import { createModelIdentity, type ModelIdentity, type ModelInstrument, type NamedListing } from './modelIdentity.js';
+import { ModelServiceError, modelFailureOf, modelFetch } from './modelService.js';
+import { readNamedListings } from './publicListing.js';
 import { buildPublicSearchQuery, describeSecurities, mentionedSymbols } from './searchPrivacy.js';
 
 const ANALYZE_ROUTE = '/api/analyze' as const;
@@ -45,7 +47,7 @@ export interface AnalyzePortfolioTestHooks {
   buildEarningsEvidencePack?: typeof buildEarningsEvidencePack;
   qualityCheckGeneralAnswer?: typeof qualityCheckGeneralAnswer;
   /** 代替資料庫提供報價來源，供測試核實代號。 */
-  readListings?: () => Promise<ListedAsset[]>;
+  readListings?: () => Promise<NamedListing[]>;
   analyzeWithGemini?: typeof analyzeWithGemini;
   analyzeWithClaude?: typeof analyzeWithClaude;
 }
@@ -75,10 +77,7 @@ function getGeminiApiKey() {
   const apiKey = process.env.GEMINI_API_KEY?.trim() || process.env.GOOGLE_API_KEY?.trim();
 
   if (!apiKey) {
-    throw new AnalyzePortfolioError(
-      '未設定 GEMINI_API_KEY 或 GOOGLE_API_KEY，暫時無法分析投資組合。',
-      500,
-    );
+    throw new ModelServiceError('model_not_configured');
   }
 
   return apiKey;
@@ -88,10 +87,7 @@ function getAnthropicApiKey() {
   const apiKey = process.env.ANTHROPIC_API_KEY?.trim();
 
   if (!apiKey) {
-    throw new AnalyzePortfolioError(
-      '未設定 ANTHROPIC_API_KEY，暫時無法使用 Claude 分析投資組合。',
-      500,
-    );
+    throw new ModelServiceError('model_not_configured');
   }
 
   return apiKey;
@@ -1540,7 +1536,7 @@ async function generateGeminiContentViaRest(args: {
     generationConfig.responseMimeType = 'application/json';
   }
 
-  const response = await fetch(endpoint, {
+  const { payload } = await modelFetch(() => fetch(endpoint, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
@@ -1551,19 +1547,7 @@ async function generateGeminiContentViaRest(args: {
     signal: AbortSignal.timeout(
       args.timeoutMs ?? (args.googleSearch ? GEMINI_GROUNDING_TIMEOUT_MS : GEMINI_ANALYSIS_TIMEOUT_MS),
     ),
-  });
-
-  const payload = (await response.json().catch(() => null)) as unknown;
-  if (!response.ok) {
-    const message =
-      typeof payload === 'object' &&
-      payload !== null &&
-      'error' in payload &&
-      typeof (payload as { error?: { message?: unknown } }).error?.message === 'string'
-        ? (payload as { error: { message: string } }).error.message
-        : `Gemini REST request failed with status ${response.status}`;
-    throw new AnalyzePortfolioError(message, response.status);
-  }
+  }));
 
   return payload;
 }
@@ -1572,7 +1556,7 @@ async function generateGeminiContentViaRest(args: {
  * 追問搜尋的文字由固定公開主題、季度及已核實的證券代號重新組成。
  * 使用者原句及季報內文可能載有私人資料，一律不送。
  */
-export function buildGeneralQuestionSearchPrompt(request: PortfolioAnalysisRequest, intent: AnalysisIntent, listings: ListedAsset[] = []) {
+export function buildGeneralQuestionSearchPrompt(request: PortfolioAnalysisRequest, intent: AnalysisIntent, listings: NamedListing[] = []) {
   const { topics, securities, period } = buildPublicSearchQuery({
     question: request.analysisQuestion, context: request.conversationContext,
     assets: request.holdings, mentioned: extractMentionedTickers(request), listings,
@@ -1709,12 +1693,12 @@ function mergeExternalEvidenceSources(
 }
 
 /** 瀏覽器傳來的持倉不能自證代號公開，須由伺服器讀取已保存的報價來源；限時兩秒，逾時只查大市。 */
-async function readStoredListings(): Promise<ListedAsset[]> {
+async function readStoredListings(): Promise<NamedListing[]> {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<ListedAsset[]>((resolve) => { timer = setTimeout(() => resolve([]), 2_000); });
+  const timeout = new Promise<NamedListing[]>((resolve) => { timer = setTimeout(() => resolve([]), 2_000); });
   try {
     const { getFirebaseAdminDb } = await import('./firebaseAdmin.js');
-    return await Promise.race([readListingEvidence(getFirebaseAdminDb()), timeout]);
+    return await Promise.race([readNamedListings(getFirebaseAdminDb()), timeout]);
   } catch {
     return [];
   } finally {
@@ -1725,7 +1709,7 @@ async function readStoredListings(): Promise<ListedAsset[]> {
 async function generateGeneralQuestionSearchSummary(
   request: PortfolioAnalysisRequest,
   intent: AnalysisIntent,
-  readListings: () => Promise<ListedAsset[]> = readStoredListings,
+  readListings: () => Promise<NamedListing[]> = readStoredListings,
 ): Promise<ExternalSearchResult> {
   const retrievedAt = new Date().toISOString();
   const searchTargets = [...request.holdings]
@@ -1869,7 +1853,11 @@ async function analyzeWithGemini(
       timeoutMs,
   });
 
-  return getGeminiResponseText(response);
+  const text = getGeminiResponseText(response);
+  if (text) return text;
+  const { promptFeedback, candidates } = response as { promptFeedback?: { blockReason?: unknown }; candidates?: Array<{ finishReason?: unknown }> };
+  const refused = promptFeedback?.blockReason || /SAFETY|PROHIBITED|BLOCKLIST|RECITATION|SPII/.test(String(candidates?.[0]?.finishReason ?? ''));
+  throw new ModelServiceError(refused ? 'model_refused' : 'model_empty');
 }
 
 export async function analyzeWithClaude(
@@ -1885,8 +1873,8 @@ export async function analyzeWithClaude(
   const messages: Array<{ role: string; content: string | unknown[] }> = [{ role: 'user', content: userPrompt }];
   let answer = '';
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    if (Date.now() >= deadline) throw new DOMException('分析模型回應逾時。', 'TimeoutError');
-    const response = await fetchResponse('https://api.anthropic.com/v1/messages', {
+    if (Date.now() >= deadline) throw new ModelServiceError('model_timeout');
+    const { response, payload: body } = await modelFetch(() => fetchResponse('https://api.anthropic.com/v1/messages', {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -1900,21 +1888,8 @@ export async function analyzeWithClaude(
         messages,
       }),
       signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())),
-    });
-
-    const payload = (await response.json()) as Record<string, unknown>;
-
-    if (!response.ok) {
-      const errorMessage =
-        typeof payload.error === 'object' &&
-        payload.error !== null &&
-        'message' in payload.error &&
-        typeof payload.error.message === 'string'
-          ? payload.error.message
-          : 'Claude 分析請求失敗，請稍後再試。';
-
-      throw new AnalyzePortfolioError(errorMessage, response.status);
-    }
+    }));
+    const payload = body as Record<string, unknown>;
 
     const content = Array.isArray(payload.content) ? payload.content : [];
     const text = content
@@ -1932,11 +1907,12 @@ export async function analyzeWithClaude(
       requestId: response.headers.get('request-id'),
       model, stopReason: payload.stop_reason, usage: payload.usage, continuation: attempt,
     });
-    if (!text) throw new AnalyzePortfolioError('模型未有回傳分析內容。', 502);
+    if (payload.stop_reason === 'refusal') throw new ModelServiceError('model_refused');
+    if (!text) throw new ModelServiceError('model_empty');
     answer += text;
     if (payload.stop_reason === 'end_turn' || payload.stop_reason === 'stop_sequence') return answer;
     if (payload.stop_reason !== 'max_tokens') {
-      throw new AnalyzePortfolioError(`模型未完成回應（${String(payload.stop_reason ?? 'unknown')}），未儲存截斷報告。`, 502);
+      throw new ModelServiceError('model_incomplete');
     }
     // Continue in the same conversation instead of accepting a partial report.
     // Every continuation shares the original deadline, keeping the job inside
@@ -1946,7 +1922,7 @@ export async function analyzeWithClaude(
       content: '上一段因輸出長度上限而中斷。請從最後一個字元之後接續完成，只輸出剩餘內容，不要重複已輸出的文字、不要加入引言或新的代碼圍欄。',
     });
   }
-  throw new AnalyzePortfolioError('模型多次達到輸出長度上限，未儲存截斷報告。請稍後重試。', 502);
+  throw new ModelServiceError('model_incomplete');
 }
 
 function getDefaultAnalysisMaxTokens(category: AnalysisCategory) {
@@ -1977,8 +1953,7 @@ function getGeneralQuestionMaxTokens(intent?: AnalysisIntent) {
 }
 
 function isAbortTimeoutError(error: unknown) {
-  if (!(error instanceof Error)) return false;
-  return /abort|timeout|aborted/i.test(`${error.name} ${error.message}`);
+  return modelFailureOf(error) === 'model_timeout';
 }
 
 function buildPortfolioOnlyTimeoutFallback(request: PortfolioAnalysisRequest): StructuredGeneralAnswer {
@@ -2199,7 +2174,7 @@ ${originalUserPrompt}
 }
 
 export function getAnalyzePortfolioErrorResponse(error: unknown) {
-  if (error instanceof AnalyzePortfolioError) {
+  if (error instanceof AnalyzePortfolioError || error instanceof ModelServiceError) {
     return {
       status: error.status,
       body: {
@@ -2232,6 +2207,38 @@ export function getAnalyzePortfolioErrorResponse(error: unknown) {
 }
 
 // ---------------------------------------------------------------------------
+// 送往模型的資料：只保留已核實公開代號及分析所需數字
+// ---------------------------------------------------------------------------
+
+/** 名稱、帳戶、內部編號一律不送；同一資產在各段落使用同一標示。 */
+export function toModelRequest(request: PortfolioAnalysisRequest, identity: ModelIdentity): PortfolioAnalysisRequest {
+  const label = <T extends { ticker: string; assetName: string; assetId: string }>(entry: T): T => {
+    const known = request.holdings.find((holding) => holding.id === entry.assetId && holding.ticker.toUpperCase() === entry.ticker.toUpperCase());
+    const safe = identity.identify(known ?? { ticker: entry.ticker, name: entry.assetName });
+    return { ...entry, assetId: '', ticker: safe, assetName: safe };
+  };
+  return {
+    ...request,
+    analysisQuestion: identity.scrub(request.analysisQuestion ?? ''),
+    analysisBackground: identity.scrub(request.analysisBackground ?? ''),
+    conversationContext: identity.scrub(request.conversationContext ?? ''),
+    holdings: request.holdings.map((holding) => {
+      const safe = identity.identify(holding);
+      return { ...holding, id: '', ticker: safe, name: safe, accountSource: 'Other' };
+    }),
+    recentTransactions: request.recentTransactions?.map(label),
+    priceHistory: request.priceHistory?.map(label),
+    recentSnapshots: request.recentSnapshots?.map((snapshot) => ({ ...snapshot, holdings: snapshot.holdings.map(label) })),
+  };
+}
+
+function restoreAnswer<T extends StructuredGeneralAnswer>(answer: T, identity: ModelIdentity | undefined): T {
+  if (!identity) return answer;
+  const lines = (entries: string[]) => entries.map((entry) => identity.restore(entry));
+  return { ...answer, answer: identity.restore(answer.answer), usedPortfolioFacts: lines(answer.usedPortfolioFacts), uncertainty: lines(answer.uncertainty), suggestedActions: lines(answer.suggestedActions) };
+}
+
+// ---------------------------------------------------------------------------
 // Main analysis runner
 // ---------------------------------------------------------------------------
 
@@ -2243,10 +2250,17 @@ export async function runPortfolioAnalysisRequest(
     modelTimeoutMs?: number;
     /** 固定指令。提供後，固定指令與外部資料分開傳入，只送出問題及使用者背景，回覆原樣交回由呼叫者驗證。 */
     systemPrompt?: string;
+    /** 問題文字內提及而不在目前持倉的資產（例如期內已清倉者），一併用作清除自訂名稱。 */
+    relatedInstruments?: ModelInstrument[];
+    /** 呼叫者已自行把資產換成模型標示並負責還原；不再處理一次。 */
+    alreadyDeidentified?: boolean;
     testHooks?: AnalyzePortfolioTestHooks;
   },
 ): Promise<PortfolioAnalysisResponse> {
   const isGeneralQuestion = request.category === 'general_question';
+
+  let listings: Promise<NamedListing[]> | undefined;
+  const readListings = () => (listings ??= (options?.testHooks?.readListings ?? readStoredListings)());
 
   // Intent classification (general_question only)
   const intent: AnalysisIntent | undefined = isGeneralQuestion
@@ -2259,7 +2273,7 @@ export async function runPortfolioAnalysisRequest(
   if (isGeneralQuestion && intent && intentNeedsExternalSearch(intent, request.analysisQuestion || '')) {
     searchResult = options?.testHooks?.generateExternalSearchSummary
       ? await options.testHooks.generateExternalSearchSummary(request, intent)
-      : await generateGeneralQuestionSearchSummary(request, intent, options?.testHooks?.readListings);
+      : await generateGeneralQuestionSearchSummary(request, intent, readListings);
     if (intent === 'earnings_analysis') {
       searchResult = ensureEarningsEvidencePack(
         searchResult,
@@ -2270,15 +2284,29 @@ export async function runPortfolioAnalysisRequest(
     macroCtx = buildMacroContext(searchResult);
   }
 
+  const identity = options?.alreadyDeidentified ? undefined : createModelIdentity([
+    ...request.holdings,
+    ...(request.recentTransactions ?? []).map((entry) => ({ ticker: entry.ticker, name: entry.assetName })),
+    ...(request.priceHistory ?? []).map((entry) => ({ ticker: entry.ticker, name: entry.assetName })),
+    ...(request.recentSnapshots ?? []).flatMap((entry) => entry.holdings.map((holding) => ({ ticker: holding.ticker, name: holding.assetName }))),
+    ...(options?.relatedInstruments ?? []),
+  ], await readListings());
+  const outbound = identity ? toModelRequest(request, identity) : request;
+  const evidencePack = searchResult?.earningsEvidencePack;
+
   const externalSearchSummary = searchResult?.summary ?? '';
-  const systemPrompt = options?.systemPrompt ?? buildAnalysisSystemPrompt(request, { isGeneralQuestion, intent });
-  const userPrompt = options?.systemPrompt !== undefined ? request.analysisQuestion ?? '' : buildAnalysisUserPrompt(
-    request,
+  const systemPrompt = options?.systemPrompt ?? buildAnalysisSystemPrompt(outbound, { isGeneralQuestion, intent });
+  const userPrompt = options?.systemPrompt !== undefined ? outbound.analysisQuestion ?? '' : buildAnalysisUserPrompt(
+    outbound,
     externalSearchSummary,
     searchResult
       ? {
           sources: searchResult.externalEvidence,
-          earningsEvidencePack: searchResult.earningsEvidencePack,
+          earningsEvidencePack: evidencePack && identity ? {
+            ...evidencePack,
+            companyName: evidencePack.companyName && identity.scrub(evidencePack.companyName),
+            ticker: evidencePack.ticker && identity.scrub(evidencePack.ticker),
+          } : evidencePack,
           status: searchResult.status,
           retrievedAt: searchResult.retrievedAt,
         }
@@ -2326,7 +2354,9 @@ export async function runPortfolioAnalysisRequest(
   // Parse structured response for general_question; plain text for others
   let result: PortfolioAnalysisResult;
   if (isGeneralQuestion) {
-    let parsed = timedOutGeneralFallback ?? parseStructuredGeneralAnswer(raw);
+    // 質檢及重寫提示沿用模型自己的文字；只有交回使用者的一份才還原名稱。
+    const modelAnswer = timedOutGeneralFallback ? '' : parseStructuredGeneralAnswer(raw).answer;
+    let parsed = timedOutGeneralFallback ?? restoreAnswer(parseStructuredGeneralAnswer(raw), identity);
     const checkGeneralAnswer = options?.testHooks?.qualityCheckGeneralAnswer ?? qualityCheckGeneralAnswer;
     let finalQualityFailures: string[] = [];
     const quality = checkGeneralAnswer({
@@ -2337,7 +2367,7 @@ export async function runPortfolioAnalysisRequest(
       externalEvidence: searchResult?.externalEvidence,
     });
     if (!quality.ok && !timedOutGeneralFallback) {
-      const rewritePrompt = buildRewriteUserPrompt(userPrompt, parsed.answer, quality.failures);
+      const rewritePrompt = buildRewriteUserPrompt(userPrompt, modelAnswer, quality.failures.map((failure) => identity?.scrub(failure) ?? failure));
       try {
         raw =
           provider === 'anthropic'
@@ -2355,7 +2385,7 @@ export async function runPortfolioAnalysisRequest(
                 true,
                 QUALITY_REWRITE_TIMEOUT_MS,
               );
-        parsed = parseStructuredGeneralAnswer(raw);
+        parsed = restoreAnswer(parseStructuredGeneralAnswer(raw), identity);
         const rewriteQuality = checkGeneralAnswer({
           answer: parsed.answer,
           intent,
@@ -2393,7 +2423,7 @@ export async function runPortfolioAnalysisRequest(
       usedExternalSourcesDetailed: searchResult?.externalEvidence ?? [],
     };
   } else {
-    result = options?.systemPrompt !== undefined ? { answer: raw.trim() } : sanitizeAnalysisResult(raw);
+    result = options?.systemPrompt !== undefined ? { answer: identity?.restore(raw.trim()) ?? raw.trim() } : sanitizeAnalysisResult(identity?.restore(raw) ?? raw);
   }
 
   // Data freshness metadata

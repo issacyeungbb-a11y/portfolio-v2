@@ -7,6 +7,8 @@ import {
   getAnalyzePortfolioErrorResponse,
   runPortfolioAnalysisRequest,
 } from './analyzePortfolio.js';
+import type { ModelInstrument } from './modelIdentity.js';
+import { MODEL_FAILURE_TEXT, modelFailureOf } from './modelService.js';
 // Runtime note:
 // Vercel API routes currently import `server/scheduledAnalysis.js` directly.
 // When you edit this file, you must keep `server/scheduledAnalysis.js` in sync
@@ -110,8 +112,7 @@ function resolveScheduledModelProvider(model: PortfolioAnalysisModel): Portfolio
 }
 
 export function isAbortTimeoutError(error: unknown) {
-  if (!(error instanceof Error)) return false;
-  return /abort|timeout|aborted/i.test(`${error.name} ${error.message}`);
+  return modelFailureOf(error) === 'model_timeout';
 }
 
 function formatHKD(value: number) {
@@ -148,11 +149,12 @@ export function buildScheduledAnalysisTimeoutFallback(
   const currencyLines = request.allocationsByCurrency
     .slice(0, 8)
     .map((item) => `- ${item.currency}：${item.percentage.toFixed(1)}%，${formatHKD(item.totalValueHKD)}`);
-  const errorMessage = params.error instanceof Error ? params.error.message : 'model_timeout';
+  const reason = modelFailureOf(params.error) ?? 'model_timeout';
+  const failure = reason === 'model_timeout' ? '分析模型今次回應超時' : MODEL_FAILURE_TEXT[reason];
 
   const answer = [
     `【${params.title}】`,
-    '一句話結論：分析模型今次回應超時，系統已先用已同步持倉、配置與快照資料生成可用版本，避免報告完全失敗。',
+    `一句話結論：${failure}，系統已先用已同步持倉、配置與快照資料生成可用版本，避免報告完全失敗。`,
     '',
     '【資產概況】',
     `- 總市值：約 ${formatHKD(totalValueHKD)}`,
@@ -199,7 +201,7 @@ export function buildScheduledAnalysisTimeoutFallback(
       topHoldings[0] ? `最大持倉 ${topHoldings[0].ticker}` : '',
     ].filter(Boolean),
     uncertainty: [
-      `分析模型回應超時，已改用持倉資料生成臨時月報。原始錯誤：${errorMessage}`,
+      `${reason === 'model_timeout' ? '分析模型回應超時' : failure}，已改用持倉資料生成簡化報告。`,
       '此版本未完成模型深度推理；如需要完整宏觀連結，可稍後重新生成。',
     ],
     suggestedActions: ['稍後重新生成完整月報。', '先檢查主要持倉、資產類別與幣別集中度。'],
@@ -344,6 +346,15 @@ async function resolveMonthlyAnalysisSessionTarget(params: {
 
   return { docId: `${docId}-v2`, collisionWithLegacy: true };
 }
+
+/** 指定文件是否載有完整（並非簡化版）的報告。 */
+async function hasCompleteReport(collection: 'analysisSessions' | 'quarterlyReports', docId: string) {
+  const data = (await getFirebaseAdminDb().collection(SHARED_PORTFOLIO_COLLECTION).doc(SHARED_PORTFOLIO_DOC_ID).collection(collection).doc(docId).get()).data();
+  return Boolean(data && (data.result || data.report) && data.isTimeoutFallback !== true);
+}
+
+const comparisonInstruments = (comparisons: Array<ReturnType<typeof compareSnapshots> | null>): ModelInstrument[] =>
+  comparisons.flatMap((comparison) => (comparison?.holdingChanges ?? []).map(({ ticker, name }) => ({ ticker, name })));
 
 async function hasExistingMonthlyAnalysis(params: {
   title: string;
@@ -1926,6 +1937,10 @@ async function runScheduledCategoryAnalysis(params: {
   snapshotHashOverride?: string;
   delivery?: 'manual' | 'scheduled';
   deadline?: number;
+  /** 比較段落提及的資產，包括期內已清倉者；用作清除自訂名稱。 */
+  relatedInstruments?: ModelInstrument[];
+  /** 同一期間是否已有完整報告；有的話，模型失敗時不可用簡化版覆蓋。 */
+  hasCompleteReport?: () => Promise<boolean>;
 }) {
   const assets = params.assets ?? await readAdminPortfolioAssets();
 
@@ -1953,11 +1968,17 @@ async function runScheduledCategoryAnalysis(params: {
     response = await runPortfolioAnalysisRequest(request, {
       delivery: params.delivery ?? 'scheduled',
       maxTokens: params.maxTokens,
+      relatedInstruments: params.relatedInstruments,
       modelTimeoutMs: Math.max(1, Math.min(SCHEDULED_MODEL_TIMEOUT_MS, (params.deadline ?? Infinity) - Date.now() - 10_000)),
     });
   } catch (error) {
-    if (!isAbortTimeoutError(error)) {
+    // 只有模型服務本身失敗才改用簡化版；計算、資料庫及權限錯誤照常拋出。
+    const reason = modelFailureOf(error);
+    if (!reason) {
       throw error;
+    }
+    if (await params.hasCompleteReport?.()) {
+      throw new ScheduledAnalysisError(`${MODEL_FAILURE_TEXT[reason]}。原有完整報告保留不變，請稍後重新生成。`, 503);
     }
 
     response = buildScheduledAnalysisTimeoutFallback(request, {
@@ -2056,6 +2077,8 @@ export async function runMonthlyAssetAnalysis(
     assets,
     snapshotHashOverride: currentSnapshotHash,
     delivery: options.delivery ?? 'scheduled',
+    relatedInstruments: comparisonInstruments([comparison]),
+    hasCompleteReport: () => hasCompleteReport('analysisSessions', monthlySessionTarget.docId),
   });
   const reportFactsPayload = buildReportFactsPayload({
     reportType: 'monthly',
@@ -2135,7 +2158,7 @@ export async function runManualMonthlyAssetAnalysis(generationJobId?: string) {
     message: typeof result.message === 'string'
       ? result.message
       : result.isTimeoutFallback
-      ? '模型回應逾時，已儲存簡化月報；可稍後重新生成完整報告。'
+      ? '分析模型未能完成回應，已儲存簡化月報（原因見報告內文）；可稍後重新生成完整報告。'
       : result.replacedExisting
       ? '已重新生成並覆蓋本月每月資產分析。'
       : '已完成每月資產分析。',
@@ -2217,6 +2240,8 @@ export async function runQuarterlyAssetReport(generationJobId?: string) {
     assets,
     snapshotHashOverride: currentSnapshotHash,
     delivery: 'manual',
+    relatedInstruments: comparisonInstruments([currentComparison, ...trendComparisons]),
+    hasCompleteReport: () => hasCompleteReport('quarterlyReports', getQuarterlyReportDocId(quarter)),
   });
   const reportFactsPayload = buildReportFactsPayload({
     reportType: 'quarterly',
@@ -2295,7 +2320,7 @@ export async function runManualQuarterlyAssetReport(
     ...result,
     route: QUARTERLY_ROUTE,
     message: result.isTimeoutFallback
-      ? '模型回應逾時，已儲存簡化季報；可重新生成完整報告。'
+      ? '分析模型未能完成回應，已儲存簡化季報（原因見報告內文）；可重新生成完整報告。'
       : options.overwriteExisting ? '已重新生成並覆蓋季度報告。' : '已完成季度報告。',
   };
 }

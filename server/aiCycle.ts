@@ -2,6 +2,7 @@
 // 此功能獨立運作：不參與每日排程、快照、月報或季報。
 
 import { AI_CYCLE_BASELINE_SIGNAL } from './aiCycleBaseline.js';
+import { createModelIdentity, type NamedListing } from './modelIdentity.js';
 import {
   AI_CYCLE_ANALYSIS_SYSTEM_PROMPT,
   AI_LAYER_OPTIONS,
@@ -67,6 +68,8 @@ export interface AiCycleStore {
 export interface AiCycleDependencies {
   store: AiCycleStore;
   readHoldings: () => Promise<AiCycleHoldingInput[]>;
+  /** 伺服器已保存的報價來源，只用作核實代號；沒有提供即全部視為未核實。 */
+  readListings?: () => Promise<NamedListing[]>;
   readFxRates: () => Promise<Record<string, number> | null>;
   fetchImpl: typeof fetch;
   analyze: (systemPrompt: string, userPrompt: string) => Promise<{ text: string; model: string }>;
@@ -282,13 +285,16 @@ export async function runAiCycle(body: unknown, deps: AiCycleDependencies): Prom
     let saved = false;
     try {
       const current = await buildResponse(deps, state, false);
+      // 只送已核實公開代號；其餘持倉及使用者問題內的自訂名稱改用中性標示，回覆才換回原名。
+      const identity = createModelIdentity(current.exposure.holdings, await deps.readListings?.() ?? []);
+      const exposure = { ...current.exposure, holdings: current.exposure.holdings.map((holding) => { const safe = identity.identify(holding); return { ...holding, symbol: safe, name: safe, accountSources: [] }; }) };
       const result = await deps.analyze(
         AI_CYCLE_ANALYSIS_SYSTEM_PROMPT,
-        buildAiCycleAnalysisPrompt(current.signal, current.exposure, current.guidance, question),
+        buildAiCycleAnalysisPrompt(current.signal, exposure, current.guidance.map((item) => ({ ...item, title: identity.scrub(item.title), text: identity.scrub(item.text) })), identity.scrub(question)),
       );
       if (!result.text.trim()) throw new AiCycleError('模型未有回傳分析內容。', 502);
       const analysis: AiCycleAnalysis = {
-        text: result.text.trim(), model: result.model, generatedAt: deps.now().toISOString(),
+        text: identity.restore(result.text.trim()), model: result.model, generatedAt: deps.now().toISOString(),
         signalAsOf: current.signal.as_of_date, question, staleReasons: [],
       };
       const { staleReasons: _unused, ...stored } = analysis;
@@ -326,6 +332,10 @@ export async function createAiCycleDependencies(readHoldings: AiCycleDependencie
       write: async (id, data) => { await collection.doc(id).set(data, { merge: true }); },
     },
     readHoldings,
+    readListings: async () => {
+      const [{ getFirebaseAdminDb }, { readNamedListings }] = await Promise.all([import('./firebaseAdmin.js'), import('./publicListing.js')]);
+      return readNamedListings(getFirebaseAdminDb());
+    },
     readFxRates: async () => {
       const { readPersistedFxRates } = await import('./portfolioSnapshotAdmin.js');
       const rates = await readPersistedFxRates(7 * 24 * 60 * 60 * 1000);

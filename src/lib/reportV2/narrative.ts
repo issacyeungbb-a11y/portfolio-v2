@@ -13,7 +13,7 @@ export const NARRATIVE_FIELDS: Array<{ field: NarrativeField; title: string; min
 const MAX_ITEM_LENGTH = 400;
 const typeLabels: Record<string, string> = { stock: '股票', etf: '基金', bond: '債券', crypto: '加密貨幣', cash: '現金' };
 /** 「fact」只填入數值；「line」由系統填入名稱及數值，成為完整句子。 */
-const TOKEN = /\{\{(?:fact|line):([^{}]+)\}\}/g;
+export const TOKEN = /\{\{(?:fact|line):([^{}]+)\}\}/g;
 
 export interface Fact { id: string; label: string; text: string }
 export interface FactCatalog { sections: Array<{ title: string; facts: Array<Fact & { note?: string }> }>; byId: Map<string, Fact> }

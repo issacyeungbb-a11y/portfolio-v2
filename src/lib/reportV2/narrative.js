@@ -207,6 +207,7 @@ function reportBody(facts, saved, currency) {
 }
 export {
   NARRATIVE_FIELDS,
+  TOKEN,
   bodyFollowsCurrency,
   buildFactCatalog,
   renderNarrative,

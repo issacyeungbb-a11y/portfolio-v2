@@ -18,7 +18,7 @@ const reasonLabels: Record<string, string> = {
   closing_missing: '缺少期末快照',
   closing_incomplete: '期末估值不完整',
   valuation_time_unknown: '估值時間未保存',
-  valuation_off_boundary: '估值時間與月份界線有偏差',
+  valuation_off_boundary: '估值時間與月份界線有偏差', fx_not_market: '沒有市場匯率，以固定匯率估算',
   price_time_unknown: '部分資產沒有報價時間',
   price_time_off_boundary: '部分報價過舊，不足以代表月份界線當刻',
   price_after_boundary: '部分報價在月份界線之後，不可採用',

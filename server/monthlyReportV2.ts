@@ -258,7 +258,7 @@ export async function loadMonthlyFactsInput(monthKey: string, dependencies: Repo
     cashFlows,
     snapshotFlows: within.map(({ snapshot }) => toSnapshotFlow(snapshot)),
     // 快照日期與拍攝時間不符者，不能證明是當日匯率。
-    fxRatesByDate: Object.fromEntries(dated.filter((entry) => entry.fxRates && (flowDates.has(entry.date) || rateDates.has(entry.date))).map((entry) => [entry.date, entry.fxRates!])),
+    fxRatesByDate: Object.fromEntries(dated.filter((entry) => entry.fxRates && entry.fxSource !== 'default' && (flowDates.has(entry.date) || rateDates.has(entry.date))).map((entry) => [entry.date, entry.fxRates!])),
     confirmations: review.confirmations,
     trades,
     positionMoves,

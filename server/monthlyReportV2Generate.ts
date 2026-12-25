@@ -1,5 +1,6 @@
 import type { Firestore } from 'firebase-admin/firestore';
 import { getFirebaseAdminDb } from './firebaseAdmin.js';
+import { CLAUDE_ANALYZE_MODEL } from './analysisModels.js';
 import { runPortfolioAnalysisRequest } from './analyzePortfolio.js';
 import {
   loadMonthlyFactsInput, parseMonth, readThrough, recordInvalidatedConfirmations, ReportV2Error, reportPortfolioRef, revisionRange, toRevisions, withPhase4,
@@ -7,10 +8,12 @@ import {
 } from './monthlyReportV2.js';
 import {
   buildAnalysisRequestFromAssets, buildAnalysisSessionWritePayload, buildReportDataQualitySummary, buildReportFactsPayload,
-  generateGroundedSearchSummary, getScheduledAnalysisModel, isAbortTimeoutError, normalizeSnapshotDocument,
+  generateGroundedSearchSummary, normalizeSnapshotDocument,
   readAnalysisPromptSettings, REPORT_TEXT_FORMAT_RULES, sanitizeForFirestore, SCHEDULED_MODEL_TIMEOUT_MS,
 } from './scheduledAnalysis.js';
-import { readListingEvidence, type ListedAsset } from './publicListing.js';
+import { buildModelFacts, type ModelFacts } from './modelFacts.js';
+import { modelFailureOf } from './modelService.js';
+import { readListingEvidence, readNamedListings, type ListedAsset } from './publicListing.js';
 import { isMarketDataEnabled, refreshMarketData, type MarketDataSource } from './reportV2MarketData.js';
 import { isMacroEvidenceEnabled, refreshEvidence, type EvidenceSource } from './reportV2Evidence.js';
 import { approveSearchTargets, selectSearchSecurities } from './searchPrivacy.js';
@@ -30,7 +33,7 @@ import type { ReportFactsV2, SnapshotInput } from '../src/types/reportV2';
 import type { ReportV2Narrative } from '../src/types/reportV2Phase4';
 
 export { buildDataOnlyReport };
-export const REPORT_V2_PROMPT_VERSION = '2026-12-phase5-1';
+export const REPORT_V2_PROMPT_VERSION = '2026-12-launch-1';
 const MODEL_BUDGET_MS = 270_000;
 /** 少於此時限便不再重試，直接使用數據版。 */
 const MIN_RETRY_MS = 30_000;
@@ -131,7 +134,7 @@ function buildStructuredQuestion(facts: ReportFactsV2, background: string): stri
     '輸出格式：只輸出一個 JSON 物件，不要加入其他文字或代碼圍欄。必須剛好有以下五個欄位，每個欄位為物件陣列：',
     ...NARRATIVE_FIELDS.map(({ field, title, min, max }) => `- ${field}：${title}，${min === max ? `剛好 ${max}` : `${min} 至 ${max}`} 項`),
     '每個物件剛好有 text（文字）、factIds（事實編號陣列）及 evidenceIds（證據編號陣列）三個欄位，不可加入其他欄位。',
-    '每個數值均須引用事實編號，並把該編號列入 factIds。備註同樣可用其編號引用。text 內不可自行寫出任何阿拉伯數字、百分比、金額、日期或中文數量；只有持倉代號及名稱可照寫。',
+    '每個數值均須引用事實編號，並把該編號列入 factIds。備註同樣可用其編號引用。text 內不可自行寫出任何阿拉伯數字、百分比、金額、日期或中文數量；只有持倉代號及「匿名證券A」一類標示可照寫；標示須照錄，不可猜測所指的資產。',
     '引用宏觀或公司資料時，須把「證據 E-」開頭的編號列入 evidenceIds。每項 text 不超過 150 字，不使用【】、連結或 Markdown。',
     '編號、未核准數字、證據、狀態或結構有任何錯誤，整份輸出都不獲採用。',
     '',
@@ -202,7 +205,8 @@ function buildRequest(snapshot: SnapshotInput, question: string, background: str
       quantity: Number(holding.quantity ?? 0), averageCost: Number(holding.averageCost ?? 0), currentPrice: Number(holding.price ?? 0),
     })) as Parameters<typeof buildAnalysisRequestFromAssets>[0]['assets'],
     category: 'asset_analysis', analysisQuestion: question, analysisBackground: background,
-    analysisModel: getScheduledAnalysisModel(), snapshotHashOverride: inputDigest,
+    // 固定使用已批准的模型；沒有設定服務時存數據版，不會改用其他供應商。
+    analysisModel: CLAUDE_ANALYZE_MODEL, snapshotHashOverride: inputDigest,
   });
   const rates = normalizeFxRates(snapshot.fxRates);
   const toHKD = (value: number, currency: string) => {
@@ -241,10 +245,18 @@ function strictSnapshot(snapshot: ReturnType<typeof normalizeSnapshotDocument>, 
   return { ...snapshot, holdings, totalValueHKD: holdings.reduce((value, holding) => value + holding.marketValueHKD, 0) };
 }
 
+/**
+ * 分析模型正文，獨立開關，預設關閉。關閉或沒有憑證時不會呼叫模型，直接保存完整數據版。
+ * 模型按用量收費，因此有憑證亦不會自動啟用。
+ */
+export const isModelNarrativeEnabled = () => process.env.REPORT_V2_MODEL_NARRATIVE === 'true';
+const modelSkipReason = (dependencies: Pick<GenerateDependencies, 'analyze'>) => (dependencies.analyze ? null
+  : !isModelNarrativeEnabled() ? 'model_disabled' as const : !process.env.ANTHROPIC_API_KEY?.trim() ? 'model_not_configured' as const : null);
+
 /** 只有最新一版的資料與現時相同才沿用；資料曾經改變後又改回，仍須另建版本，令最新版本反映現況。 */
-function reusable(revisions: SavedRevision[], inputs: ReportFactsV2['inputs']): SavedRevision | undefined {
+function reusable(revisions: SavedRevision[], inputs: ReportFactsV2['inputs'], dataOnly = false): SavedRevision | undefined {
   const latest = revisions.at(-1);
-  return latest && latest.inputDigest === inputs.inputDigest && latest.contextDigest === inputs.contextDigest && !latest.isTimeoutFallback ? latest : undefined;
+  return latest && latest.inputDigest === inputs.inputDigest && latest.contextDigest === inputs.contextDigest && (dataOnly || !latest.isTimeoutFallback) ? latest : undefined;
 }
 
 export interface GenerateDependencies extends ReportV2Dependencies {
@@ -265,19 +277,24 @@ export function buildSearchTargets(facts: ReportFactsV2, listings: ListedAsset[]
   return approveSearchTargets(targets) as unknown as Parameters<typeof generateGroundedSearchSummary>[0]['assets'];
 }
 
-/** 生成並核對正文。未能通過核對者重試一次，再失敗或逾時便使用只有數據的版本；其他錯誤照常拋出，不建立版本。 */
-async function writeNarrative(facts: ReportFactsV2, request: PortfolioAnalysisRequest, options: { analyze?: typeof runPortfolioAnalysisRequest; now: () => number; deadline: number }): Promise<{ response: PortfolioAnalysisResponse; narrative: ReportV2Narrative }> {
+/**
+ * 生成並核對正文。未能通過核對者重試一次；再失敗，或模型服務拒答、超額、繁忙、逾時，便使用只有數據的版本並註明原因。
+ * 計算、資料庫及權限錯誤不屬模型失敗，照常拋出，不建立版本。
+ * 模型只見到 model.facts；核對亦按同一份資料進行，通過後才換回原有名稱。
+ */
+async function writeNarrative(facts: ReportFactsV2, model: ModelFacts, request: PortfolioAnalysisRequest, options: { analyze?: typeof runPortfolioAnalysisRequest; skip: 'model_disabled' | 'model_not_configured' | null; now: () => number; deadline: number }): Promise<{ response: PortfolioAnalysisResponse; narrative: ReportV2Narrative }> {
   const { now, deadline } = options;
   const finish = (response: PortfolioAnalysisResponse, answer: string) => ({ ...response, analysisQuestion: request.analysisQuestion ?? '', answer: facts.performance.investmentResultHKD === null ? `${answer.trim()}\n\n${NO_RESULT_NOTICE}` : answer });
   const fallback = (narrative: ReportV2Narrative) => ({
     narrative,
     response: {
-      ok: true, route: '/api/analyze', mode: 'live', cacheKey: request.cacheKey, category: 'asset_analysis', provider: 'anthropic',
+      ok: true, route: '/api/analyze', mode: 'live', cacheKey: request.cacheKey, category: 'asset_analysis', provider: request.analysisModel.startsWith('claude-') ? 'anthropic' : 'google',
       model: request.analysisModel, snapshotHash: request.snapshotHash, analysisQuestion: request.analysisQuestion ?? '',
       analysisBackground: request.analysisBackground ?? '', delivery: 'manual', generatedAt: new Date(now()).toISOString(),
       answer: buildDataOnlyReport(facts, narrative), isTimeoutFallback: true,
     } as PortfolioAnalysisResponse,
   });
+  if (options.skip) return fallback({ status: 'failed', attempts: 0, problems: [options.skip], content: null });
   let problems: string[] = [];
   let clauses: ClaimProblem[] = [];
   for (let attempt = 1; attempt <= 2; attempt += 1) {
@@ -286,22 +303,29 @@ async function writeNarrative(facts: ReportFactsV2, request: PortfolioAnalysisRe
     let response: PortfolioAnalysisResponse;
     try {
       response = await (options.analyze ?? runPortfolioAnalysisRequest)({ ...request, analysisQuestion: question }, {
-        delivery: 'manual', maxTokens: 12_000, systemPrompt: REPORT_V2_FIXED_INSTRUCTIONS,
+        delivery: 'manual', maxTokens: 12_000, alreadyDeidentified: true, systemPrompt: REPORT_V2_FIXED_INSTRUCTIONS,
         modelTimeoutMs: Math.max(1, Math.min(SCHEDULED_MODEL_TIMEOUT_MS, deadline - now() - 10_000)),
       });
     } catch (error) {
-      if (!isAbortTimeoutError(error)) throw error;
-      return fallback({ status: 'timeout', attempts: attempt, problems: ['model_timeout'], content: null });
+      const reason = modelFailureOf(error);
+      if (!reason) throw error;
+      return fallback({ status: reason === 'model_timeout' ? 'timeout' : 'failed', attempts: attempt, problems: [reason], content: null });
     }
     // 只供注入的測試替身：不含任何數字或結構的純文字照錄。正式模型一律須通過結構核對。
     if (options.analyze && !/[{}0-9０-９%％]/.test(response.answer)) return { response: finish(response, response.answer), narrative: { status: 'plain', attempts: attempt, problems: [], content: null } };
-    const checked = validateNarrative(response.answer, facts);
-    if (checked.ok) return { response: finish(response, renderNarrative(checked.narrative, facts, 'HKD')), narrative: { status: 'validated', attempts: attempt, problems, content: checked.narrative } };
+    const checked = validateNarrative(model.identity.scrub(response.answer), model.facts);
+    if (checked.ok) {
+      const content = model.restore(checked.narrative);
+      return { response: finish(response, renderNarrative(content, facts, 'HKD')), narrative: { status: 'validated', attempts: attempt, problems, content } };
+    }
     problems = 'problems' in checked ? checked.problems : [];
     clauses = 'problems' in checked ? checked.clauses ?? [] : [];
   }
   return fallback({ status: 'rejected', attempts: 2, problems, content: null });
 }
+
+/** 每月已發出的最大版本編號。與月報分開保存，刪除月報不會影響。 */
+export const revisionCounter = (db: Firestore, monthKey: string) => reportPortfolioRef(db).collection('analysisSettings').doc(`report-v2-revisions-${monthKey}`);
 
 interface GenerateResult { sessionDocId: string; isTimeoutFallback: boolean; created: boolean; message: string }
 const STALE_MESSAGE = '月報生成期間，資料、設定或核對結果已更新。過時的工作已停止，沒有保存；原有月報保留不變，請重新生成。';
@@ -345,18 +369,21 @@ async function generateRevision(monthKey: string, generationJobId: string, depen
   await recordInvalidatedConfirmations(review, facts.flows, { db, now });
 
   const earlier = toRevisions(await revisionRange(db, monthKey).get());
-  const existing = reusable(earlier, facts.inputs);
+  const skip = modelSkipReason(dependencies);
+  const existing = reusable(earlier, facts.inputs, skip !== null);
   const reuse = (saved: SavedRevision) => ({
-    sessionDocId: saved.id, isTimeoutFallback: false, created: false, message: `資料及核對結果沒有改變，沿用第 ${saved.revision} 版月報。`,
+    sessionDocId: saved.id, isTimeoutFallback: saved.isTimeoutFallback, created: false, message: `資料及核對結果沒有改變，沿用第 ${saved.revision} 版月報。`,
   });
   if (existing) return reuse(existing);
 
   const settings = await (dependencies.readPromptSettings ?? readAnalysisPromptSettings)();
   const closing = input.closing;
   // 沒有逐項日期及來源的搜尋摘要不能證明屬於報告月份，一律不查詢，亦不送往模型；宏觀內容只用已按截止時間篩選的證據。
-  const request = buildRequest(closing, buildMonthlyQuestionV2(facts, { summary: '', available: false }, settings.asset_analysis), settings.asset_analysis, facts.inputs.inputDigest);
+  const model = buildModelFacts(facts, await readNamedListings(db));
+  const question = buildMonthlyQuestionV2(model.facts, { summary: '', available: false }, model.identity.scrub(settings.asset_analysis ?? ''));
+  const request = buildRequest(closing, question, settings.asset_analysis, facts.inputs.inputDigest);
 
-  const { response, narrative } = await writeNarrative(facts, request, { analyze: dependencies.analyze, now, deadline });
+  const { response, narrative } = await writeNarrative(facts, model, request, { analyze: dependencies.analyze, skip, now, deadline });
 
   const closingSnapshot = strictSnapshot(normalizeSnapshotDocument(closingDocument, closingDocument.id), closing.fxRates);
   const allocationSummary = buildReportAllocationSummaryFromHoldings({
@@ -380,17 +407,21 @@ async function generateRevision(monthKey: string, generationJobId: string, depen
     const current = (await withPhase4(buildMonthlyFactsV2((await loadMonthlyFactsInput(monthKey, { db: reader, now })).input), reader)).inputs;
     if (current.inputDigest !== facts.inputs.inputDigest || current.contextDigest !== facts.inputs.contextDigest) return null;
     const revisions = toRevisions(await transaction.get(revisionRange(db, monthKey)));
-    const duplicate = reusable(revisions, facts.inputs);
+    const duplicate = reusable(revisions, facts.inputs, skip !== null);
     if (duplicate) return reuse(duplicate);
     const last = revisions.at(-1);
     // 等候期間另一工作已就相同資料存有數據版，而本次同樣只有數據，便沿用該版。
-    if (last && last.id !== options.startedFrom && response.isTimeoutFallback === true && last.inputDigest === current.inputDigest && last.contextDigest === current.contextDigest) return { ...reuse(last), isTimeoutFallback: last.isTimeoutFallback };
-    const revision = (last?.revision ?? 0) + 1;
+    if (last && last.id !== options.startedFrom && response.isTimeoutFallback === true && last.inputDigest === current.inputDigest && last.contextDigest === current.contextDigest) return { ...reuse(last), message: `${narrative.status === 'rejected' ? '模型輸出未能通過核對' : narrative.problems.map(describeReason).join('、')}；資料沒有改變，沿用第 ${last.revision} 版數據版月報，可稍後重新生成。` };
+    // 版本編號只增不減：刪除最新一版或全部版本後，已用過的編號亦不會重用。
+    const counter = revisionCounter(db, monthKey);
+    const issued = Number((await transaction.get(counter)).data()?.lastRevision ?? 0);
+    const revision = Math.max(Number.isSafeInteger(issued) && issued > 0 ? issued : 0, last?.revision ?? 0) + 1;
     const id = `monthly-${monthKey}-r${String(revision).padStart(4, '0')}`;
     const payload: ReportFactsPayload = {
       ...legacy, baselineSnapshotId: input.opening?.id, baselineSnapshotDate: input.opening?.date,
       promptVersion: REPORT_V2_PROMPT_VERSION, v2: { ...facts, revision, generatedAt: response.generatedAt, narrative, changes: last?.facts ? buildChanges(last.id, last.facts, facts) : null },
     };
+    transaction.set(counter, { monthKey, lastRevision: revision, updatedAt: new Date(now()).toISOString() });
     transaction.create(sessions.doc(id), {
       ...buildAnalysisSessionWritePayload({
         response: { ...response, assetCount: facts.counts.rawRows }, title: `${facts.period.label}每月資產分析`,
@@ -404,7 +435,7 @@ async function generateRevision(monthKey: string, generationJobId: string, depen
     return {
       sessionDocId: id, isTimeoutFallback: response.isTimeoutFallback === true, created: true,
       message: response.isTimeoutFallback === true
-        ? `${narrative.status === 'rejected' ? '模型輸出未能通過核對' : '模型回應逾時'}，已儲存只有數據的第 ${revision} 版月報；可稍後重新生成。`
+        ? `${narrative.status === 'rejected' ? '模型輸出未能通過核對' : narrative.problems.map(describeReason).join('、')}，已儲存只有數據的第 ${revision} 版月報；可稍後重新生成。`
         : `已儲存${facts.period.label}第 ${revision} 版月報，原有版本保留不變。`,
     };
   });

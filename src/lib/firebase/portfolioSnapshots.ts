@@ -144,7 +144,8 @@ function normalizePortfolioSnapshot(
     fxSource:
       value.fxSource === 'cron_pipeline' ||
       value.fxSource === 'persisted' ||
-      value.fxSource === 'live'
+      value.fxSource === 'live' ||
+      value.fxSource === 'default'
         ? value.fxSource
         : 'unknown',
     fxRatesUsed:

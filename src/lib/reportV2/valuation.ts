@@ -364,6 +364,11 @@ export function valueSnapshot(snapshot: SnapshotInput, boundaryMs: number, label
     const problem = fxTimeProblem(fxAsOf[currency], boundaryMs);
     if (problem) alignmentReasons.push(problem);
   }
+  // 匯率查詢失敗而用了內置固定匯率：不是市場匯率，港元金額只屬估算。
+  if (snapshot.fxSource === 'default' && rows.some((entry) => entry.currency !== 'HKD' && entry.local !== ZERO)) {
+    alignmentReasons.push('fx_not_market');
+    issue('fx_not_market', 'fx', 'review', '拍攝時未能取得市場匯率，外幣資產以內置固定匯率換算，港元金額只屬估算。');
+  }
   if (valuationMs !== null && hongKongDate(valuationMs) !== snapshot.date) {
     alignmentReasons.push('snapshot_date_conflict');
     issue('snapshot_date_conflict', 'period', 'blocking', `快照日期（${snapshot.date}）與實際估值時間（${toHongKongIso(valuationMs)}）不符。`);

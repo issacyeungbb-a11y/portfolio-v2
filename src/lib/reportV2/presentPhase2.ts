@@ -3,6 +3,9 @@ import type { AssetTradeStatus, AttributionLineKey, PolicyComponentKey, ReportV2
 import type { ReportV2Section } from './present';
 import { decimal, multiply, parseDecimal, toFixedText } from './decimal.js';
 
+/** 名稱與代號相同時只寫一次。 */
+export const assetLabel = ({ name, ticker }: { name: string; ticker: string }) => (name === ticker || !ticker ? name : `${name}（${ticker}）`);
+
 /** 第二階段的顯示文字。原因碼對照表併入 present.ts，畫面、複製、匯出及模型輸入均由此取用。 */
 export const phase2ReasonLabels: Record<string, string> = {
   quantity_mismatch: '成交紀錄與兩端持有數量不符',
@@ -190,7 +193,7 @@ export function buildAssetLines(facts: ReportFactsV2, tools: PresentTools): Repo
   if (!attribution?.assets.length) return [];
   const { money, reasons, join } = tools;
   return [{ key: 'attributionAssets', title: '各項資產損益明細', lines: attribution.assets.map((asset) => ({
-    key: asset.key, label: `${asset.name}（${asset.ticker}）`,
+    key: asset.key, label: assetLabel(asset),
     value: asset.level === 'full' ? money(asset.resultHKD, true) : asset.level === 'provisional' ? '未核實' : '不提供',
     note: join(statusLabels[asset.status], `市值變化 ${money(asset.valueChangeHKD, true)}`,
       asset.parts ? ([['original', '原有'], ['added', '增持'], ['reduced', '減持'], ['closed', '清倉']] as const).filter(([key]) => asset.parts![key].netHKD !== '0').map(([key, label]) => `${label} ${money(asset.parts![key].netHKD, true)}`).join('、') : '',

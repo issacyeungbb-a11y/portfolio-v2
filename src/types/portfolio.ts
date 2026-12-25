@@ -135,7 +135,7 @@ export interface PortfolioPerformancePoint {
   coveragePct?: number;
   fallbackAssetCount?: number;
   missingAssetCount?: number;
-  fxSource?: 'cron_pipeline' | 'persisted' | 'live' | 'unknown';
+  fxSource?: 'cron_pipeline' | 'persisted' | 'live' | 'default' | 'unknown';
   fxRatesUsed?: SnapshotFxRatesUsed;
 }
 
@@ -239,7 +239,7 @@ export interface ReportDataQualitySummary {
   staleAssetCount: number;
   fallbackAssetCount?: number;
   missingAssetCount?: number;
-  fxSource?: 'cron_pipeline' | 'persisted' | 'live' | 'unknown';
+  fxSource?: 'cron_pipeline' | 'persisted' | 'live' | 'default' | 'unknown';
   fxRatesUsed?: SnapshotFxRatesUsed;
   oldestPriceAsOf?: string;
   warningMessages: string[];
@@ -269,7 +269,7 @@ export interface ReportFactsPayload {
   investmentGainPercent?: number;
   cashFlowWarningMessage?: string;
   fxRatesUsed?: SnapshotFxRatesUsed;
-  fxSource?: 'cron_pipeline' | 'persisted' | 'live' | 'unknown';
+  fxSource?: 'cron_pipeline' | 'persisted' | 'live' | 'default' | 'unknown';
   dataQualitySummary: ReportDataQualitySummary;
   topHoldingsByHKD: Array<{
     ticker: string;

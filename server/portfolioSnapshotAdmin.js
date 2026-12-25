@@ -1,6 +1,6 @@
 import { FieldValue, Timestamp } from "firebase-admin/firestore";
 import { getFirebaseAdminDb } from "./firebaseAdmin.js";
-import { fetchLiveFxRates } from "./updatePrices.js";
+import { fetchLiveFxRatesWithStatus } from "./updatePrices.js";
 import { withRetry } from "./retry.js";
 import { convertToHKDValue } from "../src/lib/currency.js";
 import {
@@ -101,7 +101,7 @@ const isReportDataCaptureEnabled = () => process.env.REPORT_V2_DATA_CAPTURE === 
 function ratesOfSnapshotDate(date, snapshot) {
   const captured = snapshot?.capturedAt instanceof Timestamp ? snapshot.capturedAt.toMillis() : parseInstant(snapshot?.capturedAt);
   const rates = snapshot?.fxRatesUsed;
-  return captured !== null && hongKongDate(captured) === date && rates && typeof rates === "object" ? rates : null;
+  return captured !== null && snapshot?.fxSource !== "default" && hongKongDate(captured) === date && rates && typeof rates === "object" ? rates : null;
 }
 async function readFlowCapture(snapshotDate, db) {
   const date = shiftDate(snapshotDate, -1);
@@ -121,6 +121,7 @@ async function readFlowCapture(snapshotDate, db) {
     return buildFlowCapture(date, null, null);
   }
 }
+const SNAPSHOT_FX_MAX_AGE_MS = 48 * 60 * 60 * 1e3;
 async function captureAdminPortfolioSnapshot(params) {
   const db = getFirebaseAdminDb();
   const snapshotId = params.snapshotId?.trim();
@@ -141,16 +142,17 @@ async function captureAdminPortfolioSnapshot(params) {
     fxRates = params.fxRates;
     fxSource = "cron_pipeline";
   } else {
-    const persisted = await readPersistedFxRates();
+    const persisted = await readPersistedFxRates(SNAPSHOT_FX_MAX_AGE_MS);
     if (persisted) {
       fxRates = persisted;
       fxSource = "persisted";
     } else {
-      fxRates = await withRetry(() => fetchLiveFxRates(), {
+      const live = await withRetry(() => fetchLiveFxRatesWithStatus(), {
         attempts: 3,
         label: "fetchLiveFxRates-snapshot"
       });
-      fxSource = "live";
+      fxRates = live.rates;
+      fxSource = live.usingFallback ? "default" : "live";
     }
   }
   const holdings = params.holdings ?? await readAdminPortfolioAssets();

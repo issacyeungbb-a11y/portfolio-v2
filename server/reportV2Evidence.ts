@@ -5,8 +5,10 @@ import { classifyEvidence, evidenceId, EVIDENCE_QUERY_VERSION, MACRO_SCOPES, pla
 import { hongKongDate, parseInstant, shiftDate } from '../src/lib/reportV2/period.js';
 import type { AttemptOutcome, MacroScope, RawEvidence, SourceAttempt } from '../src/types/reportV2Phase4';
 
-/** 宏觀證據收集，預設關閉。關閉時只讀取已保存的證據，不連線。 */
+/** 宏觀證據收集，預設關閉；只控制免費官方數據。關閉時只讀取已保存的證據，不連線。 */
 export const isMacroEvidenceEnabled = () => process.env.REPORT_V2_MACRO_EVIDENCE === 'true';
+/** 收費備援搜尋，獨立開關，預設關閉；有搜尋憑證亦不會因此啟用。 */
+export const isPaidSearchEnabled = () => process.env.REPORT_V2_PAID_SEARCH === 'true';
 
 export interface EvidenceRequest { monthKey: string; startAt: string; cutoffAt: string; scopes: MacroScope[]; now: () => number; timeoutMs: number }
 /** 可替換的證據來源。只會收到月份、截止時間及範圍，不會收到任何持倉、金額或帳戶資料。 */
@@ -338,5 +340,5 @@ export const searchSource = (search: SearchCall = geminiSearch, page: typeof rea
 });
 
 export function publicEvidenceSources(db: Firestore): EvidenceSource[] {
-  return [fredSource('rates_growth'), fredSource('fx_flows'), aiCycleSource(db), vintageSource, ...(process.env.GEMINI_API_KEY?.trim() || process.env.GOOGLE_API_KEY?.trim() ? [searchSource()] : [])];
+  return [fredSource('rates_growth'), fredSource('fx_flows'), aiCycleSource(db), vintageSource, ...(isPaidSearchEnabled() && (process.env.GEMINI_API_KEY?.trim() || process.env.GOOGLE_API_KEY?.trim()) ? [searchSource()] : [])];
 }

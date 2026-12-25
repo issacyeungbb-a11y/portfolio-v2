@@ -271,9 +271,12 @@ async function runDailyUpdate(trigger) {
         }
         const fxResult = await fetchLiveFxRatesWithStatus();
         fxUsingFallback = fxResult.usingFallback;
-        snapshotFxRates = fxResult.rates;
-        await persistFxRates(fxResult.rates);
-        if (fxUsingFallback) console.warn("[cron-daily-update] \u4F7F\u7528\u5099\u63F4\u532F\u7387\u3002");
+        if (fxUsingFallback) {
+          console.warn("[cron-daily-update] \u532F\u7387\u67E5\u8A62\u5931\u6557\uFF0C\u6CBF\u7528\u6700\u8FD1\u4E00\u6B21\u5DF2\u4FDD\u5B58\u7684\u532F\u7387\u3002");
+        } else {
+          snapshotFxRates = fxResult.rates;
+          await persistFxRates(fxResult.rates);
+        }
         for (let i = 0; i < assetsToProcess.length; i += BATCH_SIZE) {
           const batchAssets = assetsToProcess.slice(i, i + BATCH_SIZE);
           const batchIds = batchAssets.map((a) => a.id);

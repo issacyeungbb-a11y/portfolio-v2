@@ -355,9 +355,14 @@ export async function runDailyUpdate(trigger: 'scheduled' | 'rescue'): Promise<R
         // FX rates once — P0-1: 同時儲存到 snapshotFxRates 供快照階段使用
         const fxResult = await fetchLiveFxRatesWithStatus();
         fxUsingFallback = fxResult.usingFallback;
-        snapshotFxRates = fxResult.rates;
-        await persistFxRates(fxResult.rates);
-        if (fxUsingFallback) console.warn('[cron-daily-update] 使用備援匯率。');
+        if (fxUsingFallback) {
+          // 查詢失敗時不可用內置固定匯率覆蓋已保存的真實匯率。快照先沿用最近一次真實匯率，
+          // 沒有才用固定匯率；兩者均由快照本身如實記下來源。
+          console.warn('[cron-daily-update] 匯率查詢失敗，沿用最近一次已保存的匯率。');
+        } else {
+          snapshotFxRates = fxResult.rates;
+          await persistFxRates(fxResult.rates);
+        }
 
         // Process in batches
         for (let i = 0; i < assetsToProcess.length; i += BATCH_SIZE) {

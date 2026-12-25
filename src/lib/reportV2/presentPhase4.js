@@ -1,3 +1,4 @@
+import { assetLabel } from "./presentPhase2.js";
 import { decimal, multiply, parseDecimal, roundTo, toFixedText, toText } from "./decimal.js";
 import { parseInstant, toHongKongIso } from "./period.js";
 const phase4ReasonLabels = {
@@ -47,7 +48,17 @@ const phase4ReasonLabels = {
   level_without_threshold: "\u6C92\u6709\u5DF2\u89F8\u767C\u7684\u8B66\u6212\u7DDA\u537B\u5224\u5B9A\u504F\u9AD8",
   claim_not_verifiable: "\u8AAA\u6CD5\u4E0D\u5728\u53EF\u6838\u5BE6\u7684\u7BC4\u570D",
   model_timeout: "\u6A21\u578B\u56DE\u61C9\u903E\u6642",
-  model_failed: "\u6A21\u578B\u672A\u80FD\u5B8C\u6210\u56DE\u61C9"
+  model_failed: "\u6A21\u578B\u672A\u80FD\u5B8C\u6210\u56DE\u61C9",
+  model_quota: "\u6A21\u578B\u984D\u5EA6\u4E0D\u8DB3\u6216\u5DF2\u9054\u4F7F\u7528\u4E0A\u9650",
+  model_busy: "\u6A21\u578B\u670D\u52D9\u7E41\u5FD9\u6216\u66AB\u6642\u4E2D\u65B7",
+  model_auth: "\u6A21\u578B\u5B58\u53D6\u6191\u8B49\u7121\u6548\u6216\u6C92\u6709\u6B0A\u9650",
+  model_request_rejected: "\u6A21\u578B\u4E0D\u63A5\u53D7\u9019\u6B21\u8ACB\u6C42",
+  model_refused: "\u6A21\u578B\u62D2\u7D55\u56DE\u7B54",
+  model_empty: "\u6A21\u578B\u6C92\u6709\u56DE\u50B3\u5167\u5BB9",
+  model_incomplete: "\u6A21\u578B\u56DE\u61C9\u672A\u5B8C\u6210",
+  model_unreachable: "\u672A\u80FD\u9023\u63A5\u6A21\u578B\u670D\u52D9",
+  model_not_configured: "\u672A\u8A2D\u5B9A\u6A21\u578B\u670D\u52D9",
+  model_disabled: "\u6C92\u6709\u555F\u7528\u6A21\u578B\u6B63\u6587\uFF0C\u53EA\u63D0\u4F9B\u7CFB\u7D71\u8A08\u7B97\u7D50\u679C"
 };
 const reason = (code) => phase4ReasonLabels[code] ?? code;
 const scopeLabels = { rates_growth: "\u5229\u7387\u3001\u901A\u8139\u53CA\u589E\u9577", fx_flows: "\u7F8E\u5143\u8207\u8CC7\u91D1\u6D41", ai: "\u4EBA\u5DE5\u667A\u80FD\u7522\u696D", crypto: "\u52A0\u5BC6\u5E02\u5834" };
@@ -123,7 +134,7 @@ function researchLines(entry, tools) {
   return [
     {
       key: entry.ticker,
-      label: `${entry.name}\uFF08${entry.ticker}\uFF09`,
+      label: assetLabel(entry),
       value: entry.labels.length ? entry.labels.map((label) => labelNames[label]).join("\u3001") : entry.view === "opportunity" ? "\u503C\u5F97\u6DF1\u5165\u7814\u7A76" : "\u6295\u8CC7\u5047\u8A2D\u8F49\u5F31",
       note: tools.join(
         `\u671F\u672B\u50F9\u683C ${price(entry.price, entry.currency)}`,

@@ -1,3 +1,4 @@
+import { assetLabel } from "./presentPhase2.js";
 import { decimal, multiply, parseDecimal, toFixedText, toText, ZERO } from "./decimal.js";
 const phase3ReasonLabels = {
   fund_composition_missing: "\u6C92\u6709\u622A\u81F3\u5831\u544A\u65E5\u5DF2\u516C\u4F48\u7684\u6210\u5206",
@@ -197,7 +198,7 @@ function buildRiskDetailSections(facts, tools) {
   return [
     ...section("riskUnderlyings", "\u7A7F\u900F\u5F8C\u7684\u5E95\u5C64\u8CC7\u7522", risk.underlyings.slice(0, 30).map((entry) => ({
       key: entry.key,
-      label: entry.opaque === "fund_unknown_part" ? entry.name : `${entry.name}\uFF08${entry.ticker}\uFF09`,
+      label: entry.opaque === "fund_unknown_part" ? entry.name : assetLabel(entry),
       value: money(entry.valueHKD),
       note: join(
         entry.parts.map((part) => `${part.fund === null ? kindLabels[part.kind] : part.kind === "leveraged" ? `\u7D93 ${part.fund} \u6301\u6709\u69D3\u687F\u7522\u54C1` : `\u7D93 ${part.fund}`} ${money(part.valueHKD)}`).join("\u3001"),
@@ -207,13 +208,13 @@ function buildRiskDetailSections(facts, tools) {
     }))),
     ...section("riskFunds", "\u57FA\u91D1\u6210\u5206\u4F86\u6E90", risk.funds.map((fund) => ({
       key: fund.ticker,
-      label: `${fund.name}\uFF08${fund.ticker}\uFF09`,
+      label: assetLabel(fund),
       value: money(fund.valueHKD),
       note: fund.status === "expanded" ? join(`\u6210\u5206\u622A\u81F3 ${fund.asOf}\uFF0C${fund.publishedAt} \u516C\u4F48`, `\u4F86\u6E90\uFF1A${fund.source}`, `\u8986\u84CB ${percent(fund.coveredWeight)}`, `\u672A\u77E5 ${money(fund.unknownHKD)}`) : reasons([fund.reason])
     }))),
     ...sync.flatMap((entry) => section(`stressItems-${entry.id}`, `\u58D3\u529B\u6E2C\u8A66\u660E\u7D30\uFF1A${entry.name}`, [
-      ...entry.items.filter((item) => item.held).map((item, index) => ({ key: `${item.key}-${index}`, label: `${item.name}\uFF08${item.ticker}\uFF09`, value: money(negative(item.lossHKD), true), note: `\u5E02\u503C ${money(item.valueHKD)}\uFF0C\u5047\u8A2D ${percent(item.change)}` })),
-      ...entry.uncovered.map((item, index) => ({ key: `uncovered-${item.key}-${index}`, label: `${item.name}\uFF08${item.ticker}\uFF09`, value: "\u672A\u6DB5\u84CB", note: join(`\u5E02\u503C ${money(item.valueHKD)}`, reasons([item.reason])) }))
+      ...entry.items.filter((item) => item.held).map((item, index) => ({ key: `${item.key}-${index}`, label: assetLabel(item), value: money(negative(item.lossHKD), true), note: `\u5E02\u503C ${money(item.valueHKD)}\uFF0C\u5047\u8A2D ${percent(item.change)}` })),
+      ...entry.uncovered.map((item, index) => ({ key: `uncovered-${item.key}-${index}`, label: assetLabel(item), value: "\u672A\u6DB5\u84CB", note: join(`\u5E02\u503C ${money(item.valueHKD)}`, reasons([item.reason])) }))
     ])),
     ...section("riskLoans", "\u501F\u8CB8\u53CA\u9084\u6B3E", risk.defence.loans.map((loan, index) => ({ key: `loan-${index}`, label: loan.name, value: `${loan.currency} ${loan.principal}`, note: join(loan.dueDate === null ? "\u6C92\u6709\u56FA\u5B9A\u9084\u6B3E\u671F" : `${loan.dueDate} \u5230\u671F`, `\u7D00\u9304\u65E5\u671F ${loan.asOf}`) }))),
     ...section("riskAave", "\u62B5\u62BC\u5E33\u6236", risk.collateral.positions.map((entry) => ({ key: entry.id, label: entry.market, value: factorText(risk.collateral)(entry), note: join(entry.collateralValue === null ? "" : `\u62B5\u62BC\u54C1 USD ${toFixedText(decimal(entry.collateralValue), 2)}`, entry.debtValue === null ? "" : `\u501F\u6B3E USD ${toFixedText(decimal(entry.debtValue), 2)}`, `\u4F86\u6E90\uFF1A${entry.source}`) }))),

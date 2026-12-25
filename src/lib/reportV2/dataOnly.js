@@ -2,11 +2,12 @@ import { buildLimitations, buildReportSections, describeReason, formatRatio } fr
 const typeLabels = { stock: "\u80A1\u7968", etf: "\u57FA\u91D1", bond: "\u50B5\u5238", crypto: "\u52A0\u5BC6\u8CA8\u5E63", cash: "\u73FE\u91D1" };
 function buildDataOnlyReport(facts, narrative) {
   const rejected = narrative?.status === "rejected";
+  const cause = narrative?.problems.length ? narrative.problems.map(describeReason).join("\u3001") : "\u5206\u6790\u6A21\u578B\u672A\u80FD\u53CA\u6642\u56DE\u61C9";
   const limitations = buildLimitations(facts);
   const section = (key) => buildReportSections(facts, "HKD").find((entry) => entry.key === key)?.lines.map((line) => `- ${line.label}\uFF1A${line.value}${line.note ? `\uFF08${line.note}\uFF09` : ""}`) ?? [];
   return [
     "\u3010\u672C\u6708\u4E00\u53E5\u7E3D\u7D50\u3011",
-    rejected ? `\u66AB\u672A\u751F\u6210\uFF1A\u6A21\u578B\u8F38\u51FA\u672A\u80FD\u901A\u904E\u6838\u5C0D\uFF08${narrative.problems.map(describeReason).join("\u3001")}\uFF09\uFF0C\u672C\u5831\u544A\u53EA\u5217\u51FA\u7CFB\u7D71\u8A08\u7B97\u7D50\u679C\uFF0C\u4E0D\u542B\u5224\u8B80\u3002` : "\u5206\u6790\u6A21\u578B\u672A\u80FD\u53CA\u6642\u56DE\u61C9\uFF0C\u672C\u5831\u544A\u53EA\u5217\u51FA\u7CFB\u7D71\u8A08\u7B97\u7D50\u679C\uFF0C\u4E0D\u542B\u5224\u8B80\u3002",
+    rejected ? `\u66AB\u672A\u751F\u6210\uFF1A\u6A21\u578B\u8F38\u51FA\u672A\u80FD\u901A\u904E\u6838\u5C0D\uFF08${cause}\uFF09\uFF0C\u672C\u5831\u544A\u53EA\u5217\u51FA\u7CFB\u7D71\u8A08\u7B97\u7D50\u679C\uFF0C\u4E0D\u542B\u5224\u8B80\u3002` : `${cause}\uFF0C\u672C\u5831\u544A\u53EA\u5217\u51FA\u7CFB\u7D71\u8A08\u7B97\u7D50\u679C\uFF0C\u4E0D\u542B\u5224\u8B80\u3002`,
     "",
     "\u3010\u672C\u6708\u8CC7\u7522\u8B8A\u5316\u6458\u8981\u3011",
     ...section("balances"),

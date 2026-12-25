@@ -3,6 +3,7 @@ import { numeric, reportPortfolioRef } from "./reportV2Shared.js";
 import { classifyEvidence, evidenceId, EVIDENCE_QUERY_VERSION, MACRO_SCOPES, plainText, publicationRange } from "../src/lib/reportV2/evidence.js";
 import { hongKongDate, parseInstant, shiftDate } from "../src/lib/reportV2/period.js";
 const isMacroEvidenceEnabled = () => process.env.REPORT_V2_MACRO_EVIDENCE === "true";
+const isPaidSearchEnabled = () => process.env.REPORT_V2_PAID_SEARCH === "true";
 class EvidenceSourceError extends Error {
   constructor(kind, message) {
     super(message);
@@ -372,7 +373,7 @@ const searchSource = (search = geminiSearch, page = readPage) => ({
   }
 });
 function publicEvidenceSources(db) {
-  return [fredSource("rates_growth"), fredSource("fx_flows"), aiCycleSource(db), vintageSource, ...process.env.GEMINI_API_KEY?.trim() || process.env.GOOGLE_API_KEY?.trim() ? [searchSource()] : []];
+  return [fredSource("rates_growth"), fredSource("fx_flows"), aiCycleSource(db), vintageSource, ...isPaidSearchEnabled() && (process.env.GEMINI_API_KEY?.trim() || process.env.GOOGLE_API_KEY?.trim()) ? [searchSource()] : []];
 }
 export {
   EvidenceSourceError,
@@ -380,6 +381,7 @@ export {
   VINTAGE_SERIES,
   collectEvidence,
   isMacroEvidenceEnabled,
+  isPaidSearchEnabled,
   parseVintages,
   publicEvidenceSources,
   readEvidence,

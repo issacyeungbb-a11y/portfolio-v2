@@ -286,6 +286,10 @@ function valueSnapshot(snapshot, boundaryMs, label) {
     const problem = fxTimeProblem(fxAsOf[currency], boundaryMs);
     if (problem) alignmentReasons.push(problem);
   }
+  if (snapshot.fxSource === "default" && rows.some((entry) => entry.currency !== "HKD" && entry.local !== ZERO)) {
+    alignmentReasons.push("fx_not_market");
+    issue("fx_not_market", "fx", "review", "\u62CD\u651D\u6642\u672A\u80FD\u53D6\u5F97\u5E02\u5834\u532F\u7387\uFF0C\u5916\u5E63\u8CC7\u7522\u4EE5\u5167\u7F6E\u56FA\u5B9A\u532F\u7387\u63DB\u7B97\uFF0C\u6E2F\u5143\u91D1\u984D\u53EA\u5C6C\u4F30\u7B97\u3002");
+  }
   if (valuationMs !== null && hongKongDate(valuationMs) !== snapshot.date) {
     alignmentReasons.push("snapshot_date_conflict");
     issue("snapshot_date_conflict", "period", "blocking", `\u5FEB\u7167\u65E5\u671F\uFF08${snapshot.date}\uFF09\u8207\u5BE6\u969B\u4F30\u503C\u6642\u9593\uFF08${toHongKongIso(valuationMs)}\uFF09\u4E0D\u7B26\u3002`);

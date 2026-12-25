@@ -1,4 +1,5 @@
 import { decimal, multiply, parseDecimal, toFixedText } from "./decimal.js";
+const assetLabel = ({ name, ticker }) => name === ticker || !ticker ? name : `${name}\uFF08${ticker}\uFF09`;
 const phase2ReasonLabels = {
   quantity_mismatch: "\u6210\u4EA4\u7D00\u9304\u8207\u5169\u7AEF\u6301\u6709\u6578\u91CF\u4E0D\u7B26",
   sold_more_than_held: "\u8CE3\u51FA\u6578\u91CF\u591A\u65BC\u5DF2\u77E5\u6301\u6709\u6578\u91CF",
@@ -210,7 +211,7 @@ function buildAssetLines(facts, tools) {
   const { money, reasons, join } = tools;
   return [{ key: "attributionAssets", title: "\u5404\u9805\u8CC7\u7522\u640D\u76CA\u660E\u7D30", lines: attribution.assets.map((asset) => ({
     key: asset.key,
-    label: `${asset.name}\uFF08${asset.ticker}\uFF09`,
+    label: assetLabel(asset),
     value: asset.level === "full" ? money(asset.resultHKD, true) : asset.level === "provisional" ? "\u672A\u6838\u5BE6" : "\u4E0D\u63D0\u4F9B",
     note: join(
       statusLabels[asset.status],
@@ -258,6 +259,7 @@ function buildDecisionSections(facts, tools) {
   return sections;
 }
 export {
+  assetLabel,
   assetStatusLabel,
   buildAssetLines,
   buildDecisionSections,

@@ -3,6 +3,7 @@ import type { ActionStatus, AttemptOutcome, EvidenceItem, MacroScope, ReportV2Na
 import type { ReportSettingsView } from '../../types/reportV2Settings';
 import type { ReportV2Line, ReportV2Section } from './present';
 import type { PresentTools } from './presentPhase2';
+import { assetLabel } from './presentPhase2.js';
 import { decimal, multiply, parseDecimal, roundTo, toFixedText, toText } from './decimal.js';
 import { parseInstant, toHongKongIso } from './period.js';
 
@@ -16,6 +17,8 @@ export const phase4ReasonLabels: Record<string, string> = {
   invalid_structure: '結構不符', unknown_fact: '引用不存在的事實編號', fact_not_listed: '事實編號沒有列明', unknown_evidence: '引用不存在的證據', evidence_after_cutoff: '引用截止後才公佈的資料', evidence_not_listed: '證據編號沒有列明', unapproved_number: '自行填寫數字',
   unverified_result: '損益未核實卻作盈虧判斷', unavailable_benchmark: '沒有基準差距卻作比較', contradicts_fact: '說法與系統數字相反', contradicts_status: '說法與系統狀態矛盾', threshold_rewritten: '改寫已核准門檻', trading_instruction: '含有交易指令',
   macro_without_evidence: '沒有證據的市場歸因', observation_without_support: '觀察沒有事實或證據支持', fact_purpose_mismatch: '數值用途與敘述不符', evidence_mismatch: '證據內容與結論不符', level_without_threshold: '沒有已觸發的警戒線卻判定偏高', claim_not_verifiable: '說法不在可核實的範圍', model_timeout: '模型回應逾時', model_failed: '模型未能完成回應',
+  model_quota: '模型額度不足或已達使用上限', model_busy: '模型服務繁忙或暫時中斷', model_auth: '模型存取憑證無效或沒有權限', model_request_rejected: '模型不接受這次請求', model_refused: '模型拒絕回答',
+  model_empty: '模型沒有回傳內容', model_incomplete: '模型回應未完成', model_unreachable: '未能連接模型服務', model_not_configured: '未設定模型服務', model_disabled: '沒有啟用模型正文，只提供系統計算結果',
 };
 const reason = (code: string) => phase4ReasonLabels[code] ?? code;
 export const scopeLabels: Record<MacroScope, string> = { rates_growth: '利率、通脹及增長', fx_flows: '美元與資金流', ai: '人工智能產業', crypto: '加密市場' };
@@ -70,7 +73,7 @@ function actionLine(entry: TrackedAction, index: number, tools: PresentTools): R
 function researchLines(entry: ResearchResult, tools: PresentTools): ReportV2Line[] {
   const { record } = entry;
   return [
-    { key: entry.ticker, label: `${entry.name}（${entry.ticker}）`, value: entry.labels.length ? entry.labels.map((label) => labelNames[label]).join('、') : entry.view === 'opportunity' ? '值得深入研究' : '投資假設轉弱',
+    { key: entry.ticker, label: assetLabel(entry), value: entry.labels.length ? entry.labels.map((label) => labelNames[label]).join('、') : entry.view === 'opportunity' ? '值得深入研究' : '投資假設轉弱',
       note: tools.join(`期末價格 ${price(entry.price, entry.currency)}`, `持倉 ${tools.money(entry.valueHKD)}`, `${record.basis === 'network_value' ? '最新資料' : '最新財報'} ${record.report.period}，${time(record.report.publishedAt)} 公佈，證據 ${entry.evidenceId}`,
         `核心指標 ${record.metrics.map((metric) => `${metric.name} ${amount(metric.value, metric.unit)}${metric.previous === null ? '' : `（前值 ${amount(metric.previous, metric.unit)}）`}`).join('、')}`,
         `估值方法：${researchBasisLabels[record.basis]}`, entry.perUnit === null ? '' : `每股基礎 ${price(entry.perUnit, entry.currency)}`) },

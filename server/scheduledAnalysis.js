@@ -5,6 +5,7 @@ import {
   getAnalyzePortfolioErrorResponse,
   runPortfolioAnalysisRequest
 } from "./analyzePortfolio.js";
+import { MODEL_FAILURE_TEXT, modelFailureOf } from "./modelService.js";
 import {
   compareSnapshots,
   selectRecentDistinctMonthlySnapshots,
@@ -55,8 +56,7 @@ function resolveScheduledModelProvider(model) {
   return model.startsWith("claude-") ? "anthropic" : "google";
 }
 function isAbortTimeoutError(error) {
-  if (!(error instanceof Error)) return false;
-  return /abort|timeout|aborted/i.test(`${error.name} ${error.message}`);
+  return modelFailureOf(error) === "model_timeout";
 }
 function formatHKD(value) {
   return `${value.toLocaleString("en-HK", {
@@ -76,10 +76,11 @@ function buildScheduledAnalysisTimeoutFallback(request, params) {
   });
   const assetTypeLines = request.allocationsByType.slice(0, 8).map((item) => `- ${item.assetType}\uFF1A${item.percentage.toFixed(1)}%\uFF0C${formatHKD(item.totalValueHKD)}`);
   const currencyLines = request.allocationsByCurrency.slice(0, 8).map((item) => `- ${item.currency}\uFF1A${item.percentage.toFixed(1)}%\uFF0C${formatHKD(item.totalValueHKD)}`);
-  const errorMessage = params.error instanceof Error ? params.error.message : "model_timeout";
+  const reason = modelFailureOf(params.error) ?? "model_timeout";
+  const failure = reason === "model_timeout" ? "\u5206\u6790\u6A21\u578B\u4ECA\u6B21\u56DE\u61C9\u8D85\u6642" : MODEL_FAILURE_TEXT[reason];
   const answer = [
     `\u3010${params.title}\u3011`,
-    "\u4E00\u53E5\u8A71\u7D50\u8AD6\uFF1A\u5206\u6790\u6A21\u578B\u4ECA\u6B21\u56DE\u61C9\u8D85\u6642\uFF0C\u7CFB\u7D71\u5DF2\u5148\u7528\u5DF2\u540C\u6B65\u6301\u5009\u3001\u914D\u7F6E\u8207\u5FEB\u7167\u8CC7\u6599\u751F\u6210\u53EF\u7528\u7248\u672C\uFF0C\u907F\u514D\u5831\u544A\u5B8C\u5168\u5931\u6557\u3002",
+    `\u4E00\u53E5\u8A71\u7D50\u8AD6\uFF1A${failure}\uFF0C\u7CFB\u7D71\u5DF2\u5148\u7528\u5DF2\u540C\u6B65\u6301\u5009\u3001\u914D\u7F6E\u8207\u5FEB\u7167\u8CC7\u6599\u751F\u6210\u53EF\u7528\u7248\u672C\uFF0C\u907F\u514D\u5831\u544A\u5B8C\u5168\u5931\u6557\u3002`,
     "",
     "\u3010\u8CC7\u7522\u6982\u6CC1\u3011",
     `- \u7E3D\u5E02\u503C\uFF1A\u7D04 ${formatHKD(totalValueHKD)}`,
@@ -121,7 +122,7 @@ function buildScheduledAnalysisTimeoutFallback(request, params) {
       topHoldings[0] ? `\u6700\u5927\u6301\u5009 ${topHoldings[0].ticker}` : ""
     ].filter(Boolean),
     uncertainty: [
-      `\u5206\u6790\u6A21\u578B\u56DE\u61C9\u8D85\u6642\uFF0C\u5DF2\u6539\u7528\u6301\u5009\u8CC7\u6599\u751F\u6210\u81E8\u6642\u6708\u5831\u3002\u539F\u59CB\u932F\u8AA4\uFF1A${errorMessage}`,
+      `${reason === "model_timeout" ? "\u5206\u6790\u6A21\u578B\u56DE\u61C9\u8D85\u6642" : failure}\uFF0C\u5DF2\u6539\u7528\u6301\u5009\u8CC7\u6599\u751F\u6210\u7C21\u5316\u5831\u544A\u3002`,
       "\u6B64\u7248\u672C\u672A\u5B8C\u6210\u6A21\u578B\u6DF1\u5EA6\u63A8\u7406\uFF1B\u5982\u9700\u8981\u5B8C\u6574\u5B8F\u89C0\u9023\u7D50\uFF0C\u53EF\u7A0D\u5F8C\u91CD\u65B0\u751F\u6210\u3002"
     ],
     suggestedActions: ["\u7A0D\u5F8C\u91CD\u65B0\u751F\u6210\u5B8C\u6574\u6708\u5831\u3002", "\u5148\u6AA2\u67E5\u4E3B\u8981\u6301\u5009\u3001\u8CC7\u7522\u985E\u5225\u8207\u5E63\u5225\u96C6\u4E2D\u5EA6\u3002"],
@@ -224,6 +225,11 @@ async function resolveMonthlyAnalysisSessionTarget(params) {
   }
   return { docId: `${docId}-v2`, collisionWithLegacy: true };
 }
+async function hasCompleteReport(collection, docId) {
+  const data = (await getFirebaseAdminDb().collection(SHARED_PORTFOLIO_COLLECTION).doc(SHARED_PORTFOLIO_DOC_ID).collection(collection).doc(docId).get()).data();
+  return Boolean(data && (data.result || data.report) && data.isTimeoutFallback !== true);
+}
+const comparisonInstruments = (comparisons) => comparisons.flatMap((comparison) => (comparison?.holdingChanges ?? []).map(({ ticker, name }) => ({ ticker, name })));
 async function hasExistingMonthlyAnalysis(params) {
   const db = getFirebaseAdminDb();
   const monthlyDoc = await db.collection(SHARED_PORTFOLIO_COLLECTION).doc(SHARED_PORTFOLIO_DOC_ID).collection("analysisSessions").doc(params.sessionDocId).get();
@@ -1303,11 +1309,16 @@ async function runScheduledCategoryAnalysis(params) {
     response = await runPortfolioAnalysisRequest(request, {
       delivery: params.delivery ?? "scheduled",
       maxTokens: params.maxTokens,
+      relatedInstruments: params.relatedInstruments,
       modelTimeoutMs: Math.max(1, Math.min(SCHEDULED_MODEL_TIMEOUT_MS, (params.deadline ?? Infinity) - Date.now() - 1e4))
     });
   } catch (error) {
-    if (!isAbortTimeoutError(error)) {
+    const reason = modelFailureOf(error);
+    if (!reason) {
       throw error;
+    }
+    if (await params.hasCompleteReport?.()) {
+      throw new ScheduledAnalysisError(`${MODEL_FAILURE_TEXT[reason]}\u3002\u539F\u6709\u5B8C\u6574\u5831\u544A\u4FDD\u7559\u4E0D\u8B8A\uFF0C\u8ACB\u7A0D\u5F8C\u91CD\u65B0\u751F\u6210\u3002`, 503);
     }
     response = buildScheduledAnalysisTimeoutFallback(request, {
       title: params.title,
@@ -1395,7 +1406,9 @@ async function runMonthlyAssetAnalysis(options = {}) {
     deadline,
     assets,
     snapshotHashOverride: currentSnapshotHash,
-    delivery: options.delivery ?? "scheduled"
+    delivery: options.delivery ?? "scheduled",
+    relatedInstruments: comparisonInstruments([comparison]),
+    hasCompleteReport: () => hasCompleteReport("analysisSessions", monthlySessionTarget.docId)
   });
   const reportFactsPayload = buildReportFactsPayload({
     reportType: "monthly",
@@ -1467,7 +1480,7 @@ async function runManualMonthlyAssetAnalysis(generationJobId) {
   return {
     ...result,
     route: MONTHLY_ROUTE,
-    message: typeof result.message === "string" ? result.message : result.isTimeoutFallback ? "\u6A21\u578B\u56DE\u61C9\u903E\u6642\uFF0C\u5DF2\u5132\u5B58\u7C21\u5316\u6708\u5831\uFF1B\u53EF\u7A0D\u5F8C\u91CD\u65B0\u751F\u6210\u5B8C\u6574\u5831\u544A\u3002" : result.replacedExisting ? "\u5DF2\u91CD\u65B0\u751F\u6210\u4E26\u8986\u84CB\u672C\u6708\u6BCF\u6708\u8CC7\u7522\u5206\u6790\u3002" : "\u5DF2\u5B8C\u6210\u6BCF\u6708\u8CC7\u7522\u5206\u6790\u3002"
+    message: typeof result.message === "string" ? result.message : result.isTimeoutFallback ? "\u5206\u6790\u6A21\u578B\u672A\u80FD\u5B8C\u6210\u56DE\u61C9\uFF0C\u5DF2\u5132\u5B58\u7C21\u5316\u6708\u5831\uFF08\u539F\u56E0\u898B\u5831\u544A\u5167\u6587\uFF09\uFF1B\u53EF\u7A0D\u5F8C\u91CD\u65B0\u751F\u6210\u5B8C\u6574\u5831\u544A\u3002" : result.replacedExisting ? "\u5DF2\u91CD\u65B0\u751F\u6210\u4E26\u8986\u84CB\u672C\u6708\u6BCF\u6708\u8CC7\u7522\u5206\u6790\u3002" : "\u5DF2\u5B8C\u6210\u6BCF\u6708\u8CC7\u7522\u5206\u6790\u3002"
   };
 }
 async function runQuarterlyAssetReport(generationJobId) {
@@ -1537,7 +1550,9 @@ async function runQuarterlyAssetReport(generationJobId) {
     deadline,
     assets,
     snapshotHashOverride: currentSnapshotHash,
-    delivery: "manual"
+    delivery: "manual",
+    relatedInstruments: comparisonInstruments([currentComparison, ...trendComparisons]),
+    hasCompleteReport: () => hasCompleteReport("quarterlyReports", getQuarterlyReportDocId(quarter))
   });
   const reportFactsPayload = buildReportFactsPayload({
     reportType: "quarterly",
@@ -1608,7 +1623,7 @@ async function runManualQuarterlyAssetReport(options = {}) {
   return {
     ...result,
     route: QUARTERLY_ROUTE,
-    message: result.isTimeoutFallback ? "\u6A21\u578B\u56DE\u61C9\u903E\u6642\uFF0C\u5DF2\u5132\u5B58\u7C21\u5316\u5B63\u5831\uFF1B\u53EF\u91CD\u65B0\u751F\u6210\u5B8C\u6574\u5831\u544A\u3002" : options.overwriteExisting ? "\u5DF2\u91CD\u65B0\u751F\u6210\u4E26\u8986\u84CB\u5B63\u5EA6\u5831\u544A\u3002" : "\u5DF2\u5B8C\u6210\u5B63\u5EA6\u5831\u544A\u3002"
+    message: result.isTimeoutFallback ? "\u5206\u6790\u6A21\u578B\u672A\u80FD\u5B8C\u6210\u56DE\u61C9\uFF0C\u5DF2\u5132\u5B58\u7C21\u5316\u5B63\u5831\uFF08\u539F\u56E0\u898B\u5831\u544A\u5167\u6587\uFF09\uFF1B\u53EF\u91CD\u65B0\u751F\u6210\u5B8C\u6574\u5831\u544A\u3002" : options.overwriteExisting ? "\u5DF2\u91CD\u65B0\u751F\u6210\u4E26\u8986\u84CB\u5B63\u5EA6\u5831\u544A\u3002" : "\u5DF2\u5B8C\u6210\u5B63\u5EA6\u5831\u544A\u3002"
   };
 }
 function getScheduledAnalysisErrorResponse(error, route) {

@@ -4,6 +4,7 @@ import type {
 } from '../../types/reportV2Phase3';
 import type { ReportV2Section } from './present';
 import type { PresentTools } from './presentPhase2';
+import { assetLabel } from './presentPhase2.js';
 import { decimal, multiply, parseDecimal, toFixedText, toText, ZERO } from './decimal.js';
 
 /** 第三階段的顯示文字。畫面、複製及模型輸入共用。 */
@@ -159,14 +160,14 @@ export function buildRiskDetailSections(facts: ReportFactsV2, tools: PresentTool
   const section = (key: string, title: string, lines: ReportV2Section['lines']): ReportV2Section[] => (lines.length ? [{ key, title, lines }] : []);
   const sync = stress.scenarios.filter((entry) => entry.status === 'available' && (entry.origin === 'user' || entry.shocks.length > 1));
   return [
-    ...section('riskUnderlyings', '穿透後的底層資產', risk.underlyings.slice(0, 30).map((entry) => ({ key: entry.key, label: entry.opaque === 'fund_unknown_part' ? entry.name : `${entry.name}（${entry.ticker}）`, value: money(entry.valueHKD),
+    ...section('riskUnderlyings', '穿透後的底層資產', risk.underlyings.slice(0, 30).map((entry) => ({ key: entry.key, label: entry.opaque === 'fund_unknown_part' ? entry.name : assetLabel(entry), value: money(entry.valueHKD),
       note: join(entry.parts.map((part) => `${part.fund === null ? kindLabels[part.kind] : part.kind === 'leveraged' ? `經 ${part.fund} 持有槓桿產品` : `經 ${part.fund}`} ${money(part.valueHKD)}`).join('、'),
         entry.themes.map((theme) => themeLabels[theme]).join('、') || (entry.classified ? '' : '未分類'), entry.opaque && entry.opaque !== 'leveraged' ? reasons([entry.opaque]) : '') }))),
-    ...section('riskFunds', '基金成分來源', risk.funds.map((fund) => ({ key: fund.ticker, label: `${fund.name}（${fund.ticker}）`, value: money(fund.valueHKD),
+    ...section('riskFunds', '基金成分來源', risk.funds.map((fund) => ({ key: fund.ticker, label: assetLabel(fund), value: money(fund.valueHKD),
       note: fund.status === 'expanded' ? join(`成分截至 ${fund.asOf}，${fund.publishedAt} 公佈`, `來源：${fund.source}`, `覆蓋 ${percent(fund.coveredWeight)}`, `未知 ${money(fund.unknownHKD)}`) : reasons([fund.reason!]) }))),
     ...sync.flatMap((entry) => section(`stressItems-${entry.id}`, `壓力測試明細：${entry.name}`, [
-      ...entry.items.filter((item) => item.held).map((item, index) => ({ key: `${item.key}-${index}`, label: `${item.name}（${item.ticker}）`, value: money(negative(item.lossHKD), true), note: `市值 ${money(item.valueHKD)}，假設 ${percent(item.change)}` })),
-      ...entry.uncovered.map((item, index) => ({ key: `uncovered-${item.key}-${index}`, label: `${item.name}（${item.ticker}）`, value: '未涵蓋', note: join(`市值 ${money(item.valueHKD)}`, reasons([item.reason])) })),
+      ...entry.items.filter((item) => item.held).map((item, index) => ({ key: `${item.key}-${index}`, label: assetLabel(item), value: money(negative(item.lossHKD), true), note: `市值 ${money(item.valueHKD)}，假設 ${percent(item.change)}` })),
+      ...entry.uncovered.map((item, index) => ({ key: `uncovered-${item.key}-${index}`, label: assetLabel(item), value: '未涵蓋', note: join(`市值 ${money(item.valueHKD)}`, reasons([item.reason])) })),
     ])),
     ...section('riskLoans', '借貸及還款', risk.defence.loans.map((loan, index) => ({ key: `loan-${index}`, label: loan.name, value: `${loan.currency} ${loan.principal}`, note: join(loan.dueDate === null ? '沒有固定還款期' : `${loan.dueDate} 到期`, `紀錄日期 ${loan.asOf}`) }))),
     ...section('riskAave', '抵押帳戶', risk.collateral.positions.map((entry) => ({ key: entry.id, label: entry.market, value: factorText(risk.collateral)(entry), note: join(entry.collateralValue === null ? '' : `抵押品 USD ${toFixedText(decimal(entry.collateralValue), 2)}`, entry.debtValue === null ? '' : `借款 USD ${toFixedText(decimal(entry.debtValue), 2)}`, `來源：${entry.source}`) }))),

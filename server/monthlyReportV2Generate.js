@@ -1,4 +1,5 @@
 import { getFirebaseAdminDb } from "./firebaseAdmin.js";
+import { CLAUDE_ANALYZE_MODEL } from "./analysisModels.js";
 import { runPortfolioAnalysisRequest } from "./analyzePortfolio.js";
 import {
   loadMonthlyFactsInput,
@@ -16,15 +17,15 @@ import {
   buildAnalysisSessionWritePayload,
   buildReportDataQualitySummary,
   buildReportFactsPayload,
-  getScheduledAnalysisModel,
-  isAbortTimeoutError,
   normalizeSnapshotDocument,
   readAnalysisPromptSettings,
   REPORT_TEXT_FORMAT_RULES,
   sanitizeForFirestore,
   SCHEDULED_MODEL_TIMEOUT_MS
 } from "./scheduledAnalysis.js";
-import { readListingEvidence } from "./publicListing.js";
+import { buildModelFacts } from "./modelFacts.js";
+import { modelFailureOf } from "./modelService.js";
+import { readListingEvidence, readNamedListings } from "./publicListing.js";
 import { isMarketDataEnabled, refreshMarketData } from "./reportV2MarketData.js";
 import { isMacroEvidenceEnabled, refreshEvidence } from "./reportV2Evidence.js";
 import { approveSearchTargets, selectSearchSecurities } from "./searchPrivacy.js";
@@ -38,7 +39,7 @@ import { buildChanges } from "../src/lib/reportV2/revisionDiff.js";
 import { buildAssetSections, buildLimitations, buildReportSections, describeReason, formatRatio, presentHKD } from "../src/lib/reportV2/present.js";
 import { parseDecimal, toNumber, ZERO } from "../src/lib/reportV2/decimal.js";
 import { convertStrict, normalizeFxRates } from "../src/lib/reportV2/valuation.js";
-const REPORT_V2_PROMPT_VERSION = "2026-12-phase5-1";
+const REPORT_V2_PROMPT_VERSION = "2026-12-launch-1";
 const MODEL_BUDGET_MS = 27e4;
 const MIN_RETRY_MS = 3e4;
 const MAX_ROUNDS = 2;
@@ -120,7 +121,7 @@ function buildStructuredQuestion(facts, background) {
     "\u8F38\u51FA\u683C\u5F0F\uFF1A\u53EA\u8F38\u51FA\u4E00\u500B JSON \u7269\u4EF6\uFF0C\u4E0D\u8981\u52A0\u5165\u5176\u4ED6\u6587\u5B57\u6216\u4EE3\u78BC\u570D\u6B04\u3002\u5FC5\u9808\u525B\u597D\u6709\u4EE5\u4E0B\u4E94\u500B\u6B04\u4F4D\uFF0C\u6BCF\u500B\u6B04\u4F4D\u70BA\u7269\u4EF6\u9663\u5217\uFF1A",
     ...NARRATIVE_FIELDS.map(({ field, title, min, max }) => `- ${field}\uFF1A${title}\uFF0C${min === max ? `\u525B\u597D ${max}` : `${min} \u81F3 ${max}`} \u9805`),
     "\u6BCF\u500B\u7269\u4EF6\u525B\u597D\u6709 text\uFF08\u6587\u5B57\uFF09\u3001factIds\uFF08\u4E8B\u5BE6\u7DE8\u865F\u9663\u5217\uFF09\u53CA evidenceIds\uFF08\u8B49\u64DA\u7DE8\u865F\u9663\u5217\uFF09\u4E09\u500B\u6B04\u4F4D\uFF0C\u4E0D\u53EF\u52A0\u5165\u5176\u4ED6\u6B04\u4F4D\u3002",
-    "\u6BCF\u500B\u6578\u503C\u5747\u9808\u5F15\u7528\u4E8B\u5BE6\u7DE8\u865F\uFF0C\u4E26\u628A\u8A72\u7DE8\u865F\u5217\u5165 factIds\u3002\u5099\u8A3B\u540C\u6A23\u53EF\u7528\u5176\u7DE8\u865F\u5F15\u7528\u3002text \u5167\u4E0D\u53EF\u81EA\u884C\u5BEB\u51FA\u4EFB\u4F55\u963F\u62C9\u4F2F\u6578\u5B57\u3001\u767E\u5206\u6BD4\u3001\u91D1\u984D\u3001\u65E5\u671F\u6216\u4E2D\u6587\u6578\u91CF\uFF1B\u53EA\u6709\u6301\u5009\u4EE3\u865F\u53CA\u540D\u7A31\u53EF\u7167\u5BEB\u3002",
+    "\u6BCF\u500B\u6578\u503C\u5747\u9808\u5F15\u7528\u4E8B\u5BE6\u7DE8\u865F\uFF0C\u4E26\u628A\u8A72\u7DE8\u865F\u5217\u5165 factIds\u3002\u5099\u8A3B\u540C\u6A23\u53EF\u7528\u5176\u7DE8\u865F\u5F15\u7528\u3002text \u5167\u4E0D\u53EF\u81EA\u884C\u5BEB\u51FA\u4EFB\u4F55\u963F\u62C9\u4F2F\u6578\u5B57\u3001\u767E\u5206\u6BD4\u3001\u91D1\u984D\u3001\u65E5\u671F\u6216\u4E2D\u6587\u6578\u91CF\uFF1B\u53EA\u6709\u6301\u5009\u4EE3\u865F\u53CA\u300C\u533F\u540D\u8B49\u5238A\u300D\u4E00\u985E\u6A19\u793A\u53EF\u7167\u5BEB\uFF1B\u6A19\u793A\u9808\u7167\u9304\uFF0C\u4E0D\u53EF\u731C\u6E2C\u6240\u6307\u7684\u8CC7\u7522\u3002",
     "\u5F15\u7528\u5B8F\u89C0\u6216\u516C\u53F8\u8CC7\u6599\u6642\uFF0C\u9808\u628A\u300C\u8B49\u64DA E-\u300D\u958B\u982D\u7684\u7DE8\u865F\u5217\u5165 evidenceIds\u3002\u6BCF\u9805 text \u4E0D\u8D85\u904E 150 \u5B57\uFF0C\u4E0D\u4F7F\u7528\u3010\u3011\u3001\u9023\u7D50\u6216 Markdown\u3002",
     "\u7DE8\u865F\u3001\u672A\u6838\u51C6\u6578\u5B57\u3001\u8B49\u64DA\u3001\u72C0\u614B\u6216\u7D50\u69CB\u6709\u4EFB\u4F55\u932F\u8AA4\uFF0C\u6574\u4EFD\u8F38\u51FA\u90FD\u4E0D\u7372\u63A1\u7528\u3002",
     "",
@@ -195,7 +196,8 @@ function buildRequest(snapshot, question, background, inputDigest) {
     category: "asset_analysis",
     analysisQuestion: question,
     analysisBackground: background,
-    analysisModel: getScheduledAnalysisModel(),
+    // 固定使用已批准的模型；沒有設定服務時存數據版，不會改用其他供應商。
+    analysisModel: CLAUDE_ANALYZE_MODEL,
     snapshotHashOverride: inputDigest
   });
   const rates = normalizeFxRates(snapshot.fxRates);
@@ -231,15 +233,17 @@ function strictSnapshot(snapshot, fxRates) {
   });
   return { ...snapshot, holdings, totalValueHKD: holdings.reduce((value, holding) => value + holding.marketValueHKD, 0) };
 }
-function reusable(revisions, inputs) {
+const isModelNarrativeEnabled = () => process.env.REPORT_V2_MODEL_NARRATIVE === "true";
+const modelSkipReason = (dependencies) => dependencies.analyze ? null : !isModelNarrativeEnabled() ? "model_disabled" : !process.env.ANTHROPIC_API_KEY?.trim() ? "model_not_configured" : null;
+function reusable(revisions, inputs, dataOnly = false) {
   const latest = revisions.at(-1);
-  return latest && latest.inputDigest === inputs.inputDigest && latest.contextDigest === inputs.contextDigest && !latest.isTimeoutFallback ? latest : void 0;
+  return latest && latest.inputDigest === inputs.inputDigest && latest.contextDigest === inputs.contextDigest && (dataOnly || !latest.isTimeoutFallback) ? latest : void 0;
 }
 function buildSearchTargets(facts, listings = []) {
   const targets = selectSearchSecurities(facts.holdings.map(({ ticker, assetType, currency }) => ({ symbol: ticker, assetType, currency })), listings).map((entry) => ({ ...entry, currency: "HKD", quantity: 0, currentPrice: 0 }));
   return approveSearchTargets(targets);
 }
-async function writeNarrative(facts, request, options) {
+async function writeNarrative(facts, model, request, options) {
   const { now, deadline } = options;
   const finish = (response, answer) => ({ ...response, analysisQuestion: request.analysisQuestion ?? "", answer: facts.performance.investmentResultHKD === null ? `${answer.trim()}
 
@@ -252,7 +256,7 @@ ${NO_RESULT_NOTICE}` : answer });
       mode: "live",
       cacheKey: request.cacheKey,
       category: "asset_analysis",
-      provider: "anthropic",
+      provider: request.analysisModel.startsWith("claude-") ? "anthropic" : "google",
       model: request.analysisModel,
       snapshotHash: request.snapshotHash,
       analysisQuestion: request.analysisQuestion ?? "",
@@ -263,6 +267,7 @@ ${NO_RESULT_NOTICE}` : answer });
       isTimeoutFallback: true
     }
   });
+  if (options.skip) return fallback({ status: "failed", attempts: 0, problems: [options.skip], content: null });
   let problems = [];
   let clauses = [];
   for (let attempt = 1; attempt <= 2; attempt += 1) {
@@ -275,21 +280,27 @@ ${NO_RESULT_NOTICE}` : answer });
       response = await (options.analyze ?? runPortfolioAnalysisRequest)({ ...request, analysisQuestion: question }, {
         delivery: "manual",
         maxTokens: 12e3,
+        alreadyDeidentified: true,
         systemPrompt: REPORT_V2_FIXED_INSTRUCTIONS,
         modelTimeoutMs: Math.max(1, Math.min(SCHEDULED_MODEL_TIMEOUT_MS, deadline - now() - 1e4))
       });
     } catch (error) {
-      if (!isAbortTimeoutError(error)) throw error;
-      return fallback({ status: "timeout", attempts: attempt, problems: ["model_timeout"], content: null });
+      const reason = modelFailureOf(error);
+      if (!reason) throw error;
+      return fallback({ status: reason === "model_timeout" ? "timeout" : "failed", attempts: attempt, problems: [reason], content: null });
     }
     if (options.analyze && !/[{}0-9０-９%％]/.test(response.answer)) return { response: finish(response, response.answer), narrative: { status: "plain", attempts: attempt, problems: [], content: null } };
-    const checked = validateNarrative(response.answer, facts);
-    if (checked.ok) return { response: finish(response, renderNarrative(checked.narrative, facts, "HKD")), narrative: { status: "validated", attempts: attempt, problems, content: checked.narrative } };
+    const checked = validateNarrative(model.identity.scrub(response.answer), model.facts);
+    if (checked.ok) {
+      const content = model.restore(checked.narrative);
+      return { response: finish(response, renderNarrative(content, facts, "HKD")), narrative: { status: "validated", attempts: attempt, problems, content } };
+    }
     problems = "problems" in checked ? checked.problems : [];
     clauses = "problems" in checked ? checked.clauses ?? [] : [];
   }
   return fallback({ status: "rejected", attempts: 2, problems, content: null });
 }
+const revisionCounter = (db, monthKey) => reportPortfolioRef(db).collection("analysisSettings").doc(`report-v2-revisions-${monthKey}`);
 const STALE_MESSAGE = "\u6708\u5831\u751F\u6210\u671F\u9593\uFF0C\u8CC7\u6599\u3001\u8A2D\u5B9A\u6216\u6838\u5C0D\u7D50\u679C\u5DF2\u66F4\u65B0\u3002\u904E\u6642\u7684\u5DE5\u4F5C\u5DF2\u505C\u6B62\uFF0C\u6C92\u6709\u4FDD\u5B58\uFF1B\u539F\u6709\u6708\u5831\u4FDD\u7559\u4E0D\u8B8A\uFF0C\u8ACB\u91CD\u65B0\u751F\u6210\u3002";
 async function runMonthlyReportV2(month, generationJobId, dependencies = {}) {
   const db = dependencies.db ?? getFirebaseAdminDb();
@@ -319,18 +330,21 @@ async function generateRevision(monthKey, generationJobId, dependencies, options
   if (!input.closing || !closingDocument) throw new ReportV2Error(`\u672A\u627E\u5230${facts.period.label}\u7684\u671F\u672B\u5FEB\u7167\uFF0C\u672A\u80FD\u751F\u6210\u6708\u5831\u3002`);
   await recordInvalidatedConfirmations(review, facts.flows, { db, now });
   const earlier = toRevisions(await revisionRange(db, monthKey).get());
-  const existing = reusable(earlier, facts.inputs);
+  const skip = modelSkipReason(dependencies);
+  const existing = reusable(earlier, facts.inputs, skip !== null);
   const reuse = (saved2) => ({
     sessionDocId: saved2.id,
-    isTimeoutFallback: false,
+    isTimeoutFallback: saved2.isTimeoutFallback,
     created: false,
     message: `\u8CC7\u6599\u53CA\u6838\u5C0D\u7D50\u679C\u6C92\u6709\u6539\u8B8A\uFF0C\u6CBF\u7528\u7B2C ${saved2.revision} \u7248\u6708\u5831\u3002`
   });
   if (existing) return reuse(existing);
   const settings = await (dependencies.readPromptSettings ?? readAnalysisPromptSettings)();
   const closing = input.closing;
-  const request = buildRequest(closing, buildMonthlyQuestionV2(facts, { summary: "", available: false }, settings.asset_analysis), settings.asset_analysis, facts.inputs.inputDigest);
-  const { response, narrative } = await writeNarrative(facts, request, { analyze: dependencies.analyze, now, deadline });
+  const model = buildModelFacts(facts, await readNamedListings(db));
+  const question = buildMonthlyQuestionV2(model.facts, { summary: "", available: false }, model.identity.scrub(settings.asset_analysis ?? ""));
+  const request = buildRequest(closing, question, settings.asset_analysis, facts.inputs.inputDigest);
+  const { response, narrative } = await writeNarrative(facts, model, request, { analyze: dependencies.analyze, skip, now, deadline });
   const closingSnapshot = strictSnapshot(normalizeSnapshotDocument(closingDocument, closingDocument.id), closing.fxRates);
   const allocationSummary = buildReportAllocationSummaryFromHoldings({
     holdings: closingSnapshot.holdings,
@@ -363,11 +377,13 @@ async function generateRevision(monthKey, generationJobId, dependencies, options
     const current = (await withPhase4(buildMonthlyFactsV2((await loadMonthlyFactsInput(monthKey, { db: reader, now })).input), reader)).inputs;
     if (current.inputDigest !== facts.inputs.inputDigest || current.contextDigest !== facts.inputs.contextDigest) return null;
     const revisions = toRevisions(await transaction.get(revisionRange(db, monthKey)));
-    const duplicate = reusable(revisions, facts.inputs);
+    const duplicate = reusable(revisions, facts.inputs, skip !== null);
     if (duplicate) return reuse(duplicate);
     const last = revisions.at(-1);
-    if (last && last.id !== options.startedFrom && response.isTimeoutFallback === true && last.inputDigest === current.inputDigest && last.contextDigest === current.contextDigest) return { ...reuse(last), isTimeoutFallback: last.isTimeoutFallback };
-    const revision = (last?.revision ?? 0) + 1;
+    if (last && last.id !== options.startedFrom && response.isTimeoutFallback === true && last.inputDigest === current.inputDigest && last.contextDigest === current.contextDigest) return { ...reuse(last), message: `${narrative.status === "rejected" ? "\u6A21\u578B\u8F38\u51FA\u672A\u80FD\u901A\u904E\u6838\u5C0D" : narrative.problems.map(describeReason).join("\u3001")}\uFF1B\u8CC7\u6599\u6C92\u6709\u6539\u8B8A\uFF0C\u6CBF\u7528\u7B2C ${last.revision} \u7248\u6578\u64DA\u7248\u6708\u5831\uFF0C\u53EF\u7A0D\u5F8C\u91CD\u65B0\u751F\u6210\u3002` };
+    const counter = revisionCounter(db, monthKey);
+    const issued = Number((await transaction.get(counter)).data()?.lastRevision ?? 0);
+    const revision = Math.max(Number.isSafeInteger(issued) && issued > 0 ? issued : 0, last?.revision ?? 0) + 1;
     const id = `monthly-${monthKey}-r${String(revision).padStart(4, "0")}`;
     const payload = {
       ...legacy,
@@ -376,6 +392,7 @@ async function generateRevision(monthKey, generationJobId, dependencies, options
       promptVersion: REPORT_V2_PROMPT_VERSION,
       v2: { ...facts, revision, generatedAt: response.generatedAt, narrative, changes: last?.facts ? buildChanges(last.id, last.facts, facts) : null }
     };
+    transaction.set(counter, { monthKey, lastRevision: revision, updatedAt: new Date(now()).toISOString() });
     transaction.create(sessions.doc(id), {
       ...buildAnalysisSessionWritePayload({
         response: { ...response, assetCount: facts.counts.rawRows },
@@ -401,7 +418,7 @@ async function generateRevision(monthKey, generationJobId, dependencies, options
       sessionDocId: id,
       isTimeoutFallback: response.isTimeoutFallback === true,
       created: true,
-      message: response.isTimeoutFallback === true ? `${narrative.status === "rejected" ? "\u6A21\u578B\u8F38\u51FA\u672A\u80FD\u901A\u904E\u6838\u5C0D" : "\u6A21\u578B\u56DE\u61C9\u903E\u6642"}\uFF0C\u5DF2\u5132\u5B58\u53EA\u6709\u6578\u64DA\u7684\u7B2C ${revision} \u7248\u6708\u5831\uFF1B\u53EF\u7A0D\u5F8C\u91CD\u65B0\u751F\u6210\u3002` : `\u5DF2\u5132\u5B58${facts.period.label}\u7B2C ${revision} \u7248\u6708\u5831\uFF0C\u539F\u6709\u7248\u672C\u4FDD\u7559\u4E0D\u8B8A\u3002`
+      message: response.isTimeoutFallback === true ? `${narrative.status === "rejected" ? "\u6A21\u578B\u8F38\u51FA\u672A\u80FD\u901A\u904E\u6838\u5C0D" : narrative.problems.map(describeReason).join("\u3001")}\uFF0C\u5DF2\u5132\u5B58\u53EA\u6709\u6578\u64DA\u7684\u7B2C ${revision} \u7248\u6708\u5831\uFF1B\u53EF\u7A0D\u5F8C\u91CD\u65B0\u751F\u6210\u3002` : `\u5DF2\u5132\u5B58${facts.period.label}\u7B2C ${revision} \u7248\u6708\u5831\uFF0C\u539F\u6709\u7248\u672C\u4FDD\u7559\u4E0D\u8B8A\u3002`
     };
   });
   const attempts = facts.evidence?.attempts ?? [];
@@ -426,5 +443,7 @@ export {
   buildDataOnlyReport,
   buildMonthlyQuestionV2,
   buildSearchTargets,
+  isModelNarrativeEnabled,
+  revisionCounter,
   runMonthlyReportV2
 };
