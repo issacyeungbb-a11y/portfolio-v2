@@ -159,7 +159,10 @@ async function journey(t) {
     const second = await page.context().newPage(); second.on('dialog', (dialog) => dialog.accept());
     const open = async (target) => { await target.goto(`${stack.origin}/analysis`); await chooseMonth(target); await generateButton(target).click(); const confirm = target.getByTestId('regeneration-preview').getByRole('button', { name: '確認並另存新版本' }); await target.getByTestId('regeneration-preview').locator('tbody tr').first().waitFor(); return confirm; };
     const buttons = await Promise.all([page, second].map(open)); await Promise.all(buttons.map((button) => button.click()));
-    await Promise.all([page, second].map((target) => waitSaved(target, /已完成並儲存|已儲存簡化|沿用|正在/))); await page.waitForTimeout(2_500);
+    await Promise.all([page, second].map((target) => waitSaved(target, /月報已完成並儲存|已沿用|沒有改變/)));
+    // 兩個分頁均須完成，資料庫亦不可再有執行中的工作，才核對份數。
+    await Promise.all([page, second].map((target) => target.waitForFunction(() => !document.querySelector('.analysis-generate-strip button').disabled)));
+    assert.equal((await app.collection('monthlyAnalysisJobs').where('status', '==', 'running').get()).size, 0);
     assert.deepEqual((await t.sessions()).map((entry) => entry.id.slice(-5)), ['r0001', 'r0002', 'r0003']); await second.close();
   });
   await step('09', '模型超額時存數據版並標明原因；其後恢復可重新生成', async () => {
