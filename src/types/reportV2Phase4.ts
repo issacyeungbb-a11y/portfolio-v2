@@ -49,6 +49,8 @@ export interface TrackedAction {
   kind: ActionKind;
   /** 首次列出時的原文，其後不改寫。 */
   text: string;
+  /** 按本月有效門檻或現況寫成的文字；與原文相同時不保存。顯示及引用一律經 actionText 讀取。 */
+  currentText?: string;
   firstMonth: string;
   /** 連續未解決的月數，包括本月。 */
   months: number;

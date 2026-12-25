@@ -92,13 +92,18 @@ function evidenceLine(entry, tools) {
     )
   };
 }
+function actionText(entry) {
+  if (entry.currentText !== void 0) return entry.currentText;
+  const split = entry.text.indexOf("\uFF1A");
+  return entry.kind === "rule" && entry.threshold && split > 0 ? `${entry.text.slice(0, split)}\uFF1A${entry.threshold.text}` : entry.text;
+}
 function actionLine(entry, index, tools) {
   const change = entry.thresholdChange;
   return {
     key: entry.id,
     value: actionStatusLabels[entry.status],
     // 使用者自行輸入的文字只在明細顯示，不送往模型。
-    label: entry.kind === "user" ? `\u4F7F\u7528\u8005\u8DDF\u9032\u9805\u76EE ${index + 1}` : entry.text,
+    label: entry.kind === "user" ? `\u4F7F\u7528\u8005\u8DDF\u9032\u9805\u76EE ${index + 1}` : actionText(entry),
     note: tools.join(
       entry.observed === null ? "" : `\u89C0\u5BDF\u503C ${entry.observed}`,
       entry.threshold ? `\u9580\u6ABB ${entry.threshold.text}\uFF0C\u7B2C ${entry.threshold.version} \u7248\uFF0C${entry.threshold.effectiveFrom} \u8D77\u751F\u6548` : "\u6C92\u6709\u5DF2\u6838\u51C6\u9580\u6ABB",
@@ -191,12 +196,13 @@ function buildPhase4Details(facts, tools) {
     ...section("researchExcluded", "\u672A\u5217\u5165\u7684\u7814\u7A76\u7D00\u9304", (research?.excluded ?? []).map((entry, index) => ({ key: `${entry.ticker}-${index}`, label: entry.ticker, value: "\u4E0D\u5217\u5165", note: entry.reasons.map(reason).join("\uFF1B") }))),
     ...section("trackingNotes", "\u8DDF\u9032\u9805\u76EE\u7684\u7406\u7531\u53CA\u8A3B\u660E", (actions?.items ?? []).flatMap((entry, index) => {
       const note = tools.join(
+        actionText(entry) === entry.text ? "" : `\u9996\u6B21\u5217\u51FA\u6642\u539F\u6587\uFF1A${entry.text}`,
         entry.threshold ? `\u9580\u6ABB\u7406\u7531\uFF1A${entry.threshold.reason}` : "",
         entry.thresholdChange ? `\u8B8A\u66F4\u65E5\u671F ${entry.thresholdChange.to.effectiveFrom}` : "",
         entry.release ? `\u89E3\u9664\u689D\u4EF6\uFF1A${entry.release}` : "",
         entry.confirmation ? `\u4F7F\u7528\u8005\u65BC ${time(entry.confirmation.recordedAt)} \u8A3B\u660E${actionStatusLabels[entry.confirmation.status]}\uFF1A${entry.confirmation.outcome}${entry.confirmation.evidence ? `\uFF08\u8B49\u64DA\uFF1A${entry.confirmation.evidence}\uFF09` : ""}` : ""
       );
-      return note || entry.kind === "user" ? [{ key: entry.id, label: entry.kind === "user" ? `\u4F7F\u7528\u8005\u8DDF\u9032\u9805\u76EE ${index + 1}\uFF1A${entry.text}` : entry.text, value: actionStatusLabels[entry.status], note }] : [];
+      return note || entry.kind === "user" ? [{ key: entry.id, label: entry.kind === "user" ? `\u4F7F\u7528\u8005\u8DDF\u9032\u9805\u76EE ${index + 1}\uFF1A${entry.text}` : actionText(entry), value: actionStatusLabels[entry.status], note }] : [];
     })),
     ...section("changes", changes ? `\u8207\u7B2C ${changes.previousRevision} \u7248\u7684\u5DEE\u7570` : "", !changes ? [] : [
       { key: "reason", label: "\u5EFA\u7ACB\u65B0\u7248\u672C\u7684\u539F\u56E0", value: changes.reasons.join("\uFF1B"), note: `\u4E0A\u4E00\u7248 ${changes.previousId}` },
@@ -207,6 +213,7 @@ function buildPhase4Details(facts, tools) {
 }
 export {
   actionStatusLabels,
+  actionText,
   buildPhase4Details,
   buildPhase4Sections,
   narrativeStatusText,

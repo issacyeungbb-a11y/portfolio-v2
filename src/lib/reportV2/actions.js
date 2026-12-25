@@ -2,6 +2,7 @@ import { compareTime, macroAttributionAllowed } from "./evidence.js";
 import { buildMonthPeriod, shiftMonth } from "./period.js";
 import { formatRatio } from "./present.js";
 import { formatFactor, metricLabel, ruleLimit } from "./presentPhase3.js";
+import { actionText } from "./presentPhase4.js";
 import { renderText } from "./narrative.js";
 const SUGGESTION_MONTHS = 3;
 const RESOLVED = ["handled", "expired"];
@@ -36,6 +37,8 @@ function buildActions(input) {
     const before = earlier.get(fields.id);
     const open = before && !RESOLVED.includes(before.status) && !(before.kind === "rule" && before.status === "pending") && !(fields.kind === "rule" && fields.status === "pending");
     const update = updates.get(fields.id);
+    const { currentText = fields.text, ...rest } = fields;
+    const text = before?.text ?? fields.text;
     return {
       firstMonth: open ? before.firstMonth : month,
       months: open ? before.months + (adjacent ? 1 : 0) : 1,
@@ -49,8 +52,9 @@ function buildActions(input) {
       evidence: [],
       // 警戒線及資料限制逐月重新判定，註明只適用於該月；文字及自訂項目則一直有效。
       confirmation: update && update.status !== "reopened" && (update.monthKey === month || fields.kind === "suggestion" || fields.kind === "user") ? { status: update.status, outcome: update.outcome, evidence: update.evidence, recordedAt: update.recordedAt } : null,
-      ...fields,
-      text: before?.text ?? fields.text
+      ...rest,
+      text,
+      ...currentText === text ? {} : { currentText }
     };
   };
   const items = [];
@@ -66,7 +70,7 @@ function buildActions(input) {
     items.push(make({
       id,
       kind: "rule",
-      text: `\u76E3\u5BDF${metricLabel(rule.metric)}\uFF1A${ruleLimit(rule)}`,
+      text: `\u76E3\u5BDF${metricLabel(rule.metric)}\uFF1A${(unapproved ? before : current).text}`,
       status,
       observed: observedText(rule),
       threshold: unapproved ? before : current,
@@ -81,6 +85,7 @@ function buildActions(input) {
     const unknown = facts.risk?.status !== "available";
     items.push(make({
       ...before,
+      currentText: actionText(before),
       status: unknown ? "insufficient" : "expired",
       observed: null,
       dueDate: unknown ? nextCheck : null,
@@ -117,7 +122,7 @@ function buildActions(input) {
   for (const before of earlier.values()) {
     if (before.kind !== "data" && before.kind !== "macro" || RESOLVED.includes(before.status) || items.some((entry) => entry.id === before.id)) continue;
     if (before.kind === "macro" && !evidence) continue;
-    items.push(make({ ...before, status: "expired", observed: null, dueDate: null, blocker: null, thresholdChange: null, confirmation: null, outcome: "\u672C\u6708\u6C92\u6709\u518D\u51FA\u73FE\u540C\u985E\u9650\u5236\uFF1B\u4E0A\u6708\u662F\u5426\u5DF2\u4FEE\u5FA9\uFF0C\u4EE5\u8A72\u6708\u6700\u65B0\u7248\u672C\u70BA\u6E96" }));
+    items.push(make({ ...before, currentText: actionText(before), status: "expired", observed: null, dueDate: null, blocker: null, thresholdChange: null, confirmation: null, outcome: "\u672C\u6708\u6C92\u6709\u518D\u51FA\u73FE\u540C\u985E\u9650\u5236\uFF1B\u4E0A\u6708\u662F\u5426\u5DF2\u4FEE\u5FA9\uFF0C\u4EE5\u8A72\u6708\u6700\u65B0\u7248\u672C\u70BA\u6E96" }));
   }
   const manual = [
     ...(previous ? suggestionsOf(previous) : []).map((entry) => ({ ...entry, kind: "suggestion", firstMonth: previous.monthKey, dueDate: nextCheck })),

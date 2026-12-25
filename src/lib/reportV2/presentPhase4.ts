@@ -41,12 +41,22 @@ function evidenceLine(entry: EvidenceItem, tools: PresentTools): ReportV2Line {
   };
 }
 
+/**
+ * 本月顯示及引用所用的文字。原文可能載有已失效的門檻，只供追溯；警戒線一律採用本月有效的門檻，
+ * 較早保存而沒有 currentText 的月報亦按已保存的有效門檻改寫。
+ */
+export function actionText(entry: Pick<TrackedAction, 'kind' | 'text' | 'currentText' | 'threshold'>): string {
+  if (entry.currentText !== undefined) return entry.currentText;
+  const split = entry.text.indexOf('：');
+  return entry.kind === 'rule' && entry.threshold && split > 0 ? `${entry.text.slice(0, split)}：${entry.threshold.text}` : entry.text;
+}
+
 function actionLine(entry: TrackedAction, index: number, tools: PresentTools): ReportV2Line {
   const change = entry.thresholdChange;
   return {
     key: entry.id, value: actionStatusLabels[entry.status],
     // 使用者自行輸入的文字只在明細顯示，不送往模型。
-    label: entry.kind === 'user' ? `使用者跟進項目 ${index + 1}` : entry.text,
+    label: entry.kind === 'user' ? `使用者跟進項目 ${index + 1}` : actionText(entry),
     note: tools.join(
       entry.observed === null ? '' : `觀察值 ${entry.observed}`, entry.threshold ? `門檻 ${entry.threshold.text}，第 ${entry.threshold.version} 版，${entry.threshold.effectiveFrom} 起生效` : '沒有已核准門檻',
       change ? `已批准變更：由第 ${change.from.version} 版 ${change.from.text} 改為第 ${change.to.version} 版 ${change.to.text}` : '', entry.dueDate ? `期限 ${entry.dueDate}` : '',
@@ -122,9 +132,9 @@ export function buildPhase4Details(facts: ReportFactsV2, tools: PresentTools): R
     ])),
     ...section('researchExcluded', '未列入的研究紀錄', (research?.excluded ?? []).map((entry, index) => ({ key: `${entry.ticker}-${index}`, label: entry.ticker, value: '不列入', note: entry.reasons.map(reason).join('；') }))),
     ...section('trackingNotes', '跟進項目的理由及註明', (actions?.items ?? []).flatMap((entry, index) => {
-      const note = tools.join(entry.threshold ? `門檻理由：${entry.threshold.reason}` : '', entry.thresholdChange ? `變更日期 ${entry.thresholdChange.to.effectiveFrom}` : '', entry.release ? `解除條件：${entry.release}` : '',
+      const note = tools.join(actionText(entry) === entry.text ? '' : `首次列出時原文：${entry.text}`, entry.threshold ? `門檻理由：${entry.threshold.reason}` : '', entry.thresholdChange ? `變更日期 ${entry.thresholdChange.to.effectiveFrom}` : '', entry.release ? `解除條件：${entry.release}` : '',
         entry.confirmation ? `使用者於 ${time(entry.confirmation.recordedAt)} 註明${actionStatusLabels[entry.confirmation.status]}：${entry.confirmation.outcome}${entry.confirmation.evidence ? `（證據：${entry.confirmation.evidence}）` : ''}` : '');
-      return note || entry.kind === 'user' ? [{ key: entry.id, label: entry.kind === 'user' ? `使用者跟進項目 ${index + 1}：${entry.text}` : entry.text, value: actionStatusLabels[entry.status], note }] : [];
+      return note || entry.kind === 'user' ? [{ key: entry.id, label: entry.kind === 'user' ? `使用者跟進項目 ${index + 1}：${entry.text}` : actionText(entry), value: actionStatusLabels[entry.status], note }] : [];
     })),
     ...section('changes', changes ? `與第 ${changes.previousRevision} 版的差異` : '', !changes ? [] : [
       { key: 'reason', label: '建立新版本的原因', value: changes.reasons.join('；'), note: `上一版 ${changes.previousId}` },

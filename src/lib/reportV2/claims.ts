@@ -1,5 +1,6 @@
 import type { ReportFactsV2 } from '../../types/reportV2';
-import type { EvidenceItem, EvidenceScope, NarrativeItem } from '../../types/reportV2Phase4';
+import type { RuleResult } from '../../types/reportV2Phase3';
+import type { EvidenceItem, EvidenceScope, NarrativeItem, TrackedAction } from '../../types/reportV2Phase4';
 import { decimal, parseDecimal } from './decimal.js';
 import { macroAttributionAllowed } from './evidence.js';
 import type { FactCatalog } from './narrative.js';
@@ -76,19 +77,37 @@ export function buildFactNames(catalog: FactCatalog): Map<string, Set<string>> {
   return names;
 }
 
-const SCOPE_TOPICS: Record<string, EvidenceScope> = {
-  利率: 'rates_growth', 通脹: 'rates_growth', 收益率: 'rates_growth', 債息: 'rates_growth', 就業: 'rates_growth', 經濟增長: 'rates_growth', 利率環境: 'rates_growth',
-  匯率: 'fx_flows', 美元: 'fx_flows', 美元匯率: 'fx_flows', 日圓: 'fx_flows', 日圓匯率: 'fx_flows',
-  人工智能資本開支: 'ai', 人工智能需求: 'ai', 人工智能產業: 'ai', 半導體需求: 'ai', 加密市場: 'crypto', 加密監管: 'crypto', 加密資產監管: 'crypto',
-};
-/** 升跌方向只可由同一數列的現值及前值證明。 */
-const SERIES: Array<[RegExp, RegExp]> = [
-  [/^(?:通脹|物價)$/, /物價|通脹/], [/^(?:收益率|債息|國債收益率)$/, /收益率/], [/^利率$/, /利率/], [/^(?:失業率)$/, /失業率/], [/^(?:美元|匯率|美元匯率)$/, /美元.*匯率/], [/^經濟增長$/, /生產總值.*(?:年率|增長)/],
+/** 主題須對應具體指標，不可只憑同屬一個範圍；影響對象亦按主題限定。 */
+interface Topic { scope: EvidenceScope; series: RegExp; targets: string[] }
+const EQUITIES = ['成長股', '科技股', '股票'];
+const BONDS = ['長債', '債券'];
+const FOREIGN = ['非港元資產', '外幣資產', '外幣持倉'];
+const AI = ['人工智能持倉', '人工智能主題', '半導體持倉', '半導體主題'];
+const CRYPTO = ['加密資產', '加密資產持倉', '加密持倉', '加密貨幣'];
+const topic = (scope: EvidenceScope, series: RegExp, targets: string[]): Topic => ({ scope, series, targets });
+const TOPIC_RULES: Array<[string[], Topic]> = [
+  [['利率', '利率環境'], topic('rates_growth', /利率|收益率/, [...EQUITIES, ...BONDS, '現金'])],
+  [['收益率', '國債收益率', '債息'], topic('rates_growth', /收益率/, [...EQUITIES, ...BONDS])],
+  [['通脹', '物價'], topic('rates_growth', /物價|通脹/, [...EQUITIES, ...BONDS, '現金'])],
+  [['就業'], topic('rates_growth', /就業|失業/, [...EQUITIES, ...BONDS])],
+  [['經濟增長'], topic('rates_growth', /生產總值|經濟增長/, [...EQUITIES, ...BONDS])],
+  [['匯率'], topic('fx_flows', /匯率/, [...FOREIGN, '美元資產', '美元持倉'])],
+  [['美元', '美元匯率'], topic('fx_flows', /美元.*匯率/, [...FOREIGN, '美元資產', '美元持倉'])],
+  [['日圓', '日圓匯率'], topic('fx_flows', /日圓.*匯率/, FOREIGN)],
+  [['人工智能資本開支', '資本開支'], topic('ai', /資本開支|capex|capital (?:expenditure|spending)/i, AI)],
+  [['人工智能需求'], topic('ai', /(?:人工智能|AI).*(?:需求|訂單|demand|orders)/i, AI)],
+  [['半導體需求'], topic('ai', /(?:半導體|晶片|chip|semiconductor).*(?:需求|訂單|demand|orders)/i, AI)],
+  [['人工智能產業'], topic('ai', /./, AI)],
+  [['加密監管', '加密資產監管'], topic('crypto', /監管|法規|法案|牌照|託管|regulat|custody|\bSEC\b/i, CRYPTO)],
+  [['加密市場'], topic('crypto', /./, CRYPTO)],
 ];
-const SCOPE_TARGETS: Record<EvidenceScope, string[]> = {
-  rates_growth: ['成長股', '科技股', '股票', '長債', '債券', '現金'], fx_flows: ['非港元資產', '外幣資產', '美元資產', '外幣持倉', '美元持倉'],
-  ai: ['人工智能持倉', '人工智能主題', '半導體持倉', '半導體主題'], crypto: ['加密資產', '加密資產持倉', '加密持倉', '加密貨幣'], company: [],
-};
+const TOPIC_BY_NAME = new Map(TOPIC_RULES.flatMap(([names, rule]) => names.map((name) => [name, rule] as const)));
+/** 證據標題所屬的指標；「屬成長股估值的背景」等承接句按此核對影響對象。 */
+const topicsOf = (entry: EvidenceItem) => TOPIC_RULES.map(([, rule]) => rule).filter((rule) => rule.scope === entry.scope && rule.series.test(entry.title));
+/** 升跌方向只可由同一數列的現值及前值證明；物價指數與物價升幅的方向意義不同，不可互換。 */
+const SERIES: Array<[RegExp, RegExp]> = [
+  [/^通脹$/, /(?:物價|通脹).*(?:升幅|按年|按月|年率|率)/], [/^物價$/, /物價指數(?!.*(?:升幅|按年|按月|率))/], [/^(?:收益率|債息|國債收益率)$/, /收益率/], [/^利率$/, /利率/], [/^失業率$/, /失業率/], [/^(?:美元|美元匯率)$/, /美元兌.*匯率/], [/^匯率$/, /匯率/], [/^經濟增長$/, /生產總值.*(?:年率|增長)/],
+];
 const SHARED = '淨資產變化|資產變化|市值變化|帳面變化|出入金|淨入金|外部淨入金|買入金額|清倉金額|持倉變化|未分配項';
 const MODEL = '壓力測試|壓力損失|情境價值|情境|悲觀情境|基準情境|樂觀情境|估值';
 
@@ -147,8 +166,8 @@ export function checkClaims(item: NarrativeItem, facts: ReportFactsV2, catalog: 
     if (/^(?:尚未|未)核實的?/.test(rest)) { if (verified) return fail('contradicts_status'); rest = rest.replace(/^(?:尚未|未)核實的?/, ''); }
     // 「狀態」承接同一項目前文的跟進事項，須與該事項原文相符。
     if (rest === '狀態' && action !== null) {
-      const label = catalog.byId.get(id)?.label ?? '';
-      return same(/^(?:tracking|riskRules)\./.test(id) && plain(label).includes(plain(action)), 'value', 'fact_purpose_mismatch');
+      const matching = trackedItems.filter((entry) => entry.kind !== 'user' && taskOf(entry) === plain(action));
+      return same(matching.length === 1 && id === `tracking.${matching[0].id}`, 'value', 'fact_purpose_mismatch');
     }
     const forms = [rest, rest.replace(/^(?:本月|目前|現時)(?:的)?/, ''), rest.replace(/^(?:本月|目前|現時)?(?:的)?(?:投資組合|組合|整體)(?:的)?/, '')];
     if (forms.some((form) => nameOf(id, form))) return 'value';
@@ -159,11 +178,33 @@ export function checkClaims(item: NarrativeItem, facts: ReportFactsV2, catalog: 
     if (title && plain(rest).length >= 4 && plain(title).endsWith(plain(rest)) && (facts.evidence?.items ?? []).filter((entry) => plain(entry.title).endsWith(plain(rest)) && entry.title !== title).length === 0) return 'value';
     return fail('fact_purpose_mismatch');
   };
-  const targetFits = (raw: string, list: EvidenceItem[]) => {
+  /** topic 為句中主題；沒有寫明時，按證據本身的指標判斷。 */
+  const targetFits = (raw: string, list: EvidenceItem[], named?: Topic) => {
     const target = plain(raw);
     const base = target.replace(/(?:估值|價格|收益|回報)$/, '');
-    return list.some((entry) => SCOPE_TARGETS[entry.scope].some((name) => name === target || name === base) || [target, base].some((name) => { const found = entities.get(name); return found !== undefined && entry.holdings.includes(found.ticker || found.name); }));
+    return list.some((entry) => (named ? [named] : topicsOf(entry)).some((rule) => rule.targets.some((name) => name === target || name === base)) || [target, base].some((name) => { const found = entities.get(name); return found !== undefined && entry.holdings.includes(found.ticker || found.name); }));
   };
+  const trackedItems = facts.actions?.items ?? [];
+  /** 跟進事項的內容：除去行動標題及門檻等細節。 */
+  const taskOf = (entry: TrackedAction) => { const body = plain(entry.text).replace(/^(?:必須跟進|可以考慮|暫時不建議)[：:]?/, '').replace(/[。；;]$/, ''); return entry.kind === 'suggestion' ? body : body.split('：')[0]; };
+  const withoutVerb = (task: string) => task.replace(new RegExp(`^(?:${ACTIONS})`), '');
+  /**
+   * 一句說明所指的跟進事項。統稱（如「上月建議」）指所列的同類項目；其他說法須與某一項的內容完全相同，
+   * 而且沒有另一項同樣如此稱呼。只列出一個無關編號，不能證明所說的事項。
+   */
+  const itemsNamed = (subject: string): TrackedAction[] => {
+    const own = trackedItems.filter((entry) => listed.has(`tracking.${entry.id}`));
+    if (/^(?:上月|上述)?(?:的)?建議$/.test(subject)) return own.every((entry) => entry.kind === 'suggestion') ? own.filter((entry) => !subject.startsWith('上月') || entry.id.startsWith(`suggestion:${facts.actions?.previousMonth}:`)) : [];
+    if (/^(?:上述)?跟進(?:事項|項目)$/.test(subject)) return own;
+    const matching = trackedItems.filter((entry) => entry.kind !== 'user' && [taskOf(entry), withoutVerb(taskOf(entry))].includes(subject));
+    return matching.length === 1 && own.includes(matching[0]) ? matching : [];
+  };
+  /** 門檻自月初前已生效，而且與上月月報所列者相同，才可稱為「沿用」。 */
+  const unchanged = (rule: RuleResult) => {
+    const entry = trackedItems.find((candidate) => candidate.id === `rule:${rule.ruleId}`);
+    return rule.confirmed && rule.effectiveFrom < facts.period.startDate && (!entry || (entry.thresholdChange === null && entry.threshold?.version === rule.version && entry.threshold.value === String(rule.threshold)));
+  };
+  const ruleOf = (id: string) => rules.find((rule) => id === `riskRules.rule-${rule.ruleId}` || id === `tracking.rule:${rule.ruleId}`);
   const act = (raw: string): string | null => {
     const match = new RegExp(`^(?:${ACTIONS})(?:(?:及|並|和|或)(?:${ACTIONS}))?(.+)$`).exec(raw);
     return match && covers(plain(match[1]), nouns) ? raw : null;
@@ -172,7 +213,8 @@ export function checkClaims(item: NarrativeItem, facts: ReportFactsV2, catalog: 
   const found: ClaimProblem[] = [];
   for (const sentence of text.split(/[。；;！!？?\n]/)) {
     let conditional = false;
-    let previous: { kind: Kind; id: string | null } | null = null;
+    /** sources 為該句實際所指的證據；承接句只可沿用這些證據，不可借用另一項。 */
+    let previous: { kind: Kind; id: string | null; sources: EvidenceItem[] } | null = null;
     let action: string | null = null;
     for (const original of sentence.split(/[，,]/)) {
       let clause = original.replace(/\s+/g, '');
@@ -183,6 +225,7 @@ export function checkClaims(item: NarrativeItem, facts: ReportFactsV2, catalog: 
       const reason = /^(?:由於|因為)/.test(clause);
       if (reason) clause = clause.replace(/^(?:由於|因為)/, '');
       let id: string | null = null;
+      let sources: EvidenceItem[] = [];
       let heading: string | undefined;
 
       const read = (): Verdict => {
@@ -192,7 +235,7 @@ export function checkClaims(item: NarrativeItem, facts: ReportFactsV2, catalog: 
         if (heading && !body) return 'context';
         // 由系統產生的完整句子，名稱與數值必然相配。
         if (new RegExp(`^${LINE}$`).test(body)) { id = factOf(body); return /^(?:macro|company)\.E-/.test(id) ? 'evidence' : 'value'; }
-        if (new RegExp(`^${QUOTE}(?:已公佈)?$`).test(body)) return 'evidence';
+        if (new RegExp(`^${QUOTE}(?:已公佈)?$`).test(body)) { sources = cited.filter((entry) => entry.title === quoted[body.charCodeAt(0) - 0xf700]); return 'evidence'; }
         if ((match = new RegExp(`^(.+?)(?:為|是|達|錄得|[：:])(${T})$`).exec(body))) { id = factOf(match[2]); return value(match[1], id, action); }
         // 帶升跌方向的淨資產變化及損益，須引用相應事實，方向亦須相符。
         if ((match = new RegExp(`^(?:本月)?(?:組合)?淨資產(?:變化)?(上升|增加|減少|下跌|下降)了?(${T})$`).exec(body))) {
@@ -207,28 +250,39 @@ export function checkClaims(item: NarrativeItem, facts: ReportFactsV2, catalog: 
         }
         for (const [pattern, holds] of states) if (pattern.test(body)) return same(holds(), 'limitation');
         if ((match = /^(淨資產變化|資產變化)?(?:已)?(?:包含|包括)(?:本月)?(?:的)?(?:出入金|外部淨入金)$/.exec(body))) return same(Boolean(match[1]) || previous?.id === 'balances.assetChange', 'context', 'fact_purpose_mismatch');
-        if (/^沿用(?:已核准|已確認)的?(?:門檻|警戒線)(?:及版本)?$/.test(body)) return same(rules.some((rule) => rule.confirmed && !rule.previous && listed.has(`riskRules.rule-${rule.ruleId}`)) || [...listed].some((entry) => entry.startsWith('tracking.rule:')), 'context');
+        if (/^沿用(?:已核准|已確認)的?(?:門檻|警戒線)(?:及版本)?$/.test(body)) {
+          // 前文已指明一條警戒線時只看該條；否則所列的每一條均須沒有變更。
+          const named = previous?.id ? ruleOf(previous.id) : undefined;
+          const subjects = named ? [named] : rules.filter((rule) => [...listed].some((entry) => ruleOf(entry) === rule));
+          return same(subjects.length > 0 && subjects.every(unchanged), 'context');
+        }
         if ((match = /^(.+?)的?警戒線(已觸發|未觸發|仍未觸發)$/.exec(body))) {
           const rule = rules.find((entry) => listed.has(`riskRules.rule-${entry.ruleId}`) && nameOf(`riskRules.rule-${entry.ruleId}`, `${match![1]}警戒線`));
-          return same(rule?.status === (match[2] === '已觸發' ? 'triggered' : 'not_triggered'), 'value');
+          if (rule) id = `riskRules.rule-${rule.ruleId}`;
+          const halted = trackedItems.some((entry) => entry.id === `rule:${rule?.ruleId}` && entry.status === 'insufficient');
+          return same(!halted && rule?.status === (match[2] === '已觸發' ? 'triggered' : 'not_triggered'), 'value');
         }
-        // 「已採納」「已處理」只可由使用者註明的跟進項目證明。
+        // 「已處理」只可由使用者就同一事項的註明證明。
         if (/(?:已|經已|曾|了).*(?:採納|處理|執行|落實|完成|照辦)|(?:採納|處理|執行|落實|完成)了/.test(body)) {
-          const rest = plain(body).replace(/已經|經已|曾經|已|曾|獲|了|採納|處理|執行|落實|完成|使用者|建議|上述|註明/g, '');
-          const handled = (facts.actions?.items ?? []).some((entry) => entry.status === 'handled' && listed.has(`tracking.${entry.id}`));
-          return same(handled && (!rest || covers(rest, nouns)), 'value');
+          // 使用者註明的是「已處理」；是否採納、執行或落實，系統沒有紀錄可以證明。
+          const subject = /^(.+?)(?:已經|經已|已)處理(?:完畢)?$/.exec(plain(body))?.[1];
+          const items = subject ? itemsNamed(subject) : [];
+          return same(items.length > 0 && items.every((entry) => entry.status === 'handled'), 'value');
         }
 
         // 假設句須先於升跌方向判斷，否則「如利率上升」會被當作已發生的事。
         if ((match = /^(?:如果|如|若|假如|假設|倘若|倘|一旦)(.+)$/.exec(body))) return covers(plain(match[1]), hypothetical) ? 'condition' : fail('claim_not_verifiable');
 
         // 證據陳述：主題、方向及受影響對象均須由所附證據支持。
-        if ((match = /^(.+?)(?:仍然|仍|可能|或會|會)?(?:影響|牽動)(.+)$/.exec(body)) && SCOPE_TOPICS[plain(match[1])]) {
-          const matching = cited.filter((entry) => entry.scope === SCOPE_TOPICS[plain(match![1])]);
-          return same(matching.length > 0 && targetFits(match[2], matching), 'evidence', 'evidence_mismatch');
+        if ((match = /^(.+?)(?:仍然|仍|可能|或會|會)?(?:影響|牽動)(.+)$/.exec(body)) && TOPIC_BY_NAME.has(plain(match[1]))) {
+          const named = TOPIC_BY_NAME.get(plain(match[1]))!;
+          const matching = cited.filter((entry) => entry.scope === named.scope && named.series.test(entry.title));
+          sources = matching;
+          return same(matching.length > 0 && targetFits(match[2], matching, named), 'evidence', 'evidence_mismatch');
         }
         if ((match = /^(?:只)?(?:屬|是|可作為|作為)(.+?)的?(?:參考|背景)$/.exec(body))) {
-          const own = previous?.id ? cited.filter((entry) => previous!.id!.includes(entry.id)) : previous?.kind === 'evidence' ? cited : [];
+          const own = previous?.sources ?? [];
+          sources = own;
           return same(own.length > 0 && targetFits(match[1], own), 'context', 'evidence_mismatch');
         }
         if (!conditional && (match = /^(.+?)(?:較前值)?(上升|回升|下跌|回落|持平)$/.exec(body))) {
@@ -236,11 +290,15 @@ export function checkClaims(item: NarrativeItem, facts: ReportFactsV2, catalog: 
           const pattern = SERIES.find(([name]) => name.test(subject))?.[1];
           const matching = cited.filter((entry) => entry.value !== null && entry.previous !== null && (pattern ? pattern.test(entry.title) : subject.length >= 4 && plain(entry.title).endsWith(subject)));
           const wanted = match[2] === '持平' ? 0 : /上升|回升/.test(match[2]) ? 1 : -1;
+          sources = matching;
           // 多於一項數列符合時，方向必須一致，否則不能證明所指為何。
           return same(matching.length > 0 && matching.every((entry) => { const change = decimal(entry.value!) - decimal(entry.previous!); return (change > 0n ? 1 : change < 0n ? -1 : 0) === wanted; }), 'evidence', cited.length ? 'evidence_mismatch' : pattern ? 'macro_without_evidence' : 'claim_not_verifiable');
         }
         if ((match = /^(?:涉及|對應|受影響)的?持倉(?:為|包括)(.+)$/.exec(body))) {
-          const held = new Set(cited.flatMap((entry) => entry.holdings));
+          // 有前文證據時只看該項；沒有時須只附一項證據，否則不能證明所指為何。
+          const own = previous?.sources.length ? previous.sources : cited.length === 1 ? cited : [];
+          sources = own;
+          const held = new Set(own.flatMap((entry) => entry.holdings));
           return same(match[1].split(/[、及]/).every((name) => { const entity = entities.get(plain(name)); return entity !== undefined && held.has(entity.ticker || entity.name); }), 'evidence', 'evidence_mismatch');
         }
 
@@ -288,7 +346,7 @@ export function checkClaims(item: NarrativeItem, facts: ReportFactsV2, catalog: 
       if ((reason || concluded) && typeof verdict === 'string' && !allowed.includes(verdict)) verdict = fail('claim_not_verifiable');
       if (typeof verdict === 'string') {
         if (verdict === 'condition') conditional = true;
-        if (id !== null || verdict !== 'context') previous = { kind: verdict, id };
+        if (id !== null || verdict !== 'context') previous = { kind: verdict, id, sources: sources.length ? sources : cited.filter((entry) => id !== null && [`macro.${entry.id}`, `company.${entry.id}`].includes(id.replace(/\.note$/, ''))) };
       } else {
         const readable = original.replace(new RegExp(`${T}|${LINE}`, 'g'), (token) => `{{${factOf(token)}}}`).replace(new RegExp(QUOTE, 'g'), (token) => `「${quoted[token.charCodeAt(0) - 0xf700]}」`);
         found.push({ code: verdict.problem, clause: readable.trim() });

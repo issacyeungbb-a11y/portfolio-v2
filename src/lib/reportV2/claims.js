@@ -71,42 +71,40 @@ function buildFactNames(catalog) {
   for (const { id } of catalog.byId.values()) if (id.endsWith(".note")) names.set(id, new Set([...names.get(id.slice(0, -5)) ?? []].map((name) => `${name}\u5099\u8A3B`)));
   return names;
 }
-const SCOPE_TOPICS = {
-  \u5229\u7387: "rates_growth",
-  \u901A\u8139: "rates_growth",
-  \u6536\u76CA\u7387: "rates_growth",
-  \u50B5\u606F: "rates_growth",
-  \u5C31\u696D: "rates_growth",
-  \u7D93\u6FDF\u589E\u9577: "rates_growth",
-  \u5229\u7387\u74B0\u5883: "rates_growth",
-  \u532F\u7387: "fx_flows",
-  \u7F8E\u5143: "fx_flows",
-  \u7F8E\u5143\u532F\u7387: "fx_flows",
-  \u65E5\u5713: "fx_flows",
-  \u65E5\u5713\u532F\u7387: "fx_flows",
-  \u4EBA\u5DE5\u667A\u80FD\u8CC7\u672C\u958B\u652F: "ai",
-  \u4EBA\u5DE5\u667A\u80FD\u9700\u6C42: "ai",
-  \u4EBA\u5DE5\u667A\u80FD\u7522\u696D: "ai",
-  \u534A\u5C0E\u9AD4\u9700\u6C42: "ai",
-  \u52A0\u5BC6\u5E02\u5834: "crypto",
-  \u52A0\u5BC6\u76E3\u7BA1: "crypto",
-  \u52A0\u5BC6\u8CC7\u7522\u76E3\u7BA1: "crypto"
-};
+const EQUITIES = ["\u6210\u9577\u80A1", "\u79D1\u6280\u80A1", "\u80A1\u7968"];
+const BONDS = ["\u9577\u50B5", "\u50B5\u5238"];
+const FOREIGN = ["\u975E\u6E2F\u5143\u8CC7\u7522", "\u5916\u5E63\u8CC7\u7522", "\u5916\u5E63\u6301\u5009"];
+const AI = ["\u4EBA\u5DE5\u667A\u80FD\u6301\u5009", "\u4EBA\u5DE5\u667A\u80FD\u4E3B\u984C", "\u534A\u5C0E\u9AD4\u6301\u5009", "\u534A\u5C0E\u9AD4\u4E3B\u984C"];
+const CRYPTO = ["\u52A0\u5BC6\u8CC7\u7522", "\u52A0\u5BC6\u8CC7\u7522\u6301\u5009", "\u52A0\u5BC6\u6301\u5009", "\u52A0\u5BC6\u8CA8\u5E63"];
+const topic = (scope, series, targets) => ({ scope, series, targets });
+const TOPIC_RULES = [
+  [["\u5229\u7387", "\u5229\u7387\u74B0\u5883"], topic("rates_growth", /利率|收益率/, [...EQUITIES, ...BONDS, "\u73FE\u91D1"])],
+  [["\u6536\u76CA\u7387", "\u570B\u50B5\u6536\u76CA\u7387", "\u50B5\u606F"], topic("rates_growth", /收益率/, [...EQUITIES, ...BONDS])],
+  [["\u901A\u8139", "\u7269\u50F9"], topic("rates_growth", /物價|通脹/, [...EQUITIES, ...BONDS, "\u73FE\u91D1"])],
+  [["\u5C31\u696D"], topic("rates_growth", /就業|失業/, [...EQUITIES, ...BONDS])],
+  [["\u7D93\u6FDF\u589E\u9577"], topic("rates_growth", /生產總值|經濟增長/, [...EQUITIES, ...BONDS])],
+  [["\u532F\u7387"], topic("fx_flows", /匯率/, [...FOREIGN, "\u7F8E\u5143\u8CC7\u7522", "\u7F8E\u5143\u6301\u5009"])],
+  [["\u7F8E\u5143", "\u7F8E\u5143\u532F\u7387"], topic("fx_flows", /美元.*匯率/, [...FOREIGN, "\u7F8E\u5143\u8CC7\u7522", "\u7F8E\u5143\u6301\u5009"])],
+  [["\u65E5\u5713", "\u65E5\u5713\u532F\u7387"], topic("fx_flows", /日圓.*匯率/, FOREIGN)],
+  [["\u4EBA\u5DE5\u667A\u80FD\u8CC7\u672C\u958B\u652F", "\u8CC7\u672C\u958B\u652F"], topic("ai", /資本開支|capex|capital (?:expenditure|spending)/i, AI)],
+  [["\u4EBA\u5DE5\u667A\u80FD\u9700\u6C42"], topic("ai", /(?:人工智能|AI).*(?:需求|訂單|demand|orders)/i, AI)],
+  [["\u534A\u5C0E\u9AD4\u9700\u6C42"], topic("ai", /(?:半導體|晶片|chip|semiconductor).*(?:需求|訂單|demand|orders)/i, AI)],
+  [["\u4EBA\u5DE5\u667A\u80FD\u7522\u696D"], topic("ai", /./, AI)],
+  [["\u52A0\u5BC6\u76E3\u7BA1", "\u52A0\u5BC6\u8CC7\u7522\u76E3\u7BA1"], topic("crypto", /監管|法規|法案|牌照|託管|regulat|custody|\bSEC\b/i, CRYPTO)],
+  [["\u52A0\u5BC6\u5E02\u5834"], topic("crypto", /./, CRYPTO)]
+];
+const TOPIC_BY_NAME = new Map(TOPIC_RULES.flatMap(([names, rule]) => names.map((name) => [name, rule])));
+const topicsOf = (entry) => TOPIC_RULES.map(([, rule]) => rule).filter((rule) => rule.scope === entry.scope && rule.series.test(entry.title));
 const SERIES = [
-  [/^(?:通脹|物價)$/, /物價|通脹/],
+  [/^通脹$/, /(?:物價|通脹).*(?:升幅|按年|按月|年率|率)/],
+  [/^物價$/, /物價指數(?!.*(?:升幅|按年|按月|率))/],
   [/^(?:收益率|債息|國債收益率)$/, /收益率/],
   [/^利率$/, /利率/],
-  [/^(?:失業率)$/, /失業率/],
-  [/^(?:美元|匯率|美元匯率)$/, /美元.*匯率/],
+  [/^失業率$/, /失業率/],
+  [/^(?:美元|美元匯率)$/, /美元兌.*匯率/],
+  [/^匯率$/, /匯率/],
   [/^經濟增長$/, /生產總值.*(?:年率|增長)/]
 ];
-const SCOPE_TARGETS = {
-  rates_growth: ["\u6210\u9577\u80A1", "\u79D1\u6280\u80A1", "\u80A1\u7968", "\u9577\u50B5", "\u50B5\u5238", "\u73FE\u91D1"],
-  fx_flows: ["\u975E\u6E2F\u5143\u8CC7\u7522", "\u5916\u5E63\u8CC7\u7522", "\u7F8E\u5143\u8CC7\u7522", "\u5916\u5E63\u6301\u5009", "\u7F8E\u5143\u6301\u5009"],
-  ai: ["\u4EBA\u5DE5\u667A\u80FD\u6301\u5009", "\u4EBA\u5DE5\u667A\u80FD\u4E3B\u984C", "\u534A\u5C0E\u9AD4\u6301\u5009", "\u534A\u5C0E\u9AD4\u4E3B\u984C"],
-  crypto: ["\u52A0\u5BC6\u8CC7\u7522", "\u52A0\u5BC6\u8CC7\u7522\u6301\u5009", "\u52A0\u5BC6\u6301\u5009", "\u52A0\u5BC6\u8CA8\u5E63"],
-  company: []
-};
 const SHARED = "\u6DE8\u8CC7\u7522\u8B8A\u5316|\u8CC7\u7522\u8B8A\u5316|\u5E02\u503C\u8B8A\u5316|\u5E33\u9762\u8B8A\u5316|\u51FA\u5165\u91D1|\u6DE8\u5165\u91D1|\u5916\u90E8\u6DE8\u5165\u91D1|\u8CB7\u5165\u91D1\u984D|\u6E05\u5009\u91D1\u984D|\u6301\u5009\u8B8A\u5316|\u672A\u5206\u914D\u9805";
 const MODEL = "\u58D3\u529B\u6E2C\u8A66|\u58D3\u529B\u640D\u5931|\u60C5\u5883\u50F9\u503C|\u60C5\u5883|\u60B2\u89C0\u60C5\u5883|\u57FA\u6E96\u60C5\u5883|\u6A02\u89C0\u60C5\u5883|\u4F30\u503C";
 const BASE = 57344;
@@ -170,8 +168,8 @@ function checkClaims(item, facts, catalog, names) {
       rest = rest.replace(/^(?:尚未|未)核實的?/, "");
     }
     if (rest === "\u72C0\u614B" && action !== null) {
-      const label = catalog.byId.get(id)?.label ?? "";
-      return same(/^(?:tracking|riskRules)\./.test(id) && plain(label).includes(plain(action)), "value", "fact_purpose_mismatch");
+      const matching = trackedItems.filter((entry) => entry.kind !== "user" && taskOf(entry) === plain(action));
+      return same(matching.length === 1 && id === `tracking.${matching[0].id}`, "value", "fact_purpose_mismatch");
     }
     const forms = [rest, rest.replace(/^(?:本月|目前|現時)(?:的)?/, ""), rest.replace(/^(?:本月|目前|現時)?(?:的)?(?:投資組合|組合|整體)(?:的)?/, "")];
     if (forms.some((form) => nameOf(id, form))) return "value";
@@ -181,14 +179,32 @@ function checkClaims(item, facts, catalog, names) {
     if (title && plain(rest).length >= 4 && plain(title).endsWith(plain(rest)) && (facts.evidence?.items ?? []).filter((entry) => plain(entry.title).endsWith(plain(rest)) && entry.title !== title).length === 0) return "value";
     return fail("fact_purpose_mismatch");
   };
-  const targetFits = (raw, list) => {
+  const targetFits = (raw, list, named) => {
     const target = plain(raw);
     const base = target.replace(/(?:估值|價格|收益|回報)$/, "");
-    return list.some((entry) => SCOPE_TARGETS[entry.scope].some((name) => name === target || name === base) || [target, base].some((name) => {
+    return list.some((entry) => (named ? [named] : topicsOf(entry)).some((rule) => rule.targets.some((name) => name === target || name === base)) || [target, base].some((name) => {
       const found2 = entities.get(name);
       return found2 !== void 0 && entry.holdings.includes(found2.ticker || found2.name);
     }));
   };
+  const trackedItems = facts.actions?.items ?? [];
+  const taskOf = (entry) => {
+    const body = plain(entry.text).replace(/^(?:必須跟進|可以考慮|暫時不建議)[：:]?/, "").replace(/[。；;]$/, "");
+    return entry.kind === "suggestion" ? body : body.split("\uFF1A")[0];
+  };
+  const withoutVerb = (task) => task.replace(new RegExp(`^(?:${ACTIONS})`), "");
+  const itemsNamed = (subject) => {
+    const own = trackedItems.filter((entry) => listed.has(`tracking.${entry.id}`));
+    if (/^(?:上月|上述)?(?:的)?建議$/.test(subject)) return own.every((entry) => entry.kind === "suggestion") ? own.filter((entry) => !subject.startsWith("\u4E0A\u6708") || entry.id.startsWith(`suggestion:${facts.actions?.previousMonth}:`)) : [];
+    if (/^(?:上述)?跟進(?:事項|項目)$/.test(subject)) return own;
+    const matching = trackedItems.filter((entry) => entry.kind !== "user" && [taskOf(entry), withoutVerb(taskOf(entry))].includes(subject));
+    return matching.length === 1 && own.includes(matching[0]) ? matching : [];
+  };
+  const unchanged = (rule) => {
+    const entry = trackedItems.find((candidate) => candidate.id === `rule:${rule.ruleId}`);
+    return rule.confirmed && rule.effectiveFrom < facts.period.startDate && (!entry || entry.thresholdChange === null && entry.threshold?.version === rule.version && entry.threshold.value === String(rule.threshold));
+  };
+  const ruleOf = (id) => rules.find((rule) => id === `riskRules.rule-${rule.ruleId}` || id === `tracking.rule:${rule.ruleId}`);
   const act = (raw) => {
     const match = new RegExp(`^(?:${ACTIONS})(?:(?:\u53CA|\u4E26|\u548C|\u6216)(?:${ACTIONS}))?(.+)$`).exec(raw);
     return match && covers(plain(match[1]), nouns) ? raw : null;
@@ -210,6 +226,7 @@ function checkClaims(item, facts, catalog, names) {
       const reason = /^(?:由於|因為)/.test(clause);
       if (reason) clause = clause.replace(/^(?:由於|因為)/, "");
       let id = null;
+      let sources = [];
       let heading;
       const read = () => {
         let match;
@@ -220,7 +237,10 @@ function checkClaims(item, facts, catalog, names) {
           id = factOf(body);
           return /^(?:macro|company)\.E-/.test(id) ? "evidence" : "value";
         }
-        if (new RegExp(`^${QUOTE}(?:\u5DF2\u516C\u4F48)?$`).test(body)) return "evidence";
+        if (new RegExp(`^${QUOTE}(?:\u5DF2\u516C\u4F48)?$`).test(body)) {
+          sources = cited.filter((entry) => entry.title === quoted[body.charCodeAt(0) - 63232]);
+          return "evidence";
+        }
         if (match = new RegExp(`^(.+?)(?:\u70BA|\u662F|\u9054|\u9304\u5F97|[\uFF1A:])(${T})$`).exec(body)) {
           id = factOf(match[2]);
           return value(match[1], id, action);
@@ -237,23 +257,32 @@ function checkClaims(item, facts, catalog, names) {
         }
         for (const [pattern, holds] of states) if (pattern.test(body)) return same(holds(), "limitation");
         if (match = /^(淨資產變化|資產變化)?(?:已)?(?:包含|包括)(?:本月)?(?:的)?(?:出入金|外部淨入金)$/.exec(body)) return same(Boolean(match[1]) || previous?.id === "balances.assetChange", "context", "fact_purpose_mismatch");
-        if (/^沿用(?:已核准|已確認)的?(?:門檻|警戒線)(?:及版本)?$/.test(body)) return same(rules.some((rule) => rule.confirmed && !rule.previous && listed.has(`riskRules.rule-${rule.ruleId}`)) || [...listed].some((entry) => entry.startsWith("tracking.rule:")), "context");
+        if (/^沿用(?:已核准|已確認)的?(?:門檻|警戒線)(?:及版本)?$/.test(body)) {
+          const named = previous?.id ? ruleOf(previous.id) : void 0;
+          const subjects = named ? [named] : rules.filter((rule) => [...listed].some((entry) => ruleOf(entry) === rule));
+          return same(subjects.length > 0 && subjects.every(unchanged), "context");
+        }
         if (match = /^(.+?)的?警戒線(已觸發|未觸發|仍未觸發)$/.exec(body)) {
           const rule = rules.find((entry) => listed.has(`riskRules.rule-${entry.ruleId}`) && nameOf(`riskRules.rule-${entry.ruleId}`, `${match[1]}\u8B66\u6212\u7DDA`));
-          return same(rule?.status === (match[2] === "\u5DF2\u89F8\u767C" ? "triggered" : "not_triggered"), "value");
+          if (rule) id = `riskRules.rule-${rule.ruleId}`;
+          const halted = trackedItems.some((entry) => entry.id === `rule:${rule?.ruleId}` && entry.status === "insufficient");
+          return same(!halted && rule?.status === (match[2] === "\u5DF2\u89F8\u767C" ? "triggered" : "not_triggered"), "value");
         }
         if (/(?:已|經已|曾|了).*(?:採納|處理|執行|落實|完成|照辦)|(?:採納|處理|執行|落實|完成)了/.test(body)) {
-          const rest = plain(body).replace(/已經|經已|曾經|已|曾|獲|了|採納|處理|執行|落實|完成|使用者|建議|上述|註明/g, "");
-          const handled = (facts.actions?.items ?? []).some((entry) => entry.status === "handled" && listed.has(`tracking.${entry.id}`));
-          return same(handled && (!rest || covers(rest, nouns)), "value");
+          const subject = /^(.+?)(?:已經|經已|已)處理(?:完畢)?$/.exec(plain(body))?.[1];
+          const items = subject ? itemsNamed(subject) : [];
+          return same(items.length > 0 && items.every((entry) => entry.status === "handled"), "value");
         }
         if (match = /^(?:如果|如|若|假如|假設|倘若|倘|一旦)(.+)$/.exec(body)) return covers(plain(match[1]), hypothetical) ? "condition" : fail("claim_not_verifiable");
-        if ((match = /^(.+?)(?:仍然|仍|可能|或會|會)?(?:影響|牽動)(.+)$/.exec(body)) && SCOPE_TOPICS[plain(match[1])]) {
-          const matching = cited.filter((entry) => entry.scope === SCOPE_TOPICS[plain(match[1])]);
-          return same(matching.length > 0 && targetFits(match[2], matching), "evidence", "evidence_mismatch");
+        if ((match = /^(.+?)(?:仍然|仍|可能|或會|會)?(?:影響|牽動)(.+)$/.exec(body)) && TOPIC_BY_NAME.has(plain(match[1]))) {
+          const named = TOPIC_BY_NAME.get(plain(match[1]));
+          const matching = cited.filter((entry) => entry.scope === named.scope && named.series.test(entry.title));
+          sources = matching;
+          return same(matching.length > 0 && targetFits(match[2], matching, named), "evidence", "evidence_mismatch");
         }
         if (match = /^(?:只)?(?:屬|是|可作為|作為)(.+?)的?(?:參考|背景)$/.exec(body)) {
-          const own = previous?.id ? cited.filter((entry) => previous.id.includes(entry.id)) : previous?.kind === "evidence" ? cited : [];
+          const own = previous?.sources ?? [];
+          sources = own;
           return same(own.length > 0 && targetFits(match[1], own), "context", "evidence_mismatch");
         }
         if (!conditional && (match = /^(.+?)(?:較前值)?(上升|回升|下跌|回落|持平)$/.exec(body))) {
@@ -261,13 +290,16 @@ function checkClaims(item, facts, catalog, names) {
           const pattern = SERIES.find(([name]) => name.test(subject))?.[1];
           const matching = cited.filter((entry) => entry.value !== null && entry.previous !== null && (pattern ? pattern.test(entry.title) : subject.length >= 4 && plain(entry.title).endsWith(subject)));
           const wanted = match[2] === "\u6301\u5E73" ? 0 : /上升|回升/.test(match[2]) ? 1 : -1;
+          sources = matching;
           return same(matching.length > 0 && matching.every((entry) => {
             const change = decimal(entry.value) - decimal(entry.previous);
             return (change > 0n ? 1 : change < 0n ? -1 : 0) === wanted;
           }), "evidence", cited.length ? "evidence_mismatch" : pattern ? "macro_without_evidence" : "claim_not_verifiable");
         }
         if (match = /^(?:涉及|對應|受影響)的?持倉(?:為|包括)(.+)$/.exec(body)) {
-          const held = new Set(cited.flatMap((entry) => entry.holdings));
+          const own = previous?.sources.length ? previous.sources : cited.length === 1 ? cited : [];
+          sources = own;
+          const held = new Set(own.flatMap((entry) => entry.holdings));
           return same(match[1].split(/[、及]/).every((name) => {
             const entity = entities.get(plain(name));
             return entity !== void 0 && held.has(entity.ticker || entity.name);
@@ -318,7 +350,7 @@ function checkClaims(item, facts, catalog, names) {
       if ((reason || concluded) && typeof verdict === "string" && !allowed.includes(verdict)) verdict = fail("claim_not_verifiable");
       if (typeof verdict === "string") {
         if (verdict === "condition") conditional = true;
-        if (id !== null || verdict !== "context") previous = { kind: verdict, id };
+        if (id !== null || verdict !== "context") previous = { kind: verdict, id, sources: sources.length ? sources : cited.filter((entry) => id !== null && [`macro.${entry.id}`, `company.${entry.id}`].includes(id.replace(/\.note$/, ""))) };
       } else {
         const readable = original.replace(new RegExp(`${T}|${LINE}`, "g"), (token) => `{{${factOf(token)}}}`).replace(new RegExp(QUOTE, "g"), (token) => `\u300C${quoted[token.charCodeAt(0) - 63232]}\u300D`);
         found.push({ code: verdict.problem, clause: readable.trim() });

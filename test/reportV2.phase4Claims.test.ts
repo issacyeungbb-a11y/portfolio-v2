@@ -2,13 +2,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { demoNarrative, macro, phase4Demos, phase4Facts } from '../preview/report-v2/phase4Scenarios.ts';
+import { approvedRule, demoNarrative, demoRaw, demoResearch, macro, originalRule, phase4Demos, phase4Facts, previousReport } from '../preview/report-v2/phase4Scenarios.ts';
 import { memoryDb } from '../scripts/reportV2MemoryDb.ts';
 import { buildMonthlyQuestionV2, runMonthlyReportV2 } from '../server/monthlyReportV2Generate.js';
 import { getMonthlyFlowReviewView, updateMonthlyReview, withPhase4 } from '../server/monthlyReportV2.js';
 import { CLAIM_GUIDE } from '../src/lib/reportV2/claims.js';
 import { compareTime } from '../src/lib/reportV2/evidence.js';
-import { renderText, validateNarrative } from '../src/lib/reportV2/narrative.js';
+import { buildFactCatalog, renderText, validateNarrative } from '../src/lib/reportV2/narrative.js';
+import { buildReportSections } from '../src/lib/reportV2/present.js';
+import { actionText, buildPhase4Details } from '../src/lib/reportV2/presentPhase4.js';
 import type { ReportFactsV2 } from '../src/types/reportV2.ts';
 
 type Row = Record<string, any>;
@@ -86,6 +88,95 @@ test('時間按實際時刻比較，不受時區寫法影響；只有日期者�
   assert.equal(compareTime('2026-11-10T16:00:00+08:00', '2026-11-10T08:00:00Z'), 0);
   assert.ok(compareTime('2026-11-10', '2026-11-10T23:00:00Z') > 0);
   assert.ok(compareTime('2026-11-10T08:00:00.000Z', '2026-11-10T08:00:00Z') === 0);
+});
+
+const checkIn = (source: ReportFactsV2) => (text: string, factIds: string[] = [], evidenceIds: string[] = []): string[] => {
+  const draft = { ...demoNarrative(source), changes: [{ text, evidenceIds, factIds: [...new Set([...factIds, ...[...text.matchAll(/\{\{(?:fact|line):([^{}]+)\}\}/g)].map((match) => match[1])])] }] };
+  const result = validateNarrative(JSON.stringify(draft), source);
+  return 'problems' in result ? result.problems : [];
+};
+const cryptoRule = { ...originalRule, ruleId: 'demo-crypto-limit', metric: { kind: 'theme', themes: ['crypto'] }, threshold: '0.5' } as typeof originalRule;
+const AI_RULE = 'riskRules.rule-demo-ai-limit';
+const CRYPTO_RULE = 'riskRules.rule-demo-crypto-limit';
+
+test('跟進項目：保留上月原文，本月顯示、引用及設定畫面一律採用有效門檻；下月承接及舊紀錄亦然', () => {
+  const approved = phase4Facts({ rules: [originalRule, approvedRule] });
+  const item = approved.actions!.items.find((entry) => entry.id === 'rule:demo-ai-limit')!;
+  const fact = (source: ReportFactsV2) => buildFactCatalog(source, 'HKD').byId.get('tracking.rule:demo-ai-limit')!;
+  assert.match(item.text, /高於 40\.00%/);
+  for (const text of [actionText(item), fact(approved).label]) { assert.match(text, /高於 30\.00%/); assert.doesNotMatch(text, /40/); }
+  // 上月原文只列於明細，不送往模型。
+  const tools = { join: (...parts: string[]) => parts.filter(Boolean).join('；') } as Parameters<typeof buildPhase4Details>[1];
+  assert.match(JSON.stringify(buildPhase4Details(approved, tools)), /首次列出時原文：監察人工智能曝險：高於 40\.00%/);
+  assert.doesNotMatch(JSON.stringify(buildReportSections(approved, 'HKD')), /首次列出時原文/);
+  assert.doesNotMatch(buildMonthlyQuestionV2(approved, { summary: '', available: false }), /首次列出時原文|監察人工智能曝險：高於 40/);
+  // 較早保存的月報沒有現況文字，按已保存的有效門檻顯示；原始資料不變。
+  const legacy = structuredClone(approved);
+  for (const entry of legacy.actions!.items) delete entry.currentText;
+  const untouched = JSON.stringify(legacy);
+  assert.match(fact(legacy).label, /高於 30\.00%/);
+  assert.equal(JSON.stringify(legacy), untouched);
+  // 其後月份承接：原文仍為四成，現行門檻仍為三成；停用後亦不會退回舊門檻。
+  const previous = { monthKey: '2026-10', id: 'x', facts: approved };
+  for (const rules of [[originalRule, approvedRule], []]) {
+    const next = phase4Facts({ rules, previous }).actions!.items.find((entry) => entry.id === 'rule:demo-ai-limit')!;
+    assert.match(next.text, /40\.00%/); assert.match(actionText(next), /30\.00%/);
+  }
+  // 沒有變更時，兩者相同，不另存欄位。
+  assert.equal('currentText' in facts.actions!.items.find((entry) => entry.id === 'rule:demo-ai-limit')!, false);
+  // 未經批准的改寫：沿用已核准的原值。
+  const tampered = phase4Facts({ rules: [{ ...originalRule, threshold: '0.3' }] });
+  assert.match(fact(tampered).label, /高於 40\.00%/);
+  assert.ok(checkIn(tampered)('人工智能主題的警戒線已觸發。', [AI_RULE]).includes('contradicts_status'));
+});
+
+test('沿用門檻只看所指的一條警戒線；多列其他編號不能補足，亦不會連累沒有變更者', () => {
+  const both = checkIn(phase4Facts({ rules: [originalRule, approvedRule, cryptoRule] }));
+  const kept = '，沿用已核准的門檻。';
+  assert.deepEqual(both(`加密資產主題的警戒線為{{fact:${CRYPTO_RULE}}}${kept}`, [AI_RULE]), []);
+  assert.deepEqual(both('加密資產主題的警戒線未觸發' + kept, [CRYPTO_RULE, AI_RULE]), []);
+  for (const extra of [[], [CRYPTO_RULE], ['tracking.rule:demo-crypto-limit'], ['tracking.rule:demo-ai-limit'], ['tracking.suggestion:2026-10:1']]) assert.deepEqual(both(`人工智能主題的警戒線為{{fact:${AI_RULE}}}${kept}`, extra), ['contradicts_status']);
+  assert.deepEqual(both(`{{line:tracking.rule:demo-ai-limit}}${kept}`), ['contradicts_status']);
+  assert.deepEqual(both('沿用已核准的門檻。', [CRYPTO_RULE, AI_RULE]), ['contradicts_status']);
+  assert.deepEqual(both('沿用已核准的門檻。', [CRYPTO_RULE]), []);
+  assert.deepEqual(both('沿用已核准的門檻。', ['tracking.suggestion:2026-10:1']), ['contradicts_status']);
+  // 本月才首次訂立的警戒線，沒有可以沿用的門檻。
+  assert.deepEqual(checkIn(phase4Facts({ rules: [{ ...originalRule, effectiveFrom: '2026-11-10' }] }))(`人工智能主題的警戒線為{{fact:${AI_RULE}}}${kept}`), ['contradicts_status']);
+});
+
+test('已處理只限使用者註明的同一事項；已採納、已執行及已落實沒有紀錄可以證明', () => {
+  const previous = previousReport();
+  previous.facts!.narrative!.content!.actions.push({ text: '必須跟進：檢討還款到期日', factIds: [], evidenceIds: [] });
+  const [first, second] = ['suggestion:2026-10:1', 'suggestion:2026-10:2'];
+  const update = (actionId: string) => ({ id: actionId, actionId, monthKey: '2026-11', status: 'handled' as const, outcome: '示範', evidence: null, recordedAt: '2026-11-28T10:00:00+08:00' });
+  const settings = (...ids: string[]) => ({ ...demoResearch(), updates: ids.map(update) });
+  const check = checkIn(phase4Facts({ previous, settings: settings(first, 'rule:demo-ai-limit') }));
+  const [one, two, rule] = [`tracking.${first}`, `tracking.${second}`, 'tracking.rule:demo-ai-limit'];
+  for (const text of ['上月建議已處理。', '示範新創企業的現金流假設已處理。', '覆核示範新創企業的現金流假設已經處理。', '跟進事項已處理。']) assert.deepEqual(check(text, [one]), [], text);
+  for (const [text, ids] of [
+    ['人工智能警戒線已處理。', [one]], ['人工智能警戒線已處理。', [rule]], ['監察人工智能曝險已處理。', [one, rule]], ['還款到期日已處理。', [one]], ['檢討還款到期日已處理。', [one, two]], ['現金流已處理。', [one]], ['流水已處理。', [one]],
+    ['上月建議已處理。', [one, two]], ['上月建議已處理。', [two]], ['跟進事項已處理。', [one, two]], ['上月建議已處理。', [one, rule]], ['上月建議已採納。', [one]], ['上月建議已執行。', [one]], ['上月建議已落實。', [one]], ['示範新創企業的現金流假設已完成。', [one]],
+  ] as Array<[string, string[]]>) assert.ok(check(text, ids).includes('contradicts_status'), text);
+  // 「狀態」須屬前文的同一事項。
+  assert.deepEqual(check(`必須跟進：檢討還款到期日，狀態為{{fact:${two}}}。`), []);
+  for (const text of [`必須跟進：檢討還款到期日，狀態為{{fact:${one}}}。`, `必須跟進：覆核現金流，狀態為{{fact:${one}}}。`, `必須跟進：覆核示範新創企業，狀態為{{fact:${one}}}。`]) assert.deepEqual(check(text), ['fact_purpose_mismatch'], text);
+});
+
+test('證據須對應具體指標；同時附上其他證據亦不可借用其範圍、對象或持倉', () => {
+  rejects('evidence_mismatch', [
+    ['就業影響成長股估值。', [rate, prices]], ['經濟增長影響股票。', [rate]], ['通脹影響長債。', [rate]], ['收益率影響成長股。', [prices]], ['利率影響成長股。', [prices]], ['日圓匯率影響外幣資產。', [currency]], ['日圓影響美元資產。', [currency]],
+    ['加密監管影響人工智能持倉。', [crypto, ai]], ['半導體需求影響半導體持倉。', [ai]], ['收益率較前值回落，屬加密資產的背景。', [rate, crypto]], [`{{line:macro.${rate}}}，屬外幣資產的背景。`, [rate, currency]],
+    ['「示範監管機構公佈託管新規」已公佈，涉及持倉為示範智能晶片。', [crypto, ai]], ['涉及持倉為示範智能晶片。', [crypto, ai]],
+  ]);
+  accepts([['通脹影響長債。', [prices, rate]], ['收益率影響債券。', [rate]], ['人工智能資本開支影響半導體持倉。', [ai]], ['收益率較前值回落，屬成長股估值的背景。', [rate, crypto]]]);
+  // 物價指數上升不等於通脹升溫；失業率亦不可用作通脹的方向。
+  const real = phase4Facts({ raw: [...demoRaw().slice(0, 1), macro('rates_growth', '美國消費物價指數（經季節調整）', '2026-11-12T21:30:00+08:00', '326.1', { previous: '325.4', unit: '點' }), macro('rates_growth', '美國失業率', '2026-11-06T21:30:00+08:00', '4.4', { previous: '4.3' })] });
+  const id = (title: string) => real.evidence!.items.find((entry) => entry.title.includes(title))!.id;
+  const check = checkIn(real);
+  assert.deepEqual(check('就業影響成長股估值。', [], [id('失業率')]), []);
+  assert.deepEqual(check('失業率較前值上升。', [], [id('失業率')]), []);
+  assert.deepEqual(check('物價較前值上升。', [], [id('消費物價')]), []);
+  for (const [text, title] of [['通脹較前值上升。', '消費物價'], ['通脹影響成長股。', '失業率'], ['就業影響成長股。', '消費物價'], ['利率較前值上升。', '失業率']]) assert.deepEqual(check(text, [], [id(title)]), ['evidence_mismatch'], text);
 });
 
 const APP = 'portfolio/app';

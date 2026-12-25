@@ -5,6 +5,7 @@ import { compareTime, macroAttributionAllowed } from './evidence.js';
 import { buildMonthPeriod, shiftMonth } from './period.js';
 import { formatRatio } from './present.js';
 import { formatFactor, metricLabel, ruleLimit } from './presentPhase3.js';
+import { actionText } from './presentPhase4.js';
 import { renderText } from './narrative.js';
 
 /** 沒有核准門檻的文字建議，連續三個月沒有新證據或使用者註明，便列為已失效。 */
@@ -56,12 +57,15 @@ export function buildActions(input: {
     // 待觸發的警戒線並非未解決事項；其後再觸發時重新起計。
     const open = before && !RESOLVED.includes(before.status) && !(before.kind === 'rule' && before.status === 'pending') && !(fields.kind === 'rule' && fields.status === 'pending');
     const update = updates.get(fields.id);
+    // 原文不變；現況文字與原文不同時才另外保存。
+    const { currentText = fields.text, ...rest } = fields;
+    const text = before?.text ?? fields.text;
     return {
       firstMonth: open ? before.firstMonth : month, months: open ? before.months + (adjacent ? 1 : 0) : 1,
       observed: null, threshold: null, thresholdChange: null, release: null, dueDate: nextCheck, outcome: null, blocker: null, evidence: [],
       // 警戒線及資料限制逐月重新判定，註明只適用於該月；文字及自訂項目則一直有效。
       confirmation: update && update.status !== 'reopened' && (update.monthKey === month || fields.kind === 'suggestion' || fields.kind === 'user') ? { status: update.status, outcome: update.outcome, evidence: update.evidence, recordedAt: update.recordedAt } : null,
-      ...fields, text: before?.text ?? fields.text,
+      ...rest, text, ...(currentText === text ? {} : { currentText }),
     };
   };
   const items: TrackedAction[] = [];
@@ -78,7 +82,7 @@ export function buildActions(input: {
     const status: ActionStatus = unapproved || rule.status === 'unavailable' ? 'insufficient' : rule.status === 'triggered' ? 'triggered' : 'pending';
     const cleared = earlier.get(id)?.status === 'triggered' && status === 'pending';
     items.push(make({
-      id, kind: 'rule', text: `監察${metricLabel(rule.metric)}：${ruleLimit(rule)}`, status, observed: observedText(rule), threshold: unapproved ? before : current,
+      id, kind: 'rule', text: `監察${metricLabel(rule.metric)}：${(unapproved ? before : current).text}`, status, observed: observedText(rule), threshold: unapproved ? before : current,
       thresholdChange: changed && !unapproved ? { from: before, to: current } : null, release: rule.release,
       outcome: cleared ? '本月觀察值已不符合觸發條件；這只反映數值改變，不代表曾按建議行動' : null,
       blocker: unapproved ? '門檻與已核准的同一版本不符，沿用原值並停止判斷' : rule.status === 'unavailable' ? '資料不足，未能與門檻比較' : status === 'triggered' ? '仍在觸發範圍，尚未符合解除條件' : null,
@@ -88,7 +92,7 @@ export function buildActions(input: {
     if (before.kind !== 'rule' || RESOLVED.includes(before.status) || items.some((entry) => entry.id === before.id)) continue;
     // 風險資料未能計算時，不可把仍然有效的警戒線當作已停用。
     const unknown = facts.risk?.status !== 'available';
-    items.push(make({ ...before, status: unknown ? 'insufficient' : 'expired', observed: null, dueDate: unknown ? nextCheck : null, confirmation: null, thresholdChange: null,
+    items.push(make({ ...before, currentText: actionText(before), status: unknown ? 'insufficient' : 'expired', observed: null, dueDate: unknown ? nextCheck : null, confirmation: null, thresholdChange: null,
       outcome: unknown ? null : '這條警戒線已由使用者停用或不再生效', blocker: unknown ? '本月未能計算風險，沒有觀察值' : null, firstMonth: before.firstMonth, months: before.months + (adjacent ? 1 : 0) }));
   }
 
@@ -106,7 +110,7 @@ export function buildActions(input: {
   for (const before of earlier.values()) {
     if ((before.kind !== 'data' && before.kind !== 'macro') || RESOLVED.includes(before.status) || items.some((entry) => entry.id === before.id)) continue;
     if (before.kind === 'macro' && !evidence) continue;
-    items.push(make({ ...before, status: 'expired', observed: null, dueDate: null, blocker: null, thresholdChange: null, confirmation: null, outcome: '本月沒有再出現同類限制；上月是否已修復，以該月最新版本為準' }));
+    items.push(make({ ...before, currentText: actionText(before), status: 'expired', observed: null, dueDate: null, blocker: null, thresholdChange: null, confirmation: null, outcome: '本月沒有再出現同類限制；上月是否已修復，以該月最新版本為準' }));
   }
 
   // 文字建議及使用者自行新增的項目：沒有核准門檻，系統不作自動判斷。

@@ -30,7 +30,7 @@ import type { ReportFactsV2, SnapshotInput } from '../src/types/reportV2';
 import type { ReportV2Narrative } from '../src/types/reportV2Phase4';
 
 export { buildDataOnlyReport };
-export const REPORT_V2_PROMPT_VERSION = '2026-12-phase4-2';
+export const REPORT_V2_PROMPT_VERSION = '2026-12-phase4-3';
 const MODEL_BUDGET_MS = 270_000;
 /** 少於此時限便不再重試，直接使用數據版。 */
 const MIN_RETRY_MS = 30_000;
@@ -134,8 +134,9 @@ function buildStructuredQuestion(facts: ReportFactsV2, background: string): stri
     '',
     '寫法：系統會逐句解讀，每個分句必須屬於以下其中一類，並與所引數字的用途、證據內容及核對狀態相符；其他寫法一律不獲採用。寧可少寫，不可改用其他句式。',
     ...CLAIM_GUIDE.map(({ use, examples }) => `- ${use}。例：${examples.join(' ')}`),
-    ...(macroAttributionAllowed(facts.evidence) ? ['- 宏觀及公司證據：只寫 {{line:證據的事實編號}}，或引用證據標題「標題」已公佈。其後可寫「屬成長股估值的背景」「利率仍影響成長股估值」等，主題及影響對象須與該項證據的範圍及對應持倉相符。升跌只可就證據的現值及前值寫「較前值上升」或「較前值回落」。不可寫出證據以外的公司或央行事件，亦不可稱某事件令價格升跌。'] : []),
-    '- 「已採納」「已處理」「已完成」只可用於狀態標示「已處理」的跟進項目，並須列出其編號。',
+    ...(macroAttributionAllowed(facts.evidence) ? ['- 宏觀及公司證據：只寫 {{line:證據的事實編號}}，或引用證據標題「標題」已公佈。其後可寫「屬成長股估值的背景」「利率仍影響成長股估值」等，主題須與該項證據的統計指標相同，例如收益率不可用來說明就業或通脹；影響對象亦須相符。升跌只可就證據的現值及前值寫「較前值上升」或「較前值回落」。不可寫出證據以外的公司或央行事件，亦不可稱某事件令價格升跌。'] : []),
+    '- 「已處理」只可用於狀態標示「已處理」的跟進項目，須列出其編號，並寫明同一事項，例如「上月建議已處理」或照錄該事項的內容。「已處理」不等於「已採納」或「已執行」，不可如此改寫。警戒線的狀態由系統判定，不可寫成已處理。',
+    '- 「沿用已核准的門檻」只可緊接該條警戒線，而且該門檻在月初前已生效、本月沒有變更。',
     '',
     '規則：',
     ...resultRules(facts),

@@ -248,10 +248,13 @@ assert.match(await sectionText('tracking'), /高於 40\.00%[\s\S]*第 1 版/);
 pass('驗收21、23：改寫門檻、虛構證據及錯誤金額均不採用；只列已核對數據，門檻維持 40% 第 1 版');
 await selectReport(page, '已批准的門檻變更');
 assert.match(await sectionText('tracking'), /已批准變更[\s\S]*40\.00%[\s\S]*30\.00%/);
+assert.match(await sectionText('tracking'), /監察人工智能曝險：高於 30\.00%[\s\S]*已觸發/);
+assert.doesNotMatch(await sectionText('tracking'), /監察人工智能曝險：高於 40/);
+assert.match(await sectionText('trackingNotes'), /首次列出時原文：監察人工智能曝險：高於 40\.00%/);
 await selectReport(page, '驗收24');
 assert.match(await sectionText('changes'), /投資損益[\s\S]*HKD \+14,040\.00/);
 await everyCurrencyMatches();
-pass('驗收24：補錄入金後的新版本列出與上一版的差異；已批准的門檻變更保留舊值、理由及日期');
+pass('驗收24：補錄入金後的新版本列出與上一版的差異；已批准的門檻變更顯示現行門檻，並保留原文、舊值、理由及日期');
 
 await tab(page, '基準、交易及風險設定');
 const profileForm = page.locator('[data-settings="risk-profile"]');
