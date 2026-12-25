@@ -7,7 +7,8 @@ import { getFirestore } from 'firebase-admin/firestore';
 import { verifyAssetsReadyForDailySnapshot } from '../server/cronCaptureSnapshot.js';
 
 const app = getApps()[0] ?? initializeApp({ projectId: 'demo-snapshot-guard' });
-const query = { where: () => query, get: async () => ({ docs: [], size: 0, empty: true }), collection: () => query, doc: () => query };
+let pending: string[] = [];
+const query = { where: () => query, get: async () => ({ docs: pending.map((id) => ({ id, data: () => ({ failureCategory: 'quote_time' }) })), size: pending.length, empty: pending.length === 0 }), collection: () => query, doc: () => query };
 mock.method(getFirestore(app), 'collection', () => query);
 after(() => deleteApp(app));
 
@@ -36,4 +37,17 @@ test('外幣成本先換算再比較；小型新持倉仍可建立後備快照�
   assert.equal(small.canUseFallback, true);
   assert.equal(small.isReady, false);
   assert.equal(small.missingAssetCount, 1);
+});
+
+test('已移除資產遺留的待核對紀錄不阻礙快照；仍持有者照樣計算', async () => {
+  const held = portfolio(400).slice(0, 9) as Assets;
+  pending = ['gone1', 'gone2', 'gone3', 'gone4'];
+  const clean = await check(held);
+  assert.equal(clean.isReady, true);
+  assert.equal(clean.pendingReviewCount, 0);
+  pending = ['gone1', 's0', 's1', 's2'];
+  const waiting = await check(held);
+  assert.equal(waiting.isReady, false);
+  assert.equal(waiting.pendingReviewCount, 3);
+  pending = [];
 });

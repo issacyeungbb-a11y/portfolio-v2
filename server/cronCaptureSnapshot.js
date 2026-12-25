@@ -136,7 +136,8 @@ async function verifyAssetsReadyForDailySnapshot(preloadedAssets, fxRates) {
   });
   const fallbackAssets = staleAssets.filter((asset) => isFallbackUsable(asset, todayKey));
   const missingAssets = staleAssets.filter((asset) => !isFallbackUsable(asset, todayKey));
-  const pendingReviews = reviewSnapshot.docs.map((document) => {
+  const heldIds = new Set(nonCashAssets.map((asset) => asset.id));
+  const pendingReviews = reviewSnapshot.docs.filter((document) => heldIds.has(document.id)).map((document) => {
     const data = document.data();
     return {
       assetId: document.id,
@@ -213,11 +214,11 @@ async function verifyAssetsReadyForDailySnapshot(preloadedAssets, fxRates) {
     missingAssets,
     missingAssetCount: missingAssets.length,
     coveragePct,
-    pendingReviewCount: reviewSnapshot.size,
+    pendingReviewCount: pendingReviews.length,
     softPendingReviewCount: softPendingReviews.length,
     hardPendingReviewCount: hardPendingReviews.length,
     staleAssets,
-    isReady: staleAssets.length === 0 && reviewSnapshot.empty,
+    isReady: staleAssets.length === 0 && pendingReviews.length === 0,
     canUseFallback,
     valueWeightedHighRisk,
     staleValuePct,

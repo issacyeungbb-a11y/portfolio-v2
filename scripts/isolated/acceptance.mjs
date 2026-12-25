@@ -33,7 +33,7 @@ async function session(name, ports, viewport, run) {
     await context.route('**/*', (route) => { const host = new URL(route.request().url()).hostname; if (host === '127.0.0.1') return route.continue(); outside.push(route.request().url()); return route.abort(); });
     const page = await context.newPage();
     page.on('pageerror', (error) => problems.push(String(error)));
-    page.on('dialog', (dialog) => dialog.accept());
+    page.on('dialog', (dialog) => (current.dismiss ? dialog.dismiss() : dialog.accept()));
     page.setDefaultTimeout(15_000);
     return page;
   };
@@ -43,7 +43,7 @@ async function session(name, ports, viewport, run) {
     try { entry = { group: name, id, title, status: '通過', detail: (await check()) ?? null }; } catch (error) { entry = { group: name, id, title, status: '失敗', error: String(error.stack).slice(0, 1200) }; await current.page?.screenshot({ path: join(evidence, `${name}-${id}-failure.png`), fullPage: true }).catch(() => {}); }
     entry.ms = Date.now() - started; results.push(entry); console.log(`[${name}] ${entry.status} ${id} ${title}${entry.error ? `\n${entry.error}` : ''}`);
   };
-  const current = { page: null };
+  const current = { page: null, dismiss: false };
   const tools = {
     name, stack, ...store, step, newPage, current, problems, outside,
     serve: (build, env = {}, root = repo) => stack.serve({ root, build: join(ISOLATED_BUILDS, build), env }),
@@ -111,13 +111,15 @@ async function journey(t) {
     await generateButton(page).click(); await waitSaved(page, /月報已完成並儲存/);
     const [saved] = await t.sessions(); assert.equal(saved.id, `monthly-${MONTH}-r0001`); assert.equal(saved.isTimeoutFallback ?? false, false, saved.result?.slice(0, 200));
     assert.equal(saved.reportFactsPayload.v2.flows.status, 'verified'); assert.notEqual(saved.reportFactsPayload.v2.performance.investmentResultHKD, null);
+    const closing = Number(saved.reportFactsPayload.v2.balances.closing.netAssetsHKD); const rate = { HKD: 1, USD: 7.8, JPY: 0.05 }; const shown = {};
     for (const code of ['HKD', 'USD', 'JPY']) {
-      await currency(page, code); await page.reload(); await page.getByTestId('report-home').waitFor(); assert.match(await page.getByTestId('home-summary').innerText(), /./);
+      await currency(page, code); await page.reload(); await page.getByTestId('report-home').waitFor(); 
+      const amount = new RegExp(`期末淨資產[\\s\\S]*?${code}\\s*([\\d,.]+)`).exec(await page.getByTestId('report-home').innerText())?.[1]; shown[code] = amount; assert.ok(Math.abs(Number(amount?.replaceAll(',', '')) - closing / rate[code]) <= (code === 'JPY' ? 1 : 0.01), `${code} 顯示 ${amount}，應為 ${closing / rate[code]}`);
       await page.getByRole('button', { name: '展開全部' }).click(); assert.equal(await page.locator('.report-v2-block').count(), 12); await t.fits(page);
       assert.match(await page.locator('#stored-reports').innerText(), new RegExp(code)); await shot(page, `04-report-${code}`, true);
     }
-    await page.getByRole('button', { name: '複製內容' }).click(); assert.match(await page.evaluate(() => navigator.clipboard.readText()), /2026年11月/);
-    return { 正文: saved.result.slice(0, 200) };
+    await page.getByRole('button', { name: '複製內容' }).click(); const copied = await page.evaluate(() => navigator.clipboard.readText()); assert.match(copied, /2026年11月/); assert.ok(copied.includes(shown.JPY), '複製文字的金額須與畫面相同');
+    return { 期末淨資產: shown, 正文: saved.result.slice(0, 200) };
   });
   await step('05', '資料相同時不重複生成，亦不再呼叫模型', async () => {
     const calls = stack.outgoing().filter((entry) => entry.host === 'api.anthropic.com').length;
@@ -185,6 +187,7 @@ async function journey(t) {
   await step('10', '刪除中間版、最新版及全部版本；其後版本編號不重用', async () => {
     const remove = async (row) => { const before = (await t.sessions()).length; await page.locator('.quarterly-report-row-main').nth(row).click(); await page.locator('.report-v2-menu summary').click(); await page.getByRole('button', { name: '刪除這份月報' }).click(); await page.waitForFunction((left) => document.querySelectorAll('.quarterly-report-row-main').length === left, before - 1); for (let turn = 0; (await t.sessions()).length !== before - 1; turn += 1) { assert.ok(turn < 50, '資料庫沒有刪除'); await page.waitForTimeout(100); } };
     await page.reload(); await page.locator('.quarterly-report-row-main').first().waitFor();
+    current.dismiss = true; const all = (await t.sessions()).length; await page.locator('.quarterly-report-row-main').first().click(); await page.locator('.report-v2-menu summary').click(); await page.getByRole('button', { name: '刪除這份月報' }).click(); await page.waitForTimeout(500); assert.equal((await t.sessions()).length, all, '取消時不可刪除'); current.dismiss = false; await page.reload(); await page.locator('.quarterly-report-row-main').first().waitFor();
     await remove(2); await remove(0); const left = (await t.sessions()).map((entry) => entry.id.slice(-5)); assert.equal(left.length, 4); assert.ok(!left.includes('r0006'));
     await app.collection('accountCashFlows').doc('flow-late').update({ amount: 6_000 }); await page.reload(); await chooseMonth(page); await generateButton(page).click(); const preview = page.getByTestId('regeneration-preview'); await preview.locator('tbody tr').first().waitFor(); await preview.getByRole('button', { name: '確認並另存新版本' }).click(); await waitSaved(page, /月報已完成並儲存/);
     assert.equal((await t.sessions()).at(-1).id.slice(-5), 'r0007', '刪除最新版後編號不可重用');
@@ -295,6 +298,7 @@ async function switches(t) {
   await step('13', '還原至正式版本：新版紀錄保留、舊程式可讀取及生成；再切回新版資料無損', async () => {
     const saved = JSON.stringify((await t.sessions()).filter((entry) => /-r\d{4}$/.test(entry.id))); assert.ok(JSON.parse(saved).length >= 4);
     await t.serve('old', { ANTHROPIC_API_KEY: 'isolated-not-a-key' }, oldRoot); const page = current.page = await t.newPage(); await t.login(page); await generateButton(page).waitFor(); await page.locator('.quarterly-report-row').first().waitFor(); await t.shot(page, '13-old-program', true);
+    await page.locator('.quarterly-report-row').nth(1).locator('button').first().click(); await page.getByText('本月一句總結').first().waitFor(); await t.shot(page, '13-old-program-new-report', true);
     const daily = await api('/api/cron-daily-update', { cron: true }); assert.equal(daily.body.ok, true); const job = await monthly(); assert.equal(job.status, 'succeeded'); assert.equal(job.sessionDocId, legacy.id);
     assert.equal(JSON.stringify((await t.sessions()).filter((entry) => /-r\d{4}$/.test(entry.id))), saved, '舊程式不可改動新版月報');
     await t.serve('new', { ...V2, ...MODEL }); const back = current.page = await t.newPage(); await t.login(back); await back.locator('.quarterly-report-row-main').filter({ hasText: /第 \d+ 版/ }).first().click(); await back.getByTestId('report-home').waitFor(); await t.shot(back, '13-new-again', true);
