@@ -2,6 +2,7 @@
  * 第二次獨立驗收後的補充測試（2026 年 12 月 25 日）。
  * 對應附件 05、06、08、16 至 20 列明的補測；全部資料均為模擬，外部網絡以替身攔截。
  */
+import { withoutQueryTime } from '../scripts/reportV2TestClock.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { cash, confirmAll, flow, listed, MONTH_END, MONTH_START, monthInput, snapshot, stock } from '../preview/report-v2/scenarios.ts';
@@ -216,6 +217,7 @@ const seen = (text: string) => ALL.filter((code) => new RegExp(`(^|[^A-Z0-9])${c
 const intercept = async (run: () => Promise<unknown>) => {
   const [fetchBefore, keyBefore] = [globalThis.fetch, process.env.GEMINI_API_KEY];
   const sent: string[] = [];
+  const startedAt = Date.now();
   process.env.GEMINI_API_KEY = 'test-only';
   globalThis.fetch = (async (_url: unknown, init?: { body?: unknown }) => {
     sent.push(String(init?.body));
@@ -226,7 +228,7 @@ const intercept = async (run: () => Promise<unknown>) => {
     if (keyBefore === undefined) delete process.env.GEMINI_API_KEY; else process.env.GEMINI_API_KEY = keyBefore;
   }
   assert.equal(sent.length, 1);
-  return JSON.parse(sent[0]).contents.flatMap((entry: any) => entry.parts.map((part: any) => part.text)).join('\n') as string;
+  return withoutQueryTime(JSON.parse(sent[0]).contents.flatMap((entry: any) => entry.parts.map((part: any) => part.text)).join('\n'), startedAt);
 };
 let askCount = 0;
 const requestOf = (holdings: unknown[], analysisQuestion: string, conversationContext = '季度報告：2026年Q3\n總資產 HKD 3,333,333') => ({

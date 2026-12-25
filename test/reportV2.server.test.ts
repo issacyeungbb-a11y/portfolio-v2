@@ -1,4 +1,5 @@
 /** 伺服器部分的離線測試：開關、提示詞界線、外部搜尋內容、版本及資料收集。資料庫為記憶體替身。 */
+import { withoutQueryTime } from '../scripts/reportV2TestClock.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { Firestore } from 'firebase-admin/firestore';
@@ -124,14 +125,17 @@ test('生成流程：外部搜尋不收流水、帳戶、成本及備註；舊�
   const { db, data } = memoryDb(seed());
   const legacy = structuredClone(data.get(`${APP}/analysisSessions/monthly-2026-11`));
   let searched = '';
+  let deadline: unknown;
   let calls = 0;
   const dependencies = {
     db, now, readPromptSettings: async () => ({ asset_analysis: '', general_question: '', asset_report: '' }),
-    search: async (params: unknown) => { searched = JSON.stringify(params); return { summary: '示範背景' }; },
+    // 截止時間是毫秒整數，其中的數字可能與私人數量相同，須另行逐值核對。
+    search: async (params: Row) => { const { deadline: until, ...rest } = params; deadline = until; searched = JSON.stringify(rest); return { summary: '示範背景' }; },
     analyze: async (input: Row) => { calls += 1; return { ...input, provider: 'anthropic', model: 'demo', answer: '【本月一句總結】示範', generatedAt: '2026-12-02T02:01:00.000Z' }; },
   } as unknown as Parameters<typeof runMonthlyReportV2>[2];
   const first = await runMonthlyReportV2('2026-11', 'job-1', dependencies);
   assert.equal(first.sessionDocId, 'monthly-2026-11-r0001');
+  assert.equal(deadline, now() + 270_000);
   for (const secret of ['1234.56', 'private-ledger-id', '私人備註內容', 'Futu', '54.321', '777', '110']) assert.ok(!searched.includes(secret), `搜尋參數含有 ${secret}`);
   assert.equal((await runMonthlyReportV2('2026-11', 'job-2', dependencies)).created, false);
   assert.equal(calls, 1);
@@ -160,4 +164,11 @@ test('向前改善：已知為零與未能取得分開記錄，未分類或缺�
   assert.deepEqual(capture([{ id: 'a', type: 'adjustment', amount: 100, currency: 'HKD' }]), ['unavailable', null, 1]);
   assert.deepEqual(capture([{ id: 'a', type: 'deposit', amount: 100, currency: 'HKD', classification: 'internal_transfer' }]), ['ledger_recorded', 0, 1]);
   assert.deepEqual(buildHoldingCaptureFields({ symbol: 'CRYPTO-DEBT' }), { quoteAsOf: null, isLiability: true });
+});
+
+test('私隱比對：只略過本次查詢的時間戳；同樣的數字在其他位置、其他時間仍會被發現', () => {
+  const startedAt = Date.now();
+  const stamp = new Date().toISOString();
+  assert.equal(withoutQueryTime(`時間 ${stamp}`, startedAt), '時間 （查詢時間）');
+  for (const text of ['持有 321 股', '2020-01-01T00:00:00.321Z', '2099-01-01T00:00:00.321Z', '1796177070321']) assert.equal(withoutQueryTime(text, startedAt), text);
 });

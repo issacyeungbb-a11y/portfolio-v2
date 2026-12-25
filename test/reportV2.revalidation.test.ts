@@ -17,6 +17,7 @@ import { buildMonthlyFactsV2 } from '../src/lib/reportV2/buildFacts.ts';
 import { parseInstant } from '../src/lib/reportV2/period.ts';
 import { buildReportSections } from '../src/lib/reportV2/present.ts';
 import type { MonthlyFactsInput, ReportFactsV2, SnapshotHoldingInput } from '../src/types/reportV2.ts';
+import { withoutQueryTime } from '../scripts/reportV2TestClock.ts';
 import { memoryDb } from '../scripts/reportV2MemoryDb.ts';
 
 const build = (input: MonthlyFactsInput) => buildMonthlyFactsV2(input);
@@ -28,6 +29,7 @@ const simple = (opening: number, closing: number, cashFlows: MonthlyFactsInput['
 async function captureSearch(run: () => Promise<unknown>): Promise<string> {
   const [fetchBefore, keyBefore] = [globalThis.fetch, process.env.GEMINI_API_KEY];
   const sent: string[] = [];
+  const startedAt = Date.now();
   process.env.GEMINI_API_KEY = 'test-only';
   globalThis.fetch = (async (url: unknown, init?: { body?: unknown }) => {
     sent.push(`${String(url)}\n${(JSON.parse(String(init?.body)) as { contents: Array<{ parts: Array<{ text: string }> }> }).contents.flatMap((entry) => entry.parts.map((part) => part.text)).join('\n')}`);
@@ -38,7 +40,7 @@ async function captureSearch(run: () => Promise<unknown>): Promise<string> {
     if (keyBefore === undefined) delete process.env.GEMINI_API_KEY; else process.env.GEMINI_API_KEY = keyBefore;
   }
   assert.equal(sent.length, 1, '應只送出一次搜尋要求');
-  return sent[0];
+  return withoutQueryTime(sent[0], startedAt);
 }
 const asset = (symbol: string, value: number, options: Record<string, unknown> = {}) => ({
   id: symbol, symbol, name: `${symbol} Holdings`, assetType: 'stock', accountSource: 'Futu', currency: 'HKD', quantity: 1, averageCost: 1, currentPrice: value,
