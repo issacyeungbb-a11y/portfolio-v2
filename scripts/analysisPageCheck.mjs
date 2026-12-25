@@ -92,6 +92,7 @@ const cases = {
     await retry.click();
     await preview.locator('tbody tr').first().waitFor();
     assert.match(await preview.innerText(), /與已保存的第 1 版有 \d+ 項差異/);
+    assert.match(await preview.locator('tbody tr').first().innerText(), /第 1 版：人工智能曝險高於 40\.00%[\s\S]*第 2 版：人工智能曝險高於 45\.00%/, '門檻改變沒有列出');
     assert.deepEqual([await preview.getByRole('alert').count(), await retry.count(), await confirm.isDisabled()], [0, 0, false]);
     assert.equal(state.generated.length, 0, '重試本身不可觸發生成');
     await confirm.click();

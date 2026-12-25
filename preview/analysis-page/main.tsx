@@ -5,11 +5,12 @@ import '../../src/styles/global.css';
 import { TopBarProvider } from '../../src/layout/TopBarContext';
 import { AnalysisPage } from '../../src/pages/AnalysisPage';
 import { buildMonthlyFactsV2 } from '../../src/lib/reportV2/buildFacts.js';
-import { phase4Demos } from '../report-v2/phase4Scenarios';
+import { phase4Demos, regenerationDemo } from '../report-v2/phase4Scenarios';
 import { v2Session } from '../report-v2/sessions';
 import { control } from './fakeFirebase';
 
-const [original, , , , revised] = phase4Demos();
+const [original] = phase4Demos();
+const revised = regenerationDemo();
 const row = (demo: typeof original, revision: number, generationJobId?: string) => {
   const { id: _id, ...session } = v2Session(`monthly-2026-11-r000${revision}`, demo.input, revision, '【本月一句總結】\n（示範正文）', demo.facts);
   return { ...session, ...(generationJobId ? { generationJobId } : {}) };

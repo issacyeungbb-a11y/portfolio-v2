@@ -116,6 +116,23 @@ export function conflictDemo(): Phase4Demo {
   const rules = conflictRules;
   return { label: '門檻衝突', id: 'case-conflict', revision: 6, input: trackedInput(rules), facts: validated(phase4Facts({ rules })) };
 }
+/** 同樣補錄入金，另把已核准的四成門檻改為四成五；兩者均未觸發，差異仍須列出新舊門檻及版本。 */
+export const raisedRule = { ...approvedRule, threshold: '0.45', reason: '示範理由：經檢討後調高' };
+export function regenerationDemo(): Phase4Demo {
+  const late = phase4Demos().at(-1)!.input;
+  const input: MonthlyFactsInput = { ...late, risk: risk([originalRule, raisedRule]) };
+  return { label: '補錄及更改門檻後', id: 'case-regenerate', revision: 2, input, facts: validated(attachPhase4(buildMonthlyFactsV2(input), { raw: demoRaw(), attempts: okAttempts, settings: demoResearch(), previous: previousReport() })) };
+}
+/** 缺價仍屬持有；只有部分持倉有價時，須註明排名範圍。 */
+export function missingPriceDemos(): Phase4Demo[] {
+  const build = (label: string, id: string, revision: number, closing: ReturnType<typeof book>): Phase4Demo => {
+    const input = monthInput({ opening: snapshot(MONTH_START, book(190)), closing: snapshot(MONTH_END, closing), risk: risk([originalRule]) });
+    return { label, id, revision, input, facts: attachPhase4(buildMonthlyFactsV2(input), { raw: demoRaw(), attempts: okAttempts, settings: demoResearch(), previous: null }) };
+  };
+  const rows = book(235);
+  const without = (keep: (index: number) => boolean) => rows.map((entry, index) => (entry.assetType === 'cash' || keep(index) ? entry : { ...entry, price: null, marketValueHKD: null }));
+  return [build('部分持倉缺價', 'case-price-partial', 7, without((index) => index !== 0)), build('全部持倉缺價', 'case-price-none', 8, without(() => false))];
+}
 /** 驗收19、20、21、23、24的畫面個案；各版本均以正式流程的函數計算。 */
 export function phase4Demos(): Phase4Demo[] {
   const input = trackedInput();

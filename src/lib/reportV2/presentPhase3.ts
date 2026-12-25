@@ -1,6 +1,6 @@
 import type { ReportFactsV2 } from '../../types/reportV2';
 import type {
-  AaveResult, DefenceAsset, DefenceLiability, ExposureKind, ReportV2Collateral, RiskComparator, RiskDenominator, RiskMetric, RiskTheme, RuleResult, ShockTarget, StressResult, StressShock,
+  AaveResult, DefenceAsset, DefenceLiability, ExposureKind, ReportV2Collateral, ReportV2Defence, RiskComparator, RiskDenominator, RiskMetric, RiskTheme, RuleResult, ShockTarget, StressResult, StressShock,
 } from '../../types/reportV2Phase3';
 import type { ReportV2Section } from './present';
 import type { PresentTools } from './presentPhase2';
@@ -75,6 +75,9 @@ export function stressLine(result: StressResult, tools: Pick<PresentTools, 'mone
   };
 }
 
+/** 防守淨額所包括的資產及扣除的負債；月報與版本差異共用。 */
+export const defenceFormula = ({ include, deduct }: ReportV2Defence['policy']) => `${include.map((key) => defenceAssetLabels[key]).join('＋')}${deduct.length ? ` − ${deduct.map((key) => defenceLiabilityLabels[key]).join(' − ')}` : ''}`;
+
 const ruleStatus: Record<RuleResult['status'], string> = { triggered: '已觸發', not_triggered: '未觸發', example: '示例，未確認', unavailable: '未能判斷' };
 
 /** 正文前的摘要。沒有使用者自行填寫的理由或借貸名稱，可供模型使用。 */
@@ -123,7 +126,7 @@ export function buildPhase3Sections(facts: ReportFactsV2, tools: PresentTools): 
       ...amounts.filter(([key, , value]) => value !== '0' || ['cash', 'treasury_bill'].includes(key)).map(([key, label, value, note]) => ({ key: `defence-${key}`, label, value: money(value), note })),
       { key: 'defence-net', label: '防守淨額', value: defence.policy.netHKD === null ? '未設定' : money(defence.policy.netHKD, true),
         note: defence.policy.status === 'not_configured' ? '尚未確認包括哪些資產及扣除哪些負債，系統不代為決定'
-          : join(`${defence.policy.include.map((key) => defenceAssetLabels[key]).join('＋')}${defence.policy.deduct.length ? ` − ${defence.policy.deduct.map((key) => defenceLiabilityLabels[key]).join(' − ')}` : ''}`,
+          : join(defenceFormula(defence.policy),
             defence.policy.status === 'example' ? '只作示例，政策未確認' : `政策第 ${defence.policy.version} 版`) },
     ] },
     { key: 'collateral', title: '借貸及抵押', lines: [

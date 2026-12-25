@@ -106,6 +106,7 @@ const formatPoints = (value) => {
   const parsed = parseDecimal(value);
   return parsed === null ? "\u4E0D\u63D0\u4F9B" : `${toFixedText(multiply(parsed, decimal(100)), 2, { sign: true })} \u500B\u767E\u5206\u9EDE`;
 };
+const policyWeights = (policy, dates = false) => `${policy.components.map((entry) => `${componentLabels[entry.key]} ${toFixedText(multiply(decimal(entry.weight), decimal(100)), 2)}%${dates && entry.startDate ? `\uFF08${entry.startDate} \u81F3 ${entry.endDate}\uFF09` : ""}`).join("\u3001")}\uFF0C\u518D\u5E73\u8861\uFF1A${policy.rebalance ? rebalanceLabels[policy.rebalance] : "\u4E0D\u8A73"}`;
 function buildPhase2Sections(facts, tools) {
   const { attribution, benchmarks, decisions } = facts;
   if (!attribution || !benchmarks || !decisions) return [];
@@ -166,7 +167,7 @@ function buildPhase2Sections(facts, tools) {
       value: benchmarks.policy.returnHKD === null ? benchmarks.policy.status === "not_configured" ? "\u672A\u8A2D\u5B9A" : "\u4E0D\u63D0\u4F9B" : ratio(benchmarks.policy.returnHKD),
       note: benchmarks.policy.status !== "available" ? reasons(benchmarks.policy.reasons) : join(
         compareText(benchmarks.policy),
-        `${benchmarks.policy.components.map((entry) => `${componentLabels[entry.key]} ${toFixedText(multiply(decimal(entry.weight), decimal(100)), 2)}%${entry.startDate ? `\uFF08${entry.startDate} \u81F3 ${entry.endDate}\uFF09` : ""}`).join("\u3001")}\uFF0C\u518D\u5E73\u8861\uFF1A${rebalanceLabels[benchmarks.policy.rebalance]}`,
+        policyWeights(benchmarks.policy, true),
         reasons(benchmarks.policy.notes)
       )
     },
@@ -264,5 +265,6 @@ export {
   componentLabels,
   formatPoints,
   phase2ReasonLabels,
+  policyWeights,
   rebalanceLabels
 };

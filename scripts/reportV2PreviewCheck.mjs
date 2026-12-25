@@ -615,6 +615,9 @@ async function reading() {
   const preview = page.getByTestId('regeneration-preview');
   const flowRow = await preview.locator('tbody tr', { hasText: '淨入金' }).first().locator('td').allInnerTexts();
   assert.match(await preview.innerText(), /與已保存的第 1 版有 \d+ 項差異[\s\S]*現有版本保留不變/);
+  // 門檻由四成改為四成五，兩版均未觸發，仍須列出新舊值及版本。
+  const raised = /人工智能曝險的警戒線設定[\s\S]*第 1 版：人工智能曝險高於 40\.00%[\s\S]*第 2 版：人工智能曝險高於 45\.00%/;
+  assert.match(await preview.locator('tbody tr').first().innerText(), raised);
   assert.doesNotMatch(await preview.innerText(), /宏觀證據.*已刪除/);
   assert.equal(await rows.count(), 1);
   await preview.getByRole('button', { name: '取消' }).click();
@@ -628,6 +631,25 @@ async function reading() {
   await rows.nth(1).click();
   assert.equal(await page.locator('[data-tile="flow"] dd strong').innerText(), original);
   pass(`版本差異：先列差異（淨入金 ${original} → ${renewed}），取消不作改動；確認後另存第2版，第1版數字不變`);
+
+  // 已保存的新版本：附錄的差異同樣列出門檻的新舊值及版本。
+  await rows.nth(0).click();
+  const savedChange = page.locator('[data-line="settings.rule-demo-ai-limit"]');
+  assert.match(await savedChange.first().textContent(), /第 2 版：人工智能曝險高於 45\.00%[\s\S]*上一版：第 1 版：人工智能曝險高於 40\.00%/);
+  pass('門檻由四成改為四成五：生成前預覽及已保存的版本差異，均列出新舊值及版本');
+
+  // 缺價仍屬持有；部分缺價時註明排名範圍。
+  await tab(page, '月報畫面');
+  const holdingRisk = page.locator('.report-v2-risks li').first();
+  for (const [name, expected] of [['部分持倉缺價', /只限已估值項目[\s\S]*排名只包括 \d+ 項已估值持倉[\s\S]*未計入排名/], ['全部持倉缺價', /仍持有 4 項證券或加密資產，未能估值/]]) {
+    await selectReport(page, name);
+    const text = await holdingRisk.innerText();
+    assert.match(text, expected);
+    assert.match(text, /未能判斷/);
+    assert.doesNotMatch(flat(await page.locator('[data-block="01"]').innerText()) + flat(await copyOf(page)), /沒有證券或加密資產持倉/);
+    if (shots) await page.locator('.report-v2-risks').screenshot({ path: `${shots}/1440-${name}.png` });
+  }
+  pass('缺價：首頁及複製文字均不稱無持倉；部分缺價註明排名範圍');
 
   // 差異讀取失敗：不可確認，重試後恢復。
   await tab(page, '月報畫面');

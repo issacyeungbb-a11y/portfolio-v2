@@ -73,6 +73,38 @@ const ruleTags: Record<RuleResult['status'], HomeTag> = {
 const observedText = (rule: RuleResult) => (rule.observed === null ? '' : `現為 ${rule.denominator === null ? formatFactor(rule.observed) : formatRatio(rule.observed, {})}`);
 const ruleNote = (rule: RuleResult) => join(`條件：${ruleLimit(rule)}`, observedText(rule), describeReasons(rule.reasons));
 
+type Holding = ReportFactsV2['holdings'][number];
+interface TopHolding { value: string; note: string[]; unknown: boolean }
+/**
+ * 最大單一資產。未能估值、沒有期末快照或基金未展開，均不等同沒有持倉；
+ * 只有部分項目可以比較時，須註明排名範圍。
+ */
+function largestHolding(facts: ReportFactsV2, money: (value: string | null | undefined) => string): TopHolding {
+  const { closing } = facts.balances;
+  const missing = (value: string, ...note: string[]): TopHolding => ({ value, note, unknown: true });
+  if (!closing) return missing('缺少期末快照，未能列出');
+  const securities = facts.holdings.filter((entry) => entry.assetType !== 'cash');
+  const unpriced = securities.filter((entry) => entry.valueHKD === null);
+  const priced = securities.filter((entry) => signOf(entry.valueHKD) === 1);
+  const larger = (best: Holding | null, entry: Holding) => (best === null || decimal(entry.valueHKD!) > decimal(best.valueHKD!) ? entry : best);
+
+  if (!closing.complete) {
+    const names = unpriced.length ? `${unpriced.slice(0, 3).map((entry) => entry.name || entry.ticker).join('、')}${unpriced.length > 3 ? '等' : ''}` : '';
+    const gap = unpriced.length ? `${unpriced.length} 項證券或加密資產缺少價格或匯率（${names}）` : '期末估值不完整，部分資產或未列入快照';
+    const best = priced.reduce(larger, null);
+    if (!best) return missing(unpriced.length ? `仍持有 ${unpriced.length} 項證券或加密資產，未能估值` : '期末估值不完整，未能列出', gap);
+    return missing(`${best.name}（只限已估值項目）`, money(best.valueHKD), `排名只包括 ${priced.length} 項已估值持倉；${gap}，未計入排名，實際最大資產可能不同`, '估值不完整，不計算佔比');
+  }
+
+  const risk = facts.risk?.status === 'available' ? facts.risk : null;
+  const hidden = (risk?.underlyings ?? []).filter((entry) => entry.opaque === 'fund_not_expanded' || entry.opaque === 'fund_unknown_part');
+  const top = risk ? largestUnderlying(risk.underlyings) : priced.reduce(larger, null);
+  const scope = hidden.length ? `排名不包括 ${hidden.length} 項未展開或成分未明的基金部分` : '';
+  if (top) return { value: `${top.name} ${shareText(top.valueHKD!, facts)}`, note: [risk ? '已計入基金底層' : '只計直接持倉', scope, money(top.valueHKD)], unknown: false };
+  if (hidden.length) return missing('只持有未展開的基金，未能列出單一資產', scope);
+  return { value: securities.some((entry) => signOf(entry.valueHKD) === -1) ? '沒有正值的證券或加密資產' : '沒有證券或加密資產持倉', note: [], unknown: false };
+}
+
 function buildRisks(facts: ReportFactsV2, money: (value: string | null | undefined, sign?: boolean) => string): HomeRisk[] {
   const { risk, stress } = facts;
   const available = risk?.status === 'available' ? risk : null;
@@ -85,13 +117,10 @@ function buildRisks(facts: ReportFactsV2, money: (value: string | null | undefin
   };
   const risks: HomeRisk[] = [];
 
-  const top = available ? largestUnderlying(available.underlyings) : null;
-  const direct = facts.holdings.filter((entry) => entry.assetType !== 'cash' && entry.valueHKD !== null)
-    .reduce<ReportFactsV2['holdings'][number] | null>((best, entry) => (best === null || decimal(entry.valueHKD!) > decimal(best.valueHKD!) ? entry : best), null);
-  const holding = top ?? (available ? null : direct);
+  const holding = largestHolding(facts, money);
   const holdingRule = against((metric) => metric.kind === 'largest_holding');
-  risks.push(holding ? { key: 'holding', label: '最大單一資產', value: `${holding.name} ${shareText(holding.valueHKD!, facts)}`, note: join(top ? '已計入基金底層' : '只計直接持倉', money(holding.valueHKD), holdingRule.limit), tag: holdingRule.tag, block: '06' }
-    : { key: 'holding', label: '最大單一資產', value: '沒有證券或加密資產持倉', note: '', tag: holdingRule.tag, block: '06' });
+  // 未能完整排名而又沒有對應警戒線時，標示資料不足，不可寫成沒有設定。
+  risks.push({ key: 'holding', label: '最大單一資產', value: holding.value, note: join(...holding.note, holdingRule.limit), tag: holding.unknown && !holdingRule.limit ? ruleTags.unavailable : holdingRule.tag, block: '06' });
 
   const theme = available?.themes.filter((entry) => entry.valueHKD !== '0').reduce<{ theme: RiskTheme; valueHKD: string } | null>((best, entry) => (best === null || decimal(entry.valueHKD) > decimal(best.valueHKD) ? entry : best), null);
   if (available) {
@@ -106,7 +135,8 @@ function buildRisks(facts: ReportFactsV2, money: (value: string | null | undefin
 
   const count = (status: RuleResult['status']) => rules.filter((rule) => rule.status === status).length;
   const [triggered, unknown] = [rules.filter((rule) => rule.status === 'triggered'), count('unavailable')];
-  risks.push(rules.length ? {
+  if (risk?.status === 'unavailable') risks.push({ key: 'rules', label: '已確認警戒線', value: '未能評估', note: join(describeReasons(risk.reasons), '估值補齊後才可判斷是否觸發'), tag: ruleTags.unavailable, block: '06' });
+  else risks.push(rules.length ? {
     key: 'rules', label: '已確認警戒線', value: triggered.length ? `${triggered.length} 條已觸發，共 ${rules.length} 條` : unknown ? `${unknown} 條未能判斷，共 ${rules.length} 條` : `${rules.length} 條均未觸發`,
     note: join(triggered.map((rule) => metricLabel(rule.metric)).join('、'), NO_THRESHOLD_NOTE), tag: triggered.length ? ruleTags.triggered : unknown ? ruleTags.unavailable : ruleTags.not_triggered, block: '06',
   } : { key: 'rules', label: '已確認警戒線', value: '未設定', note: NO_THRESHOLD_NOTE, tag: { text: NO_THRESHOLD, tone: 'neutral' }, block: '06' });

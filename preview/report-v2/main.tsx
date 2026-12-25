@@ -8,6 +8,7 @@ import { ReportSettingsPanel } from '../../src/components/analysis/ReportSetting
 import { MonthlyReportPanel } from '../../src/components/analysis/MonthlyReportPanel';
 import { MonthlyReportV2Details, MonthlyReportV2Summary } from '../../src/components/analysis/MonthlyReportV2View';
 import { RegenerationPreview } from '../../src/components/analysis/RegenerationPreview';
+import { buildChanges } from '../../src/lib/reportV2/revisionDiff.js';
 import { canStartGeneration, regenerationGate } from '../../src/lib/reportV2/regeneration.js';
 import { QuarterlyReportPanel } from '../../src/components/analysis/QuarterlyReportPanel';
 import { CurrencyToggle } from '../../src/components/ui/CurrencyToggle';
@@ -28,7 +29,7 @@ import type { FlowAnnotation, FlowReviewHistoryEntry, MonthlyFactsInput, Monthly
 import { caseA, caseAMorning, caseAUnverified, caseB, incompleteScenario, listed, normalScenario, reviewScenario, transitScenario } from './scenarios';
 import { alignedDecisionScenario, attributionScenario, caseC, caseD, decisionScenario } from './phase2Scenarios';
 import { debtOnlyScenario, overlapScenario, riskScenario, stressScenario } from './phase3Scenarios';
-import { conflictDemo, phase4Demos } from './phase4Scenarios';
+import { conflictDemo, missingPriceDemos, phase4Demos, regenerationDemo } from './phase4Scenarios';
 import { applySettingsChange, demoSettingsView } from './settingsDemo';
 import { demoTrades, demoTradesWithoutTime, midnightDemo } from './midnightScenario';
 import { legacySession, quarterlyReport, v2Session } from './sessions';
@@ -65,7 +66,7 @@ const initialSessions: AnalysisSession[] = [
   label('驗收16 主題重疊')(v2Session('case-16', overlapScenario(), 2)),
   label('驗收17 壓力測試')(v2Session('case-17', stressScenario(), 3)),
   label('驗收18 只有借款')(v2Session('case-18', debtOnlyScenario(), 4)),
-  ...[...phase4Demos(), conflictDemo()].map((entry) => label(entry.label)(v2Session(entry.id, entry.input, entry.revision, buildDataOnlyReport(entry.facts, entry.facts.narrative ?? undefined), entry.facts))),
+  ...[...phase4Demos(), conflictDemo(), ...missingPriceDemos()].map((entry) => label(entry.label)(v2Session(entry.id, entry.input, entry.revision, buildDataOnlyReport(entry.facts, entry.facts.narrative ?? undefined), entry.facts))),
   label('舊版月報')(legacySession('legacy', normalScenario())),
 ];
 
@@ -102,9 +103,10 @@ function Regenerate({ currency }: { currency: DisplayCurrency }) {
   const [simulateFailure, setSimulateFailure] = useState(false);
   const [review, setReview] = useState<{ error: string | null }>({ error: null });
   const { first, late, saved, current } = useMemo(() => {
-    const [original, , , , revised] = phase4Demos();
+    const [original] = phase4Demos();
+    const revised = regenerationDemo();
     const session = (demo: typeof original, revision: number, text: string) => label(text)(v2Session(`regenerate-${revision}`, demo.input, revision, '', demo.facts));
-    return { first: session(original, 1, '原有版本'), late: session(revised, 2, '補錄入金後'), saved: { id: 'regenerate-1', facts: { ...original.facts, revision: 1 } }, current: buildMonthlyFactsV2(revised.input) };
+    return { first: session(original, 1, '原有版本'), late: session({ ...revised, facts: { ...revised.facts, changes: buildChanges('regenerate-1', { ...original.facts, revision: 1 }, revised.facts) } }, 2, '補錄及更改門檻後'), saved: { id: 'regenerate-1', facts: { ...original.facts, revision: 1 } }, current: buildMonthlyFactsV2(revised.input) };
   }, []);
   const read = () => setReview({ error: simulateFailure ? '模擬：未能讀取最新資料。' : null });
   // 與分析頁共用同一把關。
@@ -115,7 +117,7 @@ function Regenerate({ currency }: { currency: DisplayCurrency }) {
     <>
       <section className="card">
         <h2>重新生成月報</h2>
-        <p className="table-hint">示範情況：第 1 版保存後，補錄了 11 月 25 日一筆 3,000 港元入金。</p>
+        <p className="table-hint">示範情況：第 1 版保存後，補錄了 11 月 25 日一筆 3,000 港元入金，並把人工智能曝險的門檻由 40% 改為 45%。</p>
         {stage === 'done' ? <p className="status-message" role="status">已另存第 2 版，第 1 版仍保留，可在歷史月報查閱。</p> : null}
         <button className="button button-primary" type="button" disabled={stage !== 'saved'} onClick={() => { read(); setStage('preview'); }}>重新生成（先看差異）</button>
         <label><input type="checkbox" checked={simulateFailure} disabled={stage === 'done'} onChange={(event) => setSimulateFailure(event.target.checked)} /> 模擬差異讀取失敗（取消勾選後按「重新讀取差異」即恢復）</label>

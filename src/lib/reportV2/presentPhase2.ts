@@ -1,5 +1,5 @@
 import type { ReportFactsV2 } from '../../types/reportV2';
-import type { AssetTradeStatus, AttributionLineKey, PolicyComponentKey, RebalanceFrequency, TrackingResult } from '../../types/reportV2Phase2';
+import type { AssetTradeStatus, AttributionLineKey, PolicyComponentKey, ReportV2PolicyBenchmark, RebalanceFrequency, TrackingResult } from '../../types/reportV2Phase2';
 import type { ReportV2Section } from './present';
 import { decimal, multiply, parseDecimal, toFixedText } from './decimal.js';
 
@@ -105,6 +105,10 @@ export interface PresentTools {
   residual: (total: string | null | undefined, parts: Array<[string | null | undefined, 1 | -1]>) => string;
 }
 
+/** 政策權重及再平衡方式；月報與版本差異共用。 */
+export const policyWeights = (policy: ReportV2PolicyBenchmark, dates = false) =>
+  `${policy.components.map((entry) => `${componentLabels[entry.key]} ${toFixedText(multiply(decimal(entry.weight), decimal(100)), 2)}%${dates && entry.startDate ? `（${entry.startDate} 至 ${entry.endDate}）` : ''}`).join('、')}，再平衡：${policy.rebalance ? rebalanceLabels[policy.rebalance] : '不詳'}`;
+
 /** 正文前的摘要段落：歸因、首三項貢獻及拖累、比較基準、操作成績。 */
 export function buildPhase2Sections(facts: ReportFactsV2, tools: PresentTools): ReportV2Section[] {
   const { attribution, benchmarks, decisions } = facts;
@@ -153,7 +157,7 @@ export function buildPhase2Sections(facts: ReportFactsV2, tools: PresentTools): 
       value: benchmarks.policy.returnHKD === null ? (benchmarks.policy.status === 'not_configured' ? '未設定' : '不提供') : ratio(benchmarks.policy.returnHKD),
       note: benchmarks.policy.status !== 'available' ? reasons(benchmarks.policy.reasons) : join(
         compareText(benchmarks.policy),
-        `${benchmarks.policy.components.map((entry) => `${componentLabels[entry.key]} ${toFixedText(multiply(decimal(entry.weight), decimal(100)), 2)}%${entry.startDate ? `（${entry.startDate} 至 ${entry.endDate}）` : ''}`).join('、')}，再平衡：${rebalanceLabels[benchmarks.policy.rebalance!]}`,
+        policyWeights(benchmarks.policy, true),
         reasons(benchmarks.policy.notes)) },
     { key: 'benchmark-hold', label: '維持原倉不動', value: benchmarks.hold.holdReturn === null ? '不提供' : ratio(benchmarks.hold.holdReturn),
       note: benchmarks.hold.status === 'unavailable' ? reasons(benchmarks.hold.reasons)

@@ -75,6 +75,7 @@ function stressLine(result, tools) {
     )
   };
 }
+const defenceFormula = ({ include, deduct }) => `${include.map((key) => defenceAssetLabels[key]).join("\uFF0B")}${deduct.length ? ` \u2212 ${deduct.map((key) => defenceLiabilityLabels[key]).join(" \u2212 ")}` : ""}`;
 const ruleStatus = { triggered: "\u5DF2\u89F8\u767C", not_triggered: "\u672A\u89F8\u767C", example: "\u793A\u4F8B\uFF0C\u672A\u78BA\u8A8D", unavailable: "\u672A\u80FD\u5224\u65B7" };
 function buildPhase3Sections(facts, tools) {
   const { risk, stress } = facts;
@@ -144,7 +145,7 @@ function buildPhase3Sections(facts, tools) {
         label: "\u9632\u5B88\u6DE8\u984D",
         value: defence.policy.netHKD === null ? "\u672A\u8A2D\u5B9A" : money(defence.policy.netHKD, true),
         note: defence.policy.status === "not_configured" ? "\u5C1A\u672A\u78BA\u8A8D\u5305\u62EC\u54EA\u4E9B\u8CC7\u7522\u53CA\u6263\u9664\u54EA\u4E9B\u8CA0\u50B5\uFF0C\u7CFB\u7D71\u4E0D\u4EE3\u70BA\u6C7A\u5B9A" : join(
-          `${defence.policy.include.map((key) => defenceAssetLabels[key]).join("\uFF0B")}${defence.policy.deduct.length ? ` \u2212 ${defence.policy.deduct.map((key) => defenceLiabilityLabels[key]).join(" \u2212 ")}` : ""}`,
+          defenceFormula(defence.policy),
           defence.policy.status === "example" ? "\u53EA\u4F5C\u793A\u4F8B\uFF0C\u653F\u7B56\u672A\u78BA\u8A8D" : `\u653F\u7B56\u7B2C ${defence.policy.version} \u7248`
         )
       }
@@ -232,6 +233,7 @@ export {
   buildRiskDetailSections,
   comparatorLabels,
   defenceAssetLabels,
+  defenceFormula,
   defenceLiabilityLabels,
   denominatorLabels,
   formatFactor,

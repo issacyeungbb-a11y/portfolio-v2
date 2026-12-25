@@ -50,6 +50,29 @@ const ruleTags = {
 };
 const observedText = (rule) => rule.observed === null ? "" : `\u73FE\u70BA ${rule.denominator === null ? formatFactor(rule.observed) : formatRatio(rule.observed, {})}`;
 const ruleNote = (rule) => join(`\u689D\u4EF6\uFF1A${ruleLimit(rule)}`, observedText(rule), describeReasons(rule.reasons));
+function largestHolding(facts, money) {
+  const { closing } = facts.balances;
+  const missing = (value, ...note) => ({ value, note, unknown: true });
+  if (!closing) return missing("\u7F3A\u5C11\u671F\u672B\u5FEB\u7167\uFF0C\u672A\u80FD\u5217\u51FA");
+  const securities = facts.holdings.filter((entry) => entry.assetType !== "cash");
+  const unpriced = securities.filter((entry) => entry.valueHKD === null);
+  const priced = securities.filter((entry) => signOf(entry.valueHKD) === 1);
+  const larger = (best, entry) => best === null || decimal(entry.valueHKD) > decimal(best.valueHKD) ? entry : best;
+  if (!closing.complete) {
+    const names = unpriced.length ? `${unpriced.slice(0, 3).map((entry) => entry.name || entry.ticker).join("\u3001")}${unpriced.length > 3 ? "\u7B49" : ""}` : "";
+    const gap = unpriced.length ? `${unpriced.length} \u9805\u8B49\u5238\u6216\u52A0\u5BC6\u8CC7\u7522\u7F3A\u5C11\u50F9\u683C\u6216\u532F\u7387\uFF08${names}\uFF09` : "\u671F\u672B\u4F30\u503C\u4E0D\u5B8C\u6574\uFF0C\u90E8\u5206\u8CC7\u7522\u6216\u672A\u5217\u5165\u5FEB\u7167";
+    const best = priced.reduce(larger, null);
+    if (!best) return missing(unpriced.length ? `\u4ECD\u6301\u6709 ${unpriced.length} \u9805\u8B49\u5238\u6216\u52A0\u5BC6\u8CC7\u7522\uFF0C\u672A\u80FD\u4F30\u503C` : "\u671F\u672B\u4F30\u503C\u4E0D\u5B8C\u6574\uFF0C\u672A\u80FD\u5217\u51FA", gap);
+    return missing(`${best.name}\uFF08\u53EA\u9650\u5DF2\u4F30\u503C\u9805\u76EE\uFF09`, money(best.valueHKD), `\u6392\u540D\u53EA\u5305\u62EC ${priced.length} \u9805\u5DF2\u4F30\u503C\u6301\u5009\uFF1B${gap}\uFF0C\u672A\u8A08\u5165\u6392\u540D\uFF0C\u5BE6\u969B\u6700\u5927\u8CC7\u7522\u53EF\u80FD\u4E0D\u540C`, "\u4F30\u503C\u4E0D\u5B8C\u6574\uFF0C\u4E0D\u8A08\u7B97\u4F54\u6BD4");
+  }
+  const risk = facts.risk?.status === "available" ? facts.risk : null;
+  const hidden = (risk?.underlyings ?? []).filter((entry) => entry.opaque === "fund_not_expanded" || entry.opaque === "fund_unknown_part");
+  const top = risk ? largestUnderlying(risk.underlyings) : priced.reduce(larger, null);
+  const scope = hidden.length ? `\u6392\u540D\u4E0D\u5305\u62EC ${hidden.length} \u9805\u672A\u5C55\u958B\u6216\u6210\u5206\u672A\u660E\u7684\u57FA\u91D1\u90E8\u5206` : "";
+  if (top) return { value: `${top.name} ${shareText(top.valueHKD, facts)}`, note: [risk ? "\u5DF2\u8A08\u5165\u57FA\u91D1\u5E95\u5C64" : "\u53EA\u8A08\u76F4\u63A5\u6301\u5009", scope, money(top.valueHKD)], unknown: false };
+  if (hidden.length) return missing("\u53EA\u6301\u6709\u672A\u5C55\u958B\u7684\u57FA\u91D1\uFF0C\u672A\u80FD\u5217\u51FA\u55AE\u4E00\u8CC7\u7522", scope);
+  return { value: securities.some((entry) => signOf(entry.valueHKD) === -1) ? "\u6C92\u6709\u6B63\u503C\u7684\u8B49\u5238\u6216\u52A0\u5BC6\u8CC7\u7522" : "\u6C92\u6709\u8B49\u5238\u6216\u52A0\u5BC6\u8CC7\u7522\u6301\u5009", note: [], unknown: false };
+}
 function buildRisks(facts, money) {
   const { risk, stress } = facts;
   const available = risk?.status === "available" ? risk : null;
@@ -60,11 +83,9 @@ function buildRisks(facts, money) {
     return rule ? { tag: ruleTags[rule.status], limit: ruleNote(rule) } : { tag: { text: NO_THRESHOLD, tone: "neutral" }, limit: "" };
   };
   const risks = [];
-  const top = available ? largestUnderlying(available.underlyings) : null;
-  const direct = facts.holdings.filter((entry) => entry.assetType !== "cash" && entry.valueHKD !== null).reduce((best, entry) => best === null || decimal(entry.valueHKD) > decimal(best.valueHKD) ? entry : best, null);
-  const holding = top ?? (available ? null : direct);
+  const holding = largestHolding(facts, money);
   const holdingRule = against((metric) => metric.kind === "largest_holding");
-  risks.push(holding ? { key: "holding", label: "\u6700\u5927\u55AE\u4E00\u8CC7\u7522", value: `${holding.name} ${shareText(holding.valueHKD, facts)}`, note: join(top ? "\u5DF2\u8A08\u5165\u57FA\u91D1\u5E95\u5C64" : "\u53EA\u8A08\u76F4\u63A5\u6301\u5009", money(holding.valueHKD), holdingRule.limit), tag: holdingRule.tag, block: "06" } : { key: "holding", label: "\u6700\u5927\u55AE\u4E00\u8CC7\u7522", value: "\u6C92\u6709\u8B49\u5238\u6216\u52A0\u5BC6\u8CC7\u7522\u6301\u5009", note: "", tag: holdingRule.tag, block: "06" });
+  risks.push({ key: "holding", label: "\u6700\u5927\u55AE\u4E00\u8CC7\u7522", value: holding.value, note: join(...holding.note, holdingRule.limit), tag: holding.unknown && !holdingRule.limit ? ruleTags.unavailable : holdingRule.tag, block: "06" });
   const theme = available?.themes.filter((entry) => entry.valueHKD !== "0").reduce((best, entry) => best === null || decimal(entry.valueHKD) > decimal(best.valueHKD) ? entry : best, null);
   if (available) {
     const themeRule = against((metric) => metric.kind === "theme" && metric.themes.length === 1 && metric.themes[0] === theme?.theme);
@@ -74,7 +95,8 @@ function buildRisks(facts, money) {
   if (available) risks.push(worst ? { key: "stress", label: "\u58D3\u529B\u6E2C\u8A66\u6700\u5927\u640D\u5931", value: money(`-${worst.lossHKD}`, true), note: join(worst.name, worst.lossShareOfNet === null ? "" : `\u4F54\u6DE8\u8CC7\u7522 ${formatRatio(worst.lossShareOfNet, {})}`, worst.uncovered.length ? `\u53E6\u6709 ${worst.uncovered.length} \u9805\u672A\u6DB5\u84CB` : ""), tag: { text: "\u5047\u8A2D\u60C5\u5883", tone: "neutral" }, block: "07" } : { key: "stress", label: "\u58D3\u529B\u6E2C\u8A66\u6700\u5927\u640D\u5931", value: "\u6240\u5217\u60C5\u5883\u6C92\u6709\u640D\u5931", note: "\u53EA\u53CD\u6620\u5DF2\u8A2D\u5B9A\u7684\u5047\u8A2D\u8DCC\u5E45", tag: { text: "\u5047\u8A2D\u60C5\u5883", tone: "neutral" }, block: "07" });
   const count = (status) => rules.filter((rule) => rule.status === status).length;
   const [triggered, unknown] = [rules.filter((rule) => rule.status === "triggered"), count("unavailable")];
-  risks.push(rules.length ? {
+  if (risk?.status === "unavailable") risks.push({ key: "rules", label: "\u5DF2\u78BA\u8A8D\u8B66\u6212\u7DDA", value: "\u672A\u80FD\u8A55\u4F30", note: join(describeReasons(risk.reasons), "\u4F30\u503C\u88DC\u9F4A\u5F8C\u624D\u53EF\u5224\u65B7\u662F\u5426\u89F8\u767C"), tag: ruleTags.unavailable, block: "06" });
+  else risks.push(rules.length ? {
     key: "rules",
     label: "\u5DF2\u78BA\u8A8D\u8B66\u6212\u7DDA",
     value: triggered.length ? `${triggered.length} \u689D\u5DF2\u89F8\u767C\uFF0C\u5171 ${rules.length} \u689D` : unknown ? `${unknown} \u689D\u672A\u80FD\u5224\u65B7\uFF0C\u5171 ${rules.length} \u689D` : `${rules.length} \u689D\u5747\u672A\u89F8\u767C`,

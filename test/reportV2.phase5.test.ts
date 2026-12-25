@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DEMO_BODY, legacySession, v2Session } from '../preview/report-v2/sessions.ts';
 import * as scenarios from '../preview/report-v2/scenarios.ts';
-import { approvedRule, conflictDemo, demoNarrative, originalRule, phase4Demos, phase4Facts } from '../preview/report-v2/phase4Scenarios.ts';
+import { approvedRule, conflictDemo, demoNarrative, originalRule, phase4Demos, phase4Facts, trackedInput } from '../preview/report-v2/phase4Scenarios.ts';
 import { buildDataOnlyReport } from '../src/lib/reportV2/dataOnly.js';
 import { buildHome } from '../src/lib/reportV2/home.js';
 import { buildReportLayout, splitBody } from '../src/lib/reportV2/layout.js';
@@ -15,7 +15,7 @@ import { canStartGeneration, regenerationGate, type RegenerationInput } from '..
 import { trackedForSettings } from '../src/lib/reportV2/presentPhase4.js';
 import { buildMonthlyCopyText } from '../src/lib/portfolio/monthlyReportCopy.ts';
 import { buildMonthlyQuestionV2 } from '../server/monthlyReportV2Generate.js';
-import type { ReportFactsV2 } from '../src/types/reportV2';
+import type { MonthlyFactsInput, ReportFactsV2 } from '../src/types/reportV2';
 import type { DisplayCurrency } from '../src/types/portfolio';
 import type { RiskRule } from '../src/types/reportV2Phase3';
 
@@ -242,4 +242,63 @@ test('重新生成把關：未能確定舊版、讀取中、失敗、月份不�
   assert.deepEqual([ready.status, canStartGeneration(ready, false), canStartGeneration(ready, true)], ['ready', false, true]);
   const first = regenerationGate({ ...base, saved: null });
   assert.deepEqual([first.status, canStartGeneration(first, false)], ['first', true]);
+});
+
+test('最大單一資產：缺價、缺匯率、欠快照或基金未展開均不可稱為沒有持倉；部分缺價須註明排名範圍', () => {
+  const { stock } = scenarios;
+  const facts = (rows: Parameters<typeof snapshot>[1] | null, risk: MonthlyFactsInput['risk'] = trackedInput([originalRule]).risk) =>
+    buildMonthlyFactsV2(monthInput({ risk, opening: snapshot(MONTH_START, [cash(1_000)]), closing: rows && snapshot(MONTH_END, rows) }));
+  const row = (value: ReportFactsV2, key = 'holding') => buildHome(value, 'HKD').risks.find((entry) => entry.key === key)!;
+  const other = { assetId: 'demo-other', ticker: 'DEMO-O', name: '示範其他股票' };
+  for (const [name, value] of [
+    ['缺價', facts([cash(1_000), stock(15, null)])], ['零價', facts([cash(1_000), stock(15, 0)])], ['沒有期末快照', facts(null)],
+    ['沒有風險設定', facts([cash(1_000), stock(15, null)], undefined)],
+    ['基金未展開', facts([cash(1_000), stock(15, 100, { assetType: 'etf' })])],
+  ] as const) {
+    const { value: text, tag } = row(value);
+    assert.doesNotMatch(text, /沒有.*持倉/, name);
+    assert.equal(tag.text, '未能判斷', name);
+    assert.doesNotMatch(buildCopyTextV2(value, '', 'HKD'), /沒有證券或加密資產持倉/, name);
+  }
+  const partial = facts([cash(1_000), stock(15, null), stock(10, 20, other), stock(5, 10, { ...other, assetId: 'demo-small', ticker: 'DEMO-S', name: '示範較小股票' })]);
+  assert.match(row(partial).value, /^示範其他股票（只限已估值項目）$/);
+  assert.match(row(partial).note, /排名只包括 2 項已估值持倉；1 項證券或加密資產缺少價格或匯率.*未計入排名.*不計算佔比/);
+  // 已設定的警戒線因估值不足未能評估，不可寫成未設定。
+  assert.deepEqual([row(partial, 'rules').value, row(partial, 'rules').tag.text], ['未能評估', '未能判斷']);
+  // 全部已估值時，不加排名範圍；只有現金才可說沒有持倉。
+  const full = facts([cash(1_000), stock(10, 20, other)]);
+  assert.match(row(full).value, /^示範其他股票 佔淨資產/);
+  assert.doesNotMatch(row(full).note, /排名/);
+  assert.equal(row(facts([cash(1_000)])).value, '沒有證券或加密資產持倉');
+});
+
+test('版本差異：設定的任何改變均列出新舊內容及版本，即使狀態及數字不變；沒有改變時不列出', () => {
+  const saved: ReportFactsV2 = { ...phase4Facts(), revision: 1 };
+  const compare = (rules: RiskRule[], extra: Partial<NonNullable<MonthlyFactsInput['risk']>> = {}) => {
+    const input = trackedInput(rules);
+    return previewChanges('x', saved, buildMonthlyFactsV2({ ...input, risk: { ...input.risk!, ...extra } })).lines.filter((entry) => entry.id.startsWith('settings.'));
+  };
+  const second = (change: Partial<RiskRule>): RiskRule[] => [originalRule, { ...approvedRule, threshold: originalRule.threshold, ...change } as RiskRule];
+  assert.deepEqual(compare([originalRule]), []);
+  for (const [change, pattern] of [
+    [{ threshold: '0.45' }, /高於 45\.00%（分母：淨資產）/], [{ comparator: '>=' }, /不低於 40\.00%/], [{ denominator: 'positive_assets' }, /分母：正值資產/],
+    [{ metric: { kind: 'theme', themes: ['crypto'] } }, /加密資產曝險高於/], [{}, /2026-11-15 起生效/],
+  ] as Array<[Partial<RiskRule>, RegExp]>) {
+    const [line, ...rest] = compare(second(change));
+    assert.equal(rest.length, 0);
+    assert.match(line.before, /^第 1 版：人工智能曝險高於 40\.00%（分母：淨資產）/);
+    assert.match(line.after, /^第 2 版：/);
+    assert.match(line.after, pattern);
+  }
+  // 新增、停用及防守政策。
+  assert.deepEqual(compare([originalRule, { ...originalRule, ruleId: 'demo-new', threshold: '0.9' }]).map((entry) => [entry.before, /^第 1 版：.*90\.00%/.test(entry.after)]), [['沒有此項', true]]);
+  assert.deepEqual(compare(second({ retired: true })).map((entry) => entry.after), ['本版沒有此項']);
+  const policy = { version: 1, effectiveFrom: '2026-10-01', recordedAt: '2026-10-01T09:00:00+08:00', reason: '示範', confirmed: true, include: ['cash'], deduct: ['borrowing'] };
+  assert.deepEqual(compare([originalRule], { defence: [policy] as never }).map((entry) => entry.id), ['settings.defence']);
+  // 設定排在最前，差異過多時亦不會被省略；估值不足時不可說成設定已移除。
+  const all = previewChanges('x', saved, buildMonthlyFactsV2(trackedInput(second({ threshold: '0.45' }))));
+  assert.equal(all.lines[0].id, 'settings.rule-demo-ai-limit');
+  const input = trackedInput();
+  const unpriced = buildMonthlyFactsV2({ ...input, closing: { ...input.closing!, holdings: input.closing!.holdings.map((entry) => (entry.assetType === 'cash' ? entry : { ...entry, price: null })) } });
+  assert.equal(previewChanges('x', saved, unpriced).lines.find((entry) => entry.id === 'settings.rule-demo-ai-limit')!.after, '本版資料不足，未能列出');
 });
