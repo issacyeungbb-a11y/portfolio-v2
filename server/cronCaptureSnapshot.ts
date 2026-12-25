@@ -379,12 +379,18 @@ export async function runManualDailySnapshot(options: { force?: boolean } = {}) 
       triggeredAt: new Date().toISOString(),
       durationMs: getDurationMs(startedAt),
     };
-    console.info('[manual-capture-snapshot]', payload);
+    logSnapshotRun('[manual-capture-snapshot]', payload);
     return payload;
   }
 
   // No snapshot or fallback only → run normal readiness workflow (may upgrade to strict)
   return runDailySnapshotWorkflow('manual', undefined, undefined, force);
+}
+
+/** 日誌只記錄狀態及項數；金額與持倉代號只存在於回應及資料庫，不寫入託管平台日誌。 */
+export function logSnapshotRun(label: string, payload: Record<string, unknown>) {
+  const hidden = /ValueHKD$|Symbols?$/;
+  console.info(label, JSON.parse(JSON.stringify(payload, (key, value) => (hidden.test(key) ? undefined : value))));
 }
 
 async function runDailySnapshotWorkflow(
@@ -443,7 +449,7 @@ async function runDailySnapshotWorkflow(
         durationMs,
         stepTimings,
       };
-      console.info(logLabel, payload);
+      logSnapshotRun(logLabel, payload);
       return payload;
     }
 
@@ -465,7 +471,7 @@ async function runDailySnapshotWorkflow(
       durationMs,
       stepTimings,
     };
-    console.info(logLabel, payload);
+    logSnapshotRun(logLabel, payload);
     return payload;
   }
 
@@ -507,7 +513,7 @@ async function runDailySnapshotWorkflow(
         durationMs,
         stepTimings,
       };
-      console.info(logLabel, payload);
+      logSnapshotRun(logLabel, payload);
       return payload;
     }
 
@@ -532,7 +538,7 @@ async function runDailySnapshotWorkflow(
       durationMs,
       stepTimings,
     };
-    console.info(logLabel, payload);
+    logSnapshotRun(logLabel, payload);
     return payload;
   }
 
@@ -559,7 +565,7 @@ async function runDailySnapshotWorkflow(
     durationMs,
     stepTimings,
   };
-  console.info(logLabel, payload);
+  logSnapshotRun(logLabel, payload);
   return payload;
 }
 

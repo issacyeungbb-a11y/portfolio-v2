@@ -4,7 +4,7 @@ import { after, mock, test } from 'node:test';
 import { deleteApp, getApps, initializeApp } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
 
-import { verifyAssetsReadyForDailySnapshot } from '../server/cronCaptureSnapshot.js';
+import { logSnapshotRun, verifyAssetsReadyForDailySnapshot } from '../server/cronCaptureSnapshot.js';
 
 const app = getApps()[0] ?? initializeApp({ projectId: 'demo-snapshot-guard' });
 let pending: string[] = [];
@@ -50,4 +50,20 @@ test('已移除資產遺留的待核對紀錄不阻礙快照；仍持有者照�
   assert.equal(waiting.isReady, false);
   assert.equal(waiting.pendingReviewCount, 3);
   pending = [];
+});
+
+test('快照日誌只有狀態及項數，不含資產總值或持倉代號；原有回應不變', () => {
+  const lines: unknown[][] = [];
+  const info = mock.method(console, 'info', (...args: unknown[]) => { lines.push(args); });
+  const payload = {
+    ok: true, assetCount: 10, totalValueHKD: 825367.2, snapshotId: 'daily-2026-12-26', coveragePct: 90,
+    fallbackAssetSymbols: ['PRIVATE-A'], staleAssetSymbols: ['PRIVATE-B'],
+    snapshotReadinessSummary: { totalAssets: 10, largestStaleAssetSymbol: 'PRIVATE-C', largestStaleAssetPct: 12 },
+  };
+  const before = structuredClone(payload);
+  logSnapshotRun('[cron-daily-update/snapshot]', payload);
+  info.mock.restore();
+  assert.doesNotMatch(JSON.stringify(lines), /825367|PRIVATE|ValueHKD|Symbol/);
+  assert.deepEqual(lines, [['[cron-daily-update/snapshot]', { ok: true, assetCount: 10, snapshotId: 'daily-2026-12-26', coveragePct: 90, snapshotReadinessSummary: { totalAssets: 10, largestStaleAssetPct: 12 } }]]);
+  assert.deepEqual(payload, before);
 });

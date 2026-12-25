@@ -97,7 +97,9 @@ async function runCryptoMonthlyDetection(): Promise<Record<string, unknown>> {
       auditMonths: preview.auditMonths,
       conflicts: preview.conflicts,
     };
-    console.info('[crypto-monthly-detect] 唯讀檢查完成', JSON.stringify(result));
+    // 差異內容可含金額，只保存於執行紀錄；日誌只列數量。
+    const { conflicts: _conflicts, ...summary } = result;
+    console.info('[crypto-monthly-detect] 唯讀檢查完成', JSON.stringify(summary));
     return result;
   } catch (error) {
     const result = {
@@ -414,10 +416,10 @@ export async function runDailyUpdate(trigger: 'scheduled' | 'rescue'): Promise<R
                 appliedCount += outcome.appliedCount;
                 pendingReviewCount += outcome.pendingCount;
                 await addProcessedAssets(dateKey, [asset.id]);
-                console.info(`[cron-daily-update] 單項重試成功: ${asset.symbol}`);
+                console.info(`[cron-daily-update] 單項重試成功: ${asset.id}`);
               } catch (assetError) {
                 const assetMsg = assetError instanceof Error ? assetError.message : String(assetError);
-                console.error(`[cron-daily-update] 單項重試失敗: ${asset.symbol}:`, assetMsg);
+                console.error(`[cron-daily-update] 單項重試失敗: ${asset.id}:`, assetMsg);
                 perAssetFailed.push(asset.id);
               }
             }

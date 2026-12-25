@@ -259,10 +259,14 @@ async function runManualDailySnapshot(options = {}) {
       triggeredAt: (/* @__PURE__ */ new Date()).toISOString(),
       durationMs: getDurationMs(startedAt)
     };
-    console.info("[manual-capture-snapshot]", payload);
+    logSnapshotRun("[manual-capture-snapshot]", payload);
     return payload;
   }
   return runDailySnapshotWorkflow("manual", void 0, void 0, force);
+}
+function logSnapshotRun(label, payload) {
+  const hidden = /ValueHKD$|Symbols?$/;
+  console.info(label, JSON.parse(JSON.stringify(payload, (key, value) => hidden.test(key) ? void 0 : value)));
 }
 async function runDailySnapshotWorkflow(mode, fxRates, preloadedAssets, force = false) {
   const startedAt = Date.now();
@@ -309,7 +313,7 @@ async function runDailySnapshotWorkflow(mode, fxRates, preloadedAssets, force = 
         durationMs: durationMs2,
         stepTimings
       };
-      console.info(logLabel, payload3);
+      logSnapshotRun(logLabel, payload3);
       return payload3;
     }
     const payload2 = {
@@ -327,7 +331,7 @@ async function runDailySnapshotWorkflow(mode, fxRates, preloadedAssets, force = 
       durationMs: durationMs2,
       stepTimings
     };
-    console.info(logLabel, payload2);
+    logSnapshotRun(logLabel, payload2);
     return payload2;
   }
   if (readiness.canUseFallback) {
@@ -364,7 +368,7 @@ async function runDailySnapshotWorkflow(mode, fxRates, preloadedAssets, force = 
         durationMs: durationMs2,
         stepTimings
       };
-      console.info(logLabel, payload3);
+      logSnapshotRun(logLabel, payload3);
       return payload3;
     }
     const payload2 = {
@@ -385,7 +389,7 @@ async function runDailySnapshotWorkflow(mode, fxRates, preloadedAssets, force = 
       durationMs: durationMs2,
       stepTimings
     };
-    console.info(logLabel, payload2);
+    logSnapshotRun(logLabel, payload2);
     return payload2;
   }
   const durationMs = getDurationMs(startedAt);
@@ -408,7 +412,7 @@ async function runDailySnapshotWorkflow(mode, fxRates, preloadedAssets, force = 
     durationMs,
     stepTimings
   };
-  console.info(logLabel, payload);
+  logSnapshotRun(logLabel, payload);
   return payload;
 }
 function getCronSnapshotErrorResponse(error, route = CRON_ROUTE) {
@@ -444,6 +448,7 @@ function getCronSnapshotErrorResponse(error, route = CRON_ROUTE) {
 export {
   buildSnapshotReadinessSummary,
   getCronSnapshotErrorResponse,
+  logSnapshotRun,
   runManualDailySnapshot,
   runScheduledDailySnapshot,
   verifyAssetsReadyForDailySnapshot,

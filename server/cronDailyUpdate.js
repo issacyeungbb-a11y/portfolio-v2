@@ -78,7 +78,8 @@ async function runCryptoMonthlyDetection() {
       auditMonths: preview.auditMonths,
       conflicts: preview.conflicts
     };
-    console.info("[crypto-monthly-detect] \u552F\u8B80\u6AA2\u67E5\u5B8C\u6210", JSON.stringify(result));
+    const { conflicts: _conflicts, ...summary } = result;
+    console.info("[crypto-monthly-detect] \u552F\u8B80\u6AA2\u67E5\u5B8C\u6210", JSON.stringify(summary));
     return result;
   } catch (error) {
     const result = {
@@ -329,10 +330,10 @@ async function runDailyUpdate(trigger) {
                 appliedCount += outcome.appliedCount;
                 pendingReviewCount += outcome.pendingCount;
                 await addProcessedAssets(dateKey, [asset.id]);
-                console.info(`[cron-daily-update] \u55AE\u9805\u91CD\u8A66\u6210\u529F: ${asset.symbol}`);
+                console.info(`[cron-daily-update] \u55AE\u9805\u91CD\u8A66\u6210\u529F: ${asset.id}`);
               } catch (assetError) {
                 const assetMsg = assetError instanceof Error ? assetError.message : String(assetError);
-                console.error(`[cron-daily-update] \u55AE\u9805\u91CD\u8A66\u5931\u6557: ${asset.symbol}:`, assetMsg);
+                console.error(`[cron-daily-update] \u55AE\u9805\u91CD\u8A66\u5931\u6557: ${asset.id}:`, assetMsg);
                 perAssetFailed.push(asset.id);
               }
             }
