@@ -28,6 +28,8 @@ import { callPortfolioFunction } from '../lib/api/vercelFunctions';
 import { usePeriodicReportGeneration } from '../hooks/usePeriodicReportGeneration';
 import { getMonthlyReportPeriod, listCompletedReportMonths } from '../lib/portfolio/monthlyAnalysisJob';
 import { useMonthlyFlowReview } from '../hooks/useMonthlyFlowReview';
+import { useReportSettings } from '../hooks/useReportSettings';
+import { ReportSettingsPanel } from '../components/analysis/ReportSettingsPanel';
 import { MonthlyFlowReviewPanel } from '../components/analysis/MonthlyFlowReviewPanel';
 import { buildMonthlyCopyText } from '../lib/portfolio/monthlyReportCopy';
 import { REPORT_V2_UI_ENABLED } from '../lib/reportV2Flag';
@@ -349,6 +351,8 @@ export function AnalysisPage() {
   const [isFlowReviewOpen, setIsFlowReviewOpen] = useState(false);
   const selectedReportMonth = reportMonth ?? currentMonthPeriod.key;
   const flowReview = useMonthlyFlowReview(selectedReportMonth, REPORT_V2_UI_ENABLED && isFlowReviewOpen);
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const reportSettings = useReportSettings(selectedReportMonth, REPORT_V2_UI_ENABLED && isSettingsOpen);
   const generatingPeriodicReport = monthlyGeneration.running ? 'monthly'
     : quarterlyGeneration.running ? 'quarterly' : null;
 
@@ -653,6 +657,9 @@ export function AnalysisPage() {
             <button className="button button-secondary" type="button" aria-expanded={isFlowReviewOpen} onClick={() => setIsFlowReviewOpen((open) => !open)}>
               {isFlowReviewOpen ? '收起流水核對' : '核對資金流水'}
             </button>
+            <button className="button button-secondary" type="button" aria-expanded={isSettingsOpen} onClick={() => setIsSettingsOpen((open) => !open)}>
+              {isSettingsOpen ? '收起設定' : '基準及交易檢討設定'}
+            </button>
           </div>
         ) : null}
 
@@ -713,6 +720,9 @@ export function AnalysisPage() {
 
       {REPORT_V2_UI_ENABLED && isMonthlyTab && isFlowReviewOpen ? (
         <MonthlyFlowReviewPanel view={flowReview.view} busy={flowReview.busy} error={flowReview.error} onReload={flowReview.reload} onChange={flowReview.change} />
+      ) : null}
+      {REPORT_V2_UI_ENABLED && isMonthlyTab && isSettingsOpen ? (
+        <ReportSettingsPanel view={reportSettings.view} busy={reportSettings.busy} error={reportSettings.error} onReload={reportSettings.reload} onChange={reportSettings.change} />
       ) : null}
 
       <div id="stored-reports">

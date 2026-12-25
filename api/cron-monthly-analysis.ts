@@ -8,7 +8,8 @@ import {
   getScheduledAnalysisErrorResponse,
 } from '../server/scheduledAnalysis.js';
 import { getMonthlyAnalysisJob, isMonthlyJobId, runMonthlyAnalysisJob, startMonthlyAnalysisJob } from '../server/monthlyAnalysisJobs.js';
-import { getMonthlyFlowReviewView, isReportV2Enabled, parseMonth, ReportV2Error, updateMonthlyReview } from '../server/monthlyReportV2.js';
+import { SETTINGS_ACTIONS } from '../src/lib/reportV2/settings.js';
+import { changeReportSettings, getMonthlyFlowReviewView, getReportSettingsView, isReportV2Enabled, parseMonth, ReportV2Error, updateMonthlyReview } from '../server/monthlyReportV2.js';
 import {
   getPortfolioAccessErrorResponse,
   isPortfolioAccessError,
@@ -43,6 +44,11 @@ export default async function handler(request: ApiRequest, response: ApiResponse
         sendJson(response, 200, { ok: true, route, view: await getMonthlyFlowReviewView(query.get('review')) });
         return;
       }
+      if (query.has('settings')) {
+        requireReportV2();
+        sendJson(response, 200, { ok: true, route, settings: await getReportSettingsView(query.get('settings')) });
+        return;
+      }
       const jobId = query.get('jobId') ?? undefined;
       if (jobId && !isMonthlyJobId(jobId)) {
         sendJson(response, 400, { ok: false, route, message: '月報工作編號無效。' });
@@ -58,6 +64,11 @@ export default async function handler(request: ApiRequest, response: ApiResponse
     if (wantsV2) {
       requireReportV2();
       if (body!.reportVersion !== 2) throw new ReportV2Error('月報版本無效。');
+      if (SETTINGS_ACTIONS.includes(body!.action as string)) {
+        const settings = await changeReportSettings(body!.month, body as Parameters<typeof changeReportSettings>[1], body!.expectedVersion);
+        sendJson(response, 200, { ok: true, route, settings });
+        return;
+      }
       if (body!.action !== undefined) {
         const view = await updateMonthlyReview(body!.month, body as Parameters<typeof updateMonthlyReview>[1], body!.expectedVersion);
         sendJson(response, 200, { ok: true, route, view });

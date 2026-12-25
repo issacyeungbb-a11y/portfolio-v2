@@ -54,6 +54,7 @@ const SHARED_SRC_MODULES = [
   'src/lib/reportV2/buildFacts.ts',
   'src/lib/reportV2/present.ts',
   'src/lib/reportV2/presentPhase2.ts',
+  'src/lib/reportV2/settings.ts',
   'src/lib/reportV2/captureFields.ts',
   'src/lib/reportV2/review.ts',
   'src/lib/reportV2/midnight.ts',

@@ -36,6 +36,7 @@ const problems = [];
 async function open(width, height) {
   const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: shots ? 2 : 1 });
   const page = await context.newPage();
+  page.setDefaultTimeout(8_000);
   page.on('request', (request) => requests.add(request.url()));
   page.on('pageerror', (error) => problems.push(`頁面錯誤：${error.message}`));
   page.on('console', (message) => { if (message.type() === 'error') problems.push(`主控台錯誤：${message.text()}`); });
@@ -54,7 +55,7 @@ await Promise.all([[390, 844], [768, 1024], [1440, 900]].map(async ([width, heig
   const page = await open(width, height);
   const views = [
     ['normal', () => selectReport(page, '資料齊全')], ['incomplete', () => selectReport(page, '資料不全')], ['legacy', () => selectReport(page, '舊版月報')],
-    ['review', () => tab(page, '流水核對示範')], ['quarterly', () => tab(page, '季報幣別修正')], ['privacy', () => tab(page, '外部搜尋私隱')], ['midnight', () => tab(page, '零時估值模擬')], ['custom', () => tab(page, '自訂驗收個案')],
+    ['decisions', () => selectReport(page, '歸因、基準及交易檢討')], ['review', () => tab(page, '流水核對示範')], ['settings', () => tab(page, '基準及交易設定')], ['quarterly', () => tab(page, '季報幣別修正')], ['privacy', () => tab(page, '外部搜尋私隱')], ['midnight', () => tab(page, '零時估值模擬')], ['custom', () => tab(page, '自訂驗收個案')],
   ];
   for (const [name, go] of views) {
     await go();
@@ -62,7 +63,7 @@ await Promise.all([[390, 844], [768, 1024], [1440, 900]].map(async ([width, heig
     if (shots) await page.screenshot({ path: `${shots}/${width}-${name}.png`, fullPage: true });
   }
   await page.context().close();
-  pass(`${width} 像素：七個畫面均沒有整頁橫向溢出`);
+  pass(`${width} 像素：${views.length} 個畫面均沒有整頁橫向溢出`);
 }));
 
 const page = await open(1440, 900);
@@ -108,6 +109,57 @@ const copied = await page.getByTestId('copied').innerText();
 for (const text of shown) assert.ok(copied.includes(text), `複製內容缺少「${text}」`);
 for (const text of ['顯示幣別', '報告期間', '資金流水核對']) assert.ok(copied.includes(text));
 pass(`複製內容包含畫面全部 ${shown.length} 項數值，並附日期、口徑及幣別`);
+
+// 第二階段：個案丙、丁、綜合示範及缺少基準數據。
+const money = (value) => `HKD ${value}`;
+const copyText = async () => { await page.getByRole('button', { name: '複製內容' }).click(); return page.getByTestId('copied').innerText(); };
+const everyLine = async () => page.locator('.report-v2-lines dd strong').allInnerTexts();
+for (const [name, expected, detail] of [
+  ['個案丙', { 'attribution-original': '-100.00', 'attribution-added': '+50.00', 'attribution-fees': '-2.00', 'attribution-total': '-52.00', investmentResult: '-52.00' }, /市值變化 HKD \+350\.00｜原有 HKD -100\.00、增持 HKD \+48\.00/],
+  ['個案丁', { 'attribution-closed': '+100.00', 'attribution-fees': '-2.00', 'attribution-total': '+98.00', investmentResult: '+98.00', calendarFlow: '0.00' }, /已清倉｜市值變化 HKD -1,000\.00｜清倉 HKD \+98\.00/],
+]) {
+  await selectReport(page, name);
+  for (const [key, value] of Object.entries(expected)) assert.equal(await line(page, key), money(value), `${name} ${key}`);
+  assert.equal(await line(page, 'attribution-unallocated'), money('0.00'));
+  assert.match(await page.locator('[data-section="attributionAssets"]').innerText(), detail);
+}
+pass('個案丙：原有 −100、增持 +48、合計 −52；個案丁：清倉 +98，未分配為零，清倉資產仍在明細');
+await selectReport(page, '歸因、基準及交易檢討');
+if (shots) await page.screenshot({ path: `${shots}/1440-decisions.png`, fullPage: true });
+const review2 = await page.locator('.analysis-report-main-card').innerText();
+for (const pattern of [/追蹤中/, /事後補記/, /基金代理/, /換倉追蹤/, /個百分點/]) assert.match(review2, pattern);
+for (const currency of ['HKD', 'USD', 'JPY']) {
+  await setCurrency(page, currency);
+  const [values, copy] = [await everyLine(), await copyText()];
+  for (const text of values) assert.ok(copy.includes(text), `複製內容缺少「${text}」`);
+}
+await setCurrency(page, 'HKD');
+pass('交易檢討：未到期顯示追蹤中，事後理由有標示；三種貨幣下畫面與複製內容一致');
+await selectReport(page, '有歸因但缺基準數據');
+const absent = await page.locator('[data-section="benchmarks"]').innerText();
+assert.match(absent, /不提供/);
+assert.match(absent, /尚未設定政策組合權重/);
+assert.doesNotMatch(absent, /個百分點/);
+pass('缺少基準數據及政策權重：不提供基準回報，亦不顯示任何差距');
+
+await tab(page, '基準及交易設定');
+const policyForm = page.locator('[data-settings="policy"]');
+const savePolicy = policyForm.getByRole('button', { name: '確認並儲存新版本' });
+await policyForm.locator('input[type="number"]').first().fill('60');
+assert.equal(await savePolicy.isDisabled(), true);
+await policyForm.locator('input[type="number"]').nth(1).fill('40');
+await policyForm.locator('select').selectOption('quarterly');
+await policyForm.locator('input[type="date"]').fill('2099-01-01');
+await savePolicy.click();
+assert.match(await policyForm.innerText(), /第 2 版｜2099-01-01 起生效[\s\S]*第 1 版/);
+const switches = page.locator('[data-settings="switch"]');
+await switches.getByRole('button', { name: '取消連結' }).click();
+assert.equal(await page.locator('[data-section="switchReviews"]').count(), 0);
+await switches.locator('li', { hasText: '賣出 示範舊持股' }).locator('input').check();
+await switches.locator('li', { hasText: '2026-08-20 買入 示範港股' }).locator('input').check();
+await switches.getByRole('button', { name: /^連結為一組換倉/ }).click();
+assert.equal(await page.locator('[data-section="switchReviews"]').count(), 1);
+pass('設定：權重未滿 100% 不可儲存，新政策另立版本；取消連結即不作換倉比較，重新連結後恢復');
 
 await tab(page, '流水核對示範');
 assert.equal(await line(page, 'investmentResult'), '不提供');

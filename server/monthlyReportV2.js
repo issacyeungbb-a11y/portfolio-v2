@@ -1,26 +1,20 @@
-import { FieldPath, Timestamp } from "firebase-admin/firestore";
+import { FieldPath } from "firebase-admin/firestore";
 import { getFirebaseAdminDb } from "./firebaseAdmin.js";
 import { buildMonthlyFactsV2 } from "../src/lib/reportV2/buildFacts.js";
 import { applyFlowAnnotations } from "../src/lib/reportV2/flows.js";
 import { evidenceOf, markInvalidated } from "../src/lib/reportV2/review.js";
 import { parseDecimal, sum, toText, ZERO } from "../src/lib/reportV2/decimal.js";
-import { buildMonthPeriod, hongKongDate, hongKongMidnight, parseInstant, resolveReportMonth, shiftDate, shiftMonth } from "../src/lib/reportV2/period.js";
+import { buildMonthPeriod, DAY_MS, hongKongDate, hongKongMidnight, parseInstant, shiftDate, shiftMonth } from "../src/lib/reportV2/period.js";
+import { policyAnchorMs } from "../src/lib/reportV2/benchmarks.js";
+import { TRACKING_DAYS, TRACKING_LOOKBACK_DAYS } from "../src/lib/reportV2/decisions.js";
+import { readMarketData } from "./reportV2MarketData.js";
+import { readDecisionSettings, readPolicySettings, updateReportSettings } from "./reportV2Settings.js";
+import { instant, numeric, parseMonth, reportPortfolioRef, ReportV2Error, rows, text } from "./reportV2Shared.js";
+import { CRYPTO_CENTRE, cryptoEventId, cryptoRecords, FUNDING_PREFIX, toPositionCreated, toTradeInput } from "./reportV2Trades.js";
 const ENDPOINT_TOLERANCE_DAYS = 5;
 const CLASSIFICATIONS = ["external", "internal_transfer", "fee", "borrowing", "income", "valuation_adjustment"];
 const isReportV2Enabled = () => process.env.REPORT_V2_ENABLED === "true";
-class ReportV2Error extends Error {
-  status;
-  constructor(message, status = 400) {
-    super(message);
-    this.name = "ReportV2Error";
-    this.status = status;
-  }
-}
-const reportPortfolioRef = (db) => db.collection("portfolio").doc("app");
 const reviewRef = (db, monthKey) => reportPortfolioRef(db).collection("analysisSettings").doc(`report-v2-review-${monthKey}`);
-const text = (value) => typeof value === "string" && value.trim() ? value.trim() : null;
-const numeric = (value) => typeof value === "number" && Number.isFinite(value) ? value : null;
-const instant = (value) => value instanceof Timestamp ? value.toDate().toISOString() : text(value);
 function toSnapshotInput(document) {
   const rates = document.fxRatesUsed && typeof document.fxRatesUsed === "object" ? document.fxRatesUsed : null;
   const holdings = Array.isArray(document.holdings) ? document.holdings : [];
@@ -73,8 +67,6 @@ function toSnapshotFlow(document) {
   };
 }
 const LEDGER = "\u8CC7\u91D1\u6D41\u6C34\u5E33";
-const CRYPTO_CENTRE = "\u52A0\u5BC6\u7BA1\u7406\u4E2D\u5FC3";
-const FUNDING_PREFIX = "crypto_funding_";
 function toCashFlow(document) {
   return {
     id: document.id,
@@ -99,8 +91,7 @@ function cryptoTransferRecords(movements, ledger) {
   const funding = new Map(ledger.filter((record) => record.eventId.startsWith("crypto-funding:")).map((record) => [record.eventId, record]));
   const groups = /* @__PURE__ */ new Map();
   for (const movement of movements.filter((entry) => entry.type === "transfer_in" || entry.type === "transfer_out")) {
-    const fundingId = text(movement.fundingId);
-    const key = fundingId ? `crypto-funding:${fundingId}` : `crypto-movement:${movement.id}`;
+    const key = cryptoEventId(movement);
     groups.set(key, [...groups.get(key) ?? [], movement]);
   }
   return [...groups.entries()].flatMap(([eventId, entries]) => {
@@ -159,17 +150,21 @@ async function loadMonthlyFactsInput(monthKey, dependencies = {}) {
   const portfolio = reportPortfolioRef(db);
   const from = shiftDate(period.startDate, -ENDPOINT_TOLERANCE_DAYS);
   const to = shiftDate(period.nextStartDate, ENDPOINT_TOLERANCE_DAYS);
-  const [snapshotQuery, ledgerQuery, movementQuery, review, previousReview, nextReview] = await Promise.all([
+  const tradesFrom = shiftDate(period.startDate, -TRACKING_LOOKBACK_DAYS);
+  const [snapshotQuery, ledgerQuery, movementQuery, tradeQuery, policySettings, decisionSettings, market, review, previousReview, nextReview] = await Promise.all([
     portfolio.collection("portfolioSnapshots").where("date", ">=", from).where("date", "<=", to).get(),
     portfolio.collection("accountCashFlows").get(),
-    portfolio.collection("cryptoMovements").where("date", ">=", from).where("date", "<=", to).get(),
+    portfolio.collection("cryptoMovements").where("date", ">=", tradesFrom).where("date", "<=", to).get(),
+    portfolio.collection("assetTransactions").where("date", ">=", tradesFrom).where("date", "<=", to).get(),
+    readPolicySettings(db),
+    readDecisionSettings(db),
+    readMarketData(monthKey, db),
     dependencies.review ? Promise.resolve(dependencies.review) : readMonthlyReview(monthKey, { db }),
     readMonthlyReview(shiftMonth(monthKey, -1), { db }),
     readMonthlyReview(shiftMonth(monthKey, 1), { db })
   ]);
   const inherited = { ...previousReview.annotations, ...nextReview.annotations };
   const annotations = { ...inherited, ...review.annotations };
-  const rows = (query) => query.docs.map((entry) => ({ ...entry.data(), id: entry.id }));
   const snapshots = rows(snapshotQuery).filter((entry) => /^daily-\d{4}-\d{2}-\d{2}$/.test(entry.id));
   const opening = nearest(snapshots, period.startDate);
   const closing = nearest(snapshots, period.nextStartDate);
@@ -179,7 +174,8 @@ async function loadMonthlyFactsInput(monthKey, dependencies = {}) {
   const lastDate = [period.nextStartDate, closingInput?.date ?? period.nextStartDate].sort()[1];
   const inRange = (date) => date === null || hongKongMidnight(date) === null || date >= firstDate && date <= lastDate;
   const ledger = rows(ledgerQuery).map(toCashFlow);
-  const transfers = cryptoTransferRecords(rows(movementQuery), ledger);
+  const movements = rows(movementQuery);
+  const transfers = cryptoTransferRecords(movements.filter((entry) => String(entry.date) >= from), ledger);
   const near = (record) => {
     const effective = parseInstant(annotations[record.id]?.effectiveAt ?? record.effectiveAt);
     return inRange(record.date) || effective !== null && inRange(hongKongDate(effective));
@@ -195,6 +191,31 @@ async function loadMonthlyFactsInput(monthKey, dependencies = {}) {
     const date = at === null ? record.date : hongKongDate(at);
     return date !== null && hongKongMidnight(date) !== null ? [shiftDate(date, -1), date, shiftDate(date, 1)] : [];
   }));
+  const byId = (list) => list.sort((left, right) => left.id.localeCompare(right.id));
+  const transactions = rows(tradeQuery);
+  const crypto = cryptoRecords(movements, ledger);
+  const trades = byId([...transactions.flatMap(toTradeInput), ...crypto.trades]);
+  const openingAssets = new Set(openingInput?.holdings.map((holding) => holding.assetId));
+  const positionMoves = byId([...transactions.flatMap((entry) => toPositionCreated(entry, openingAssets)), ...crypto.moves.filter((move) => String(move.date) >= from)]);
+  const openingMs = parseInstant(openingInput?.valuationAt);
+  const closingMs = parseInstant(closingInput?.valuationAt);
+  const anchorMs = openingMs === null ? null : policyAnchorMs(policySettings.policies, period, openingMs);
+  const lastKnown = closingInput?.date ?? period.lastDate;
+  const targets = trades.flatMap((trade) => trade.date === null ? [] : TRACKING_DAYS.map((days) => ({ trade, date: shiftDate(trade.date, days) }))).filter((entry) => entry.date <= lastKnown);
+  const rateDates = new Set([...trades, ...positionMoves].flatMap((entry) => entry.date && hongKongMidnight(entry.date) !== null && entry.date <= lastKnown ? [entry.date] : []));
+  for (const { date } of targets) rateDates.add(date);
+  if (anchorMs !== null && anchorMs !== openingMs) rateDates.add(hongKongDate(anchorMs));
+  const loaded = new Set(within.map(({ input: entry }) => entry.date));
+  const extra = await Promise.all([...rateDates].filter((date) => !loaded.has(date)).sort().map(async (date) => {
+    const found = await portfolio.collection("portfolioSnapshots").doc(`daily-${date}`).get();
+    return found.exists ? [toSnapshotInput({ ...found.data(), id: `daily-${date}` })] : [];
+  }));
+  const dated = [...within.map((entry) => entry.input), ...extra.flat()].filter(takenOnDate);
+  const cryptoPrices = targets.filter(({ trade }) => trade.assetType === "crypto").flatMap(({ trade, date }) => {
+    const held = dated.find((entry) => entry.date === date)?.holdings.find((holding) => holding.assetType === "crypto" && holding.ticker === trade.ticker && holding.currency === "USD");
+    return held?.price ? [{ ticker: trade.ticker, assetType: "crypto", currency: "USD", date, price: held.price, source: "\u7576\u65E5\u5FEB\u7167" }] : [];
+  });
+  const priceHistory = [...new Map(cryptoPrices.map((point) => [`${point.ticker}|${point.date}`, point])).values(), ...market.priceHistory ?? []];
   const input = {
     monthKey,
     generatedAt: new Date(now).toISOString(),
@@ -204,10 +225,28 @@ async function loadMonthlyFactsInput(monthKey, dependencies = {}) {
     cashFlows,
     snapshotFlows: within.map(({ snapshot }) => toSnapshotFlow(snapshot)),
     // 快照日期與拍攝時間不符者，不能證明是當日匯率。
-    fxRatesByDate: Object.fromEntries(within.filter(({ input: entry }) => entry.fxRates && flowDates.has(entry.date) && takenOnDate(entry)).map(({ input: entry }) => [entry.date, entry.fxRates])),
-    confirmations: review.confirmations
+    fxRatesByDate: Object.fromEntries(dated.filter((entry) => entry.fxRates && (flowDates.has(entry.date) || rateDates.has(entry.date))).map((entry) => [entry.date, entry.fxRates])),
+    confirmations: review.confirmations,
+    trades,
+    positionMoves,
+    ...priceHistory.length ? { priceHistory } : {},
+    ...market.corporateActions ? { corporateActions: market.corporateActions, corporateActionCoverage: market.corporateActionCoverage } : {},
+    ...market.benchmarkSeries ? { benchmarkSeries: market.benchmarkSeries } : {},
+    ...policySettings.policies.length ? { policies: policySettings.policies } : {},
+    ...decisionSettings.switchLinks.length ? { switchLinks: decisionSettings.switchLinks } : {},
+    ...decisionSettings.rationales.length ? { rationales: decisionSettings.rationales } : {}
   };
-  return { input, review, inherited, records, closingDocument: closing };
+  const marketNeeds = openingMs === null || closingMs === null ? null : {
+    openingMs,
+    closingMs,
+    anchorMs,
+    flowInstants: cashFlows.flatMap((record) => {
+      const at = parseInstant(record.effectiveAt) ?? (record.date === null || hongKongMidnight(record.date) === null ? null : hongKongMidnight(record.date) + DAY_MS);
+      return at !== null && at > openingMs && at < closingMs ? [at] : [];
+    }),
+    trades
+  };
+  return { input, review, inherited, records, closingDocument: closing, marketNeeds };
 }
 const revisionRange = (db, monthKey) => reportPortfolioRef(db).collection("analysisSessions").where(FieldPath.documentId(), ">=", `monthly-${monthKey}-r`).where(FieldPath.documentId(), "<", `monthly-${monthKey}-r:`);
 function toRevisions(query) {
@@ -261,12 +300,22 @@ async function getMonthlyFlowReviewView(month, dependencies = {}) {
     reportOutdated: latest !== void 0 && latest.inputDigest !== facts.inputs.inputDigest
   };
 }
-function parseMonth(month, now) {
-  try {
-    return resolveReportMonth(month, now);
-  } catch (error) {
-    throw new ReportV2Error(error instanceof Error ? error.message : "\u5831\u544A\u6708\u4EFD\u7121\u6548\u3002");
-  }
+async function getReportSettingsView(month, dependencies = {}) {
+  const db = dependencies.db ?? getFirebaseAdminDb();
+  const monthKey = parseMonth(month, (dependencies.now ?? Date.now)());
+  const [{ input }, policy, decisions] = await Promise.all([loadMonthlyFactsInput(monthKey, dependencies), readPolicySettings(db), readDecisionSettings(db)]);
+  return {
+    monthKey,
+    policy,
+    decisions,
+    trades: input.trades.map(({ id, side, date, ticker, name, quantity, price, currency }) => ({ id, side, date, ticker, ...name ? { name } : {}, quantity, price, currency })).sort((left, right) => (right.date ?? "").localeCompare(left.date ?? "") || left.id.localeCompare(right.id))
+  };
+}
+async function changeReportSettings(month, change, expectedVersion, dependencies = {}) {
+  const monthKey = parseMonth(month, (dependencies.now ?? Date.now)());
+  const { input } = await loadMonthlyFactsInput(monthKey, dependencies);
+  await updateReportSettings(change, expectedVersion, input.trades, dependencies);
+  return getReportSettingsView(monthKey, dependencies);
 }
 function parseAnnotation(value) {
   if (!value || typeof value !== "object") throw new ReportV2Error("\u8A3B\u660E\u5167\u5BB9\u7121\u6548\u3002");
@@ -284,6 +333,15 @@ function parseAnnotation(value) {
   if (raw.transferGroupId) {
     if (typeof raw.transferGroupId !== "string" || !/^[\p{L}\p{N}_-]{1,60}$/u.test(raw.transferGroupId)) throw new ReportV2Error("\u8F49\u5E33\u914D\u5C0D\u7DE8\u865F\u53EA\u53EF\u4F7F\u7528\u6587\u5B57\u3001\u6578\u5B57\u3001\u9023\u5B57\u865F\u6216\u5E95\u7DDA\uFF0C\u6700\u591A\u516D\u5341\u5B57\u3002");
     annotation.transferGroupId = raw.transferGroupId;
+  }
+  if (raw.incomeKind) {
+    if (raw.incomeKind !== "dividend" && raw.incomeKind !== "interest") throw new ReportV2Error("\u6536\u76CA\u6027\u8CEA\u53EA\u53EF\u70BA\u80A1\u606F\u6216\u5229\u606F\u3002");
+    annotation.incomeKind = raw.incomeKind;
+  }
+  if (raw.incomeTicker) {
+    if (annotation.incomeKind !== "dividend") throw new ReportV2Error("\u53EA\u6709\u80A1\u606F\u624D\u53EF\u586B\u5BEB\u6D3E\u606F\u8B49\u5238\u4EE3\u865F\u3002");
+    if (typeof raw.incomeTicker !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,19}$/.test(raw.incomeTicker.trim())) throw new ReportV2Error("\u6D3E\u606F\u8B49\u5238\u4EE3\u865F\u7121\u6548\u3002");
+    annotation.incomeTicker = raw.incomeTicker.trim().toUpperCase();
   }
   for (const key of ["fxRateToHKD", "amountHKD"]) {
     if (raw[key] === void 0 || raw[key] === null || raw[key] === "") continue;
@@ -342,7 +400,9 @@ async function updateMonthlyReview(month, change, expectedVersion, dependencies 
 }
 export {
   ReportV2Error,
+  changeReportSettings,
   getMonthlyFlowReviewView,
+  getReportSettingsView,
   isReportV2Enabled,
   loadMonthlyFactsInput,
   parseAnnotation,

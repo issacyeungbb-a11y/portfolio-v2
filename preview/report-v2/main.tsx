@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client';
 import '../../src/styles/global.css';
 import './preview.css';
 import { MonthlyFlowReviewPanel } from '../../src/components/analysis/MonthlyFlowReviewPanel';
+import { ReportSettingsPanel } from '../../src/components/analysis/ReportSettingsPanel';
 import { MonthlyReportPanel } from '../../src/components/analysis/MonthlyReportPanel';
 import { MonthlyReportV2Details, MonthlyReportV2Summary } from '../../src/components/analysis/MonthlyReportV2View';
 import { QuarterlyReportPanel } from '../../src/components/analysis/QuarterlyReportPanel';
@@ -22,13 +23,16 @@ import { buildPublicSearchQuery, describeSecurities, mentionedSymbols, selectSea
 import type { AnalysisSession, DisplayCurrency } from '../../src/types/portfolio';
 import type { FlowAnnotation, FlowReviewHistoryEntry, MonthlyFactsInput, MonthlyFlowReview, ReportFactsV2 } from '../../src/types/reportV2';
 import { caseA, caseAMorning, caseAUnverified, caseB, incompleteScenario, listed, normalScenario, reviewScenario, transitScenario } from './scenarios';
+import { attributionScenario, caseC, caseD, decisionScenario } from './phase2Scenarios';
+import { applySettingsChange, demoSettingsView } from './settingsDemo';
 import { demoTrades, demoTradesWithoutTime, midnightDemo } from './midnightScenario';
 import { legacySession, quarterlyReport, v2Session } from './sessions';
 
-type Tab = 'reports' | 'review' | 'quarterly' | 'privacy' | 'midnight' | 'custom';
+type Tab = 'reports' | 'review' | 'settings' | 'quarterly' | 'privacy' | 'midnight' | 'custom';
 const tabs: Array<{ value: Tab; label: string }> = [
   { value: 'reports', label: '月報畫面' },
   { value: 'review', label: '流水核對示範' },
+  { value: 'settings', label: '基準及交易設定' },
   { value: 'quarterly', label: '季報幣別修正' },
   { value: 'privacy', label: '外部搜尋私隱' },
   { value: 'midnight', label: '零時估值模擬' },
@@ -46,6 +50,10 @@ const initialSessions: AnalysisSession[] = [
   label('個案甲（流水未核實）')(v2Session('case-a-unverified', caseAUnverified(), 3)),
   label('個案乙')(v2Session('case-b', caseB(), 1)),
   label('轉帳途中跨月')(v2Session('transit', transitScenario(), 1)),
+  label('個案丙')(v2Session('case-c', caseC(), 1)),
+  label('個案丁')(v2Session('case-d', caseD(), 1)),
+  label('歸因、基準及交易檢討')(v2Session('decisions', decisionScenario(), 1)),
+  label('有歸因但缺基準數據')(v2Session('no-benchmark', attributionScenario(), 1)),
   label('舊版月報')(legacySession('legacy', normalScenario())),
 ];
 
@@ -130,6 +138,27 @@ function Review({ currency }: { currency: DisplayCurrency }) {
         busy={false} error={null} onReload={nothing} onChange={change}
       />
       <section className="card"><h2>即時計算結果</h2><MonthlyReportV2Summary facts={facts} displayCurrency={currency} /></section>
+    </>
+  );
+}
+
+/** 設定示範：套用與正式流程相同的規則，只保存在本頁記憶體。 */
+function Settings({ currency }: { currency: DisplayCurrency }) {
+  const [view, setView] = useState(demoSettingsView);
+  const [error, setError] = useState<string | null>(null);
+  const facts = useMemo(() => buildMonthlyFactsV2({
+    ...decisionScenario(), policies: view.policy.policies, switchLinks: view.decisions.switchLinks, rationales: view.decisions.rationales,
+  }), [view]);
+  return (
+    <>
+      <ReportSettingsPanel view={view} busy={false} error={error} onReload={nothing} onChange={(change) => {
+        try { setView(applySettingsChange(view, change, Date.now())); setError(null); }
+        catch (reason) { setError(reason instanceof Error ? reason.message : '設定無效。'); }
+      }} />
+      <section className="card"><h2>模擬月報的即時結果</h2>
+        <p className="table-hint">新政策由今日或之後才生效，因此不會改變這份 2026 年 11 月的模擬月報。</p>
+        <MonthlyReportV2Summary facts={facts} displayCurrency={currency} /><MonthlyReportV2Details facts={facts} displayCurrency={currency} />
+      </section>
     </>
   );
 }
@@ -241,7 +270,7 @@ function Quarterly({ currency }: { currency: DisplayCurrency }) {
   );
 }
 
-const templates = { 個案甲: caseAUnverified, 個案乙: () => ({ ...caseB(), confirmations: [] }), 資料齊全: () => ({ ...normalScenario(), confirmations: [] }), 轉帳途中: transitScenario, 資料不全: incompleteScenario };
+const templates = { 個案丙: caseC, 個案丁: caseD, 交易檢討: decisionScenario, 個案甲: caseAUnverified, 個案乙: () => ({ ...caseB(), confirmations: [] }), 資料齊全: () => ({ ...normalScenario(), confirmations: [] }), 轉帳途中: transitScenario, 資料不全: incompleteScenario };
 
 function Custom({ currency }: { currency: DisplayCurrency }) {
   const [text, setText] = useState(() => JSON.stringify(caseAUnverified(), null, 2));
@@ -293,7 +322,7 @@ function App() {
     <main className="preview-shell">
       <header className="card">
         <h1>投資月報 2.0 模擬預覽</h1>
-        <p className="table-hint">第一階段驗收用。全部資料均為虛構；本頁沒有連接任何資料庫、排程、模型或外部服務。</p>
+        <p className="table-hint">第二階段驗收用（包含第一階段全部內容）。全部資料均為虛構；本頁沒有連接任何資料庫、排程、模型或外部服務。</p>
         <div className="preview-bar">
           <div className="preview-tabs" role="tablist" aria-label="預覽內容">
             {tabs.map((entry) => (
@@ -305,7 +334,7 @@ function App() {
         </div>
       </header>
       {tab === 'reports' ? <Reports currency={currency} /> : tab === 'review' ? <Review currency={currency} />
-        : tab === 'quarterly' ? <Quarterly currency={currency} /> : tab === 'privacy' ? <Privacy /> : tab === 'midnight' ? <Midnight /> : <Custom currency={currency} />}
+        : tab === 'settings' ? <Settings currency={currency} /> : tab === 'quarterly' ? <Quarterly currency={currency} /> : tab === 'privacy' ? <Privacy /> : tab === 'midnight' ? <Midnight /> : <Custom currency={currency} />}
     </main>
   );
 }

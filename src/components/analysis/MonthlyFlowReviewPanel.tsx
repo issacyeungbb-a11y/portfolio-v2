@@ -40,11 +40,25 @@ function RecordRow({ record, initial, busy, onSave }: {
       <div className="flow-review-fields">
         <label className="form-field">
           <span>性質</span>
-          <select value={draft.classification ?? ''} disabled={busy} onChange={(event) => set('classification', event.target.value)}>
+          <select value={draft.classification ?? ''} disabled={busy} onChange={(event) => setDraft((current) => ({ ...current, classification: (event.target.value || null) as FlowAnnotation['classification'], incomeKind: null, incomeTicker: null }))}>
             <option value="">按原始類型判斷</option>
             {flowClassificationOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
           </select>
         </label>
+        {(draft.classification ?? record.classification) === 'income' ? (
+          <label className="form-field">
+            <span>收益種類</span>
+            <select value={draft.incomeKind ?? ''} disabled={busy} onChange={(event) => setDraft((current) => ({ ...current, incomeKind: (event.target.value || null) as FlowAnnotation['incomeKind'], incomeTicker: null }))}>
+              <option value="">不詳</option><option value="dividend">股息</option><option value="interest">利息</option>
+            </select>
+          </label>
+        ) : null}
+        {draft.incomeKind === 'dividend' ? (
+          <label className="form-field">
+            <span>派息證券代號</span>
+            <input value={draft.incomeTicker ?? ''} maxLength={20} disabled={busy} placeholder="留空則不分配至個別資產" onChange={(event) => set('incomeTicker', event.target.value.trim())} />
+          </label>
+        ) : null}
         <label className="form-field">
           <span>生效時間（香港）</span>
           <input

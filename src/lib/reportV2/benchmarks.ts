@@ -148,6 +148,29 @@ export function policyProblem(policy: Pick<PolicyPortfolio, 'components' | 'reba
   return hongKongMidnight(policy.effectiveFrom) === null || parseInstant(policy.confirmedAt) === null ? 'policy_date_invalid' : null;
 }
 
+const confirmedBefore = (policy: PolicyPortfolio, atMs: number) => { const at = parseInstant(policy.confirmedAt); return at !== null && at <= atMs; };
+/** 只採用期初之前已確認的版本；事後補設的權重不可追溯。 */
+const policyInEffect = (policies: PolicyPortfolio[], period: ReportV2Period, openingMs: number): PolicyPortfolio | undefined =>
+  policies.filter((policy) => policy.effectiveFrom <= period.startDate && confirmedBefore(policy, openingMs))
+    .sort((left, right) => right.effectiveFrom.localeCompare(left.effectiveFrom) || right.version - left.version)[0];
+
+/** 上次再平衡的日期：每月、每季、每年第一日，或政策生效日（以較後者為準）。 */
+function policyAnchorDate(policy: PolicyPortfolio, period: ReportV2Period): string {
+  const month = Number(period.monthKey.slice(5, 7));
+  const year = period.monthKey.slice(0, 4);
+  const cycle = policy.rebalance === 'monthly' ? period.startDate
+    : policy.rebalance === 'quarterly' ? `${year}-${String(month - ((month - 1) % 3)).padStart(2, '0')}-01`
+    : policy.rebalance === 'yearly' ? `${year}-01-01` : policy.effectiveFrom;
+  return cycle > policy.effectiveFrom ? cycle : policy.effectiveFrom;
+}
+const anchorInstant = (date: string, period: ReportV2Period, openingMs: number) => hongKongMidnight(date)! + (openingMs - hongKongMidnight(period.startDate)!);
+
+/** 供伺服器預先準備數據：政策組合須由哪一時刻的水平開始計算。 */
+export function policyAnchorMs(policies: PolicyPortfolio[], period: ReportV2Period, openingMs: number): number | null {
+  const policy = policyInEffect(policies, period, openingMs);
+  return !policy || policyProblem(policy) ? null : anchorInstant(policyAnchorDate(policy, period), period, openingMs);
+}
+
 function policyBenchmark(context: Context): ReportV2PolicyBenchmark {
   const { input, period, openingMs } = context;
   const empty = (status: 'unavailable' | 'not_configured', reasons: string[], policy?: PolicyPortfolio): ReportV2PolicyBenchmark => ({
@@ -158,24 +181,15 @@ function policyBenchmark(context: Context): ReportV2PolicyBenchmark {
   const policies = input.policies ?? [];
   if (!policies.length) return empty('not_configured', ['policy_not_configured']);
   if (openingMs === null) return empty('unavailable', ['valuation_time_unknown']);
-  // 只採用期初之前已確認的版本；事後補設的權重不可追溯。
-  const confirmedBefore = (policy: PolicyPortfolio, atMs: number) => { const at = parseInstant(policy.confirmedAt); return at !== null && at <= atMs; };
-  const eligible = policies.filter((policy) => policy.effectiveFrom <= period.startDate && confirmedBefore(policy, openingMs))
-    .sort((left, right) => right.effectiveFrom.localeCompare(left.effectiveFrom) || right.version - left.version);
-  const [policy] = eligible;
+  const policy = policyInEffect(policies, period, openingMs);
   if (!policy) return empty('unavailable', ['policy_not_in_effect']);
   const problem = policyProblem(policy);
   if (problem) return empty('unavailable', [problem], policy);
   if (policies.some((entry) => entry.effectiveFrom > period.startDate && entry.effectiveFrom <= period.lastDate && confirmedBefore(entry, hongKongMidnight(entry.effectiveFrom)! + DAY_MS))) {
     return empty('unavailable', ['policy_changed_in_period'], policy);
   }
-  const month = Number(period.monthKey.slice(5, 7));
-  const year = period.monthKey.slice(0, 4);
-  const cycle = policy.rebalance === 'monthly' ? period.startDate
-    : policy.rebalance === 'quarterly' ? `${year}-${String(month - ((month - 1) % 3)).padStart(2, '0')}-01`
-    : policy.rebalance === 'yearly' ? `${year}-01-01` : policy.effectiveFrom;
-  const anchorDate = cycle > policy.effectiveFrom ? cycle : policy.effectiveFrom;
-  const anchorMs = hongKongMidnight(anchorDate)! + (openingMs - hongKongMidnight(period.startDate)!);
+  const anchorDate = policyAnchorDate(policy, period);
+  const anchorMs = anchorInstant(anchorDate, period, openingMs);
   const drifted = anchorDate !== period.startDate;
 
   const levels = new Map<PolicyComponentKey, LevelAt>();

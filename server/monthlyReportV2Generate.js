@@ -24,6 +24,7 @@ import {
   SCHEDULED_MODEL_TIMEOUT_MS
 } from "./scheduledAnalysis.js";
 import { readListingEvidence } from "./publicListing.js";
+import { isMarketDataEnabled, refreshMarketData } from "./reportV2MarketData.js";
 import { approveSearchTargets, selectSearchSecurities } from "./searchPrivacy.js";
 import { buildReportAllocationSummaryFromHoldings } from "../src/lib/portfolio/reportAllocationSummary.js";
 import { buildMonthlyFactsV2 } from "../src/lib/reportV2/buildFacts.js";
@@ -184,7 +185,11 @@ async function runMonthlyReportV2(month, generationJobId, dependencies = {}) {
   const now = dependencies.now ?? Date.now;
   const startedAt = now();
   const monthKey = parseMonth(month, startedAt);
-  const { input, review, closingDocument } = await loadMonthlyFactsInput(monthKey, { db, now });
+  let loaded = await loadMonthlyFactsInput(monthKey, { db, now });
+  if (loaded.marketNeeds && (dependencies.marketData || isMarketDataEnabled()) && await refreshMarketData(monthKey, loaded.marketNeeds, () => readListingEvidence(db), { db, now, source: dependencies.marketData })) {
+    loaded = await loadMonthlyFactsInput(monthKey, { db, now });
+  }
+  const { input, review, closingDocument } = loaded;
   const facts = buildMonthlyFactsV2(input);
   if (!input.closing || !closingDocument) throw new ReportV2Error(`\u672A\u627E\u5230${facts.period.label}\u7684\u671F\u672B\u5FEB\u7167\uFF0C\u672A\u80FD\u751F\u6210\u6708\u5831\u3002`);
   await recordInvalidatedConfirmations(review, facts.flows, { db, now });

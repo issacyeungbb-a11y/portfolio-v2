@@ -1,7 +1,8 @@
 import type { DisplayCurrency, ReportAllocationSummary } from '../../types/portfolio';
 import type { ReportFactsV2 } from '../../types/reportV2';
 import {
-  accountLabel, buildLimitations, buildReportSections, formatHongKongTime, formatRatio, NOT_AVAILABLE, presentHKD, presentHolding,
+  accountLabel, buildAssetSections, buildLimitations, buildReportSections, buildTrackingSections, formatHongKongTime, formatRatio, NOT_AVAILABLE, presentHKD, presentHolding,
+  type ReportV2Section,
 } from '../../lib/reportV2/present.js';
 import { ReportAllocationSummaryCard } from '../portfolio/ReportAllocationSummaryCard';
 
@@ -19,27 +20,29 @@ const captureLabels: Record<string, string> = {
 };
 const liabilityLabels: Record<string, string> = { borrowing: '借貸', negative_cash: '負現金', other_negative: '其他負值' };
 
+const LineSections = ({ sections }: { sections: ReportV2Section[] }) => sections.map((section) => (
+  <section key={section.key} className="analysis-report-section-block" data-section={section.key}>
+    <h3>{section.title}</h3>
+    <dl className="report-v2-lines">
+      {section.lines.map((line) => (
+        <div key={line.key} data-line={line.key}>
+          <dt>{line.label}</dt>
+          <dd>
+            <strong>{line.value}</strong>
+            {line.note ? <span>{line.note}</span> : null}
+          </dd>
+        </div>
+      ))}
+    </dl>
+  </section>
+));
+
 /** 正文之前的事實區：期間、資產負債、流水核對、損益及資料限制。 */
 export function MonthlyReportV2Summary({ facts, displayCurrency }: MonthlyReportV2ViewProps) {
   const limitations = buildLimitations(facts);
   return (
     <div className="report-v2-summary">
-      {buildReportSections(facts, displayCurrency).map((section) => (
-        <section key={section.key} className="analysis-report-section-block" data-section={section.key}>
-          <h3>{section.title}</h3>
-          <dl className="report-v2-lines">
-            {section.lines.map((line) => (
-              <div key={line.key} data-line={line.key}>
-                <dt>{line.label}</dt>
-                <dd>
-                  <strong>{line.value}</strong>
-                  {line.note ? <span>{line.note}</span> : null}
-                </dd>
-              </div>
-            ))}
-          </dl>
-        </section>
-      ))}
+      <LineSections sections={buildReportSections(facts, displayCurrency)} />
       {limitations.length > 0 ? (
         <section className="analysis-report-section-block" data-section="limitations">
           <h3>資料限制</h3>
@@ -69,12 +72,13 @@ export function MonthlyReportV2Allocation({ facts, displayCurrency, summary }: M
   );
 }
 
-/** 正文之後的明細：持倉、負債、定價時間及逐日核對。 */
+/** 正文之後的明細：各項資產損益、成交追蹤、持倉、負債、定價時間及逐日核對。 */
 export function MonthlyReportV2Details({ facts, displayCurrency }: MonthlyReportV2ViewProps) {
   const closing = facts.balances.closing;
   const rates = closing?.fxRates ?? {};
   return (
     <div className="report-v2-summary">
+      <LineSections sections={[...buildAssetSections(facts, displayCurrency), ...buildTrackingSections(facts, displayCurrency)]} />
       <section className="analysis-report-section-block" data-section="holdings">
         <h3>期末資產明細</h3>
         <p className="table-hint">

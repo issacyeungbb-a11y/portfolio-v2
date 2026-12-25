@@ -53,7 +53,7 @@ await movement('m-gift', { type: 'transfer_in', date: '2026-11-22', symbol: 'DEM
 await movement('m-buy', { type: 'buy', date: '2026-11-23' });
 await app.collection('assets').doc('a').set({ name: '示範', symbol: 'DEMO-A', assetType: 'stock', accountSource: 'Futu', currency: 'USD', quantity: 0, averageCost: 99, currentPrice: 1 });
 await app.collection('analysisSessions').doc('monthly-2026-11').set({ category: 'asset_analysis', title: '2026年11月每月資產分析', result: '舊版月報內容', createdAt: '舊' });
-const protectedPaths = ['accountCashFlows', 'portfolioSnapshots', 'cryptoMovements', 'assets'];
+const protectedPaths = ['accountCashFlows', 'portfolioSnapshots', 'cryptoMovements', 'assets', 'assetTransactions'];
 const original = await Promise.all(protectedPaths.map(read));
 const legacyReport = JSON.stringify((await app.collection('analysisSessions').doc('monthly-2026-11').get()).data());
 
@@ -197,6 +197,47 @@ await check('背景工作：保存月份及版本，工作中斷後可按工作�
   const later = () => now() + MONTHLY_JOB_LEASE_MS;
   assert.equal((await getMonthlyAnalysisJob(lost, { db, now: later }))?.sessionDocId, 'monthly-2026-02-r0002');
 });
+await check('第二階段：成交歸因、公開市場數據只存一次、政策及換倉設定只增版本；原始資料不變', async () => {
+  const month = '2026-08';
+  const put = (date: string, holdings: unknown[]) => app.collection('portfolioSnapshots').doc(`daily-${date}`).set({
+    date, capturedAt: Timestamp.fromMillis(Date.parse(`${date}T06:00:05+08:00`)), holdings, fxRatesUsed: { USD: 7.8, JPY: 0.052, HKD: 1 }, fxSource: 'live',
+  });
+  await put('2026-08-01', [holding('p2', 'DEMO-P2', 'stock', 'Futu', 'USD', 10, 100), holding('p2c', 'USD', 'cash', 'Futu', 'USD', 1, 1_000)]);
+  await put('2026-08-12', []);
+  await put('2026-09-01', [holding('p2', 'DEMO-P2', 'stock', 'Futu', 'USD', 15, 90), holding('p2c', 'USD', 'cash', 'Futu', 'USD', 1, 598)]);
+  await app.collection('assetTransactions').doc('p2-buy').set({ assetId: 'p2', assetName: '示範', symbol: 'DEMO-P2', assetType: 'stock', accountSource: 'Futu', transactionType: 'buy', quantity: 5, price: 80, fees: 2, currency: 'USD', date: '2026-08-12', recordType: 'trade', createdAt: Timestamp.fromMillis(Date.parse('2026-08-12T10:00:00Z')) });
+  const before = await Promise.all(protectedPaths.map(read));
+  let view = await getMonthlyFlowReviewView(month, { db, now });
+  for (const accountSource of view.facts.flows.requiredAccounts) view = await updateMonthlyReview(month, { action: 'confirm', accountSource, digest: view.facts.flows.digestByAccount[accountSource] }, view.review.version, { db, now });
+  const { attribution } = view.facts;
+  // 個案丙以美元重現：原有 −100、新增 +48，按 7.8 折算。
+  assert.deepEqual([attribution!.status, attribution!.assets.find((entry) => entry.ticker === 'DEMO-P2')!.resultHKD, view.facts.performance.investmentResultHKD], ['reconciled', '-405.6', '-405.6']);
+
+  let downloads = 0;
+  const source = { name: '模擬來源', security: async () => null, benchmark: async (key: 'sp500' | 'nasdaq100' | 'bitcoin') => {
+    downloads += 1;
+    return key === 'bitcoin' ? [{ key, kind: 'spot' as const, symbol: 'DEMO', source: '模擬', currency: 'USD', points: ['2026-07-31T22:00:00Z', '2026-08-31T22:00:00Z'].map((at, index) => ({ date: at.slice(0, 10), at, value: 100 + index })) }]
+      : [{ key, kind: 'total_return_index' as const, symbol: 'DEMO', source: '模擬', currency: 'USD', points: [{ date: '2026-07-31', value: 100 }, { date: '2026-08-31', value: 102 }] }];
+  } };
+  const searchless = { ...dependencies, search: async () => { throw new Error('舊月份不應搜尋'); }, marketData: source } as typeof dependencies;
+  const results = await Promise.all(['p2-1', 'p2-2'].map((id) => runMonthlyReportV2(month, id, searchless)));
+  assert.equal(results.filter((entry) => entry.created).length, 1);
+  const market = app.collection('analysisSettings').doc(`report-v2-market-${month}`);
+  assert.equal((await market.collection('history').get()).size, 1, '兩個工作同時抓取，只保存一個版本');
+  downloads = 0;
+  assert.equal((await runMonthlyReportV2(month, 'p2-3', searchless)).created, false);
+  assert.equal(downloads, 0);
+
+  const { changeReportSettings } = await import('../server/monthlyReportV2.js');
+  const policy = { effectiveFrom: '2027-01-01', rebalance: 'monthly', components: [{ key: 'sp500', weight: '1' }] };
+  const added = await Promise.allSettled([1, 2].map(() => changeReportSettings(month, { action: 'policy-add', policy }, 0, { db, now })));
+  assert.equal(added.filter((entry) => entry.status === 'fulfilled').length, 1, '同時儲存只有一個成功');
+  await changeReportSettings(month, { action: 'rationale-set', tradeId: 'p2-buy', reason: '示範' }, 0, { db, now });
+  for (const id of ['report-v2-policy', 'report-v2-decisions']) assert.equal((await app.collection('analysisSettings').doc(id).collection('history').get()).size, 1);
+  assert.deepEqual(await Promise.all(protectedPaths.map(read)), before);
+  await app.collection('assetTransactions').doc('p2-buy').delete();
+  for (const date of ['2026-08-01', '2026-08-12', '2026-09-01']) await app.collection('portfolioSnapshots').doc(`daily-${date}`).delete();
+});
 await check('全程沒有改動原始流水、快照、加密紀錄、持倉及舊版月報', async () => {
   assert.deepEqual(await Promise.all(protectedPaths.map(read)), original);
   assert.equal(JSON.stringify((await app.collection('analysisSessions').doc('monthly-2026-11').get()).data()), legacyReport);
@@ -239,7 +280,7 @@ await check('接口：開關關閉時拒絕所有新版要求；開啟後可讀�
   };
   const action = { reportVersion: 2, month: '2026-11', action: 'unconfirm', accountSource: 'Other' };
   delete process.env.REPORT_V2_ENABLED;
-  for (const response of [await call('GET', '?review=2026-11'), await call('POST', '', { reportVersion: 2, month: '2026-11' }), await call('POST', '', action)]) {
+  for (const response of [await call('GET', '?review=2026-11'), await call('GET', '?settings=2026-11'), await call('POST', '', { reportVersion: 2, month: '2026-11', action: 'plan-add', ticker: 'A', side: 'buy', reason: '示範', expectedVersion: 0 }), await call('POST', '', { reportVersion: 2, month: '2026-11' }), await call('POST', '', action)]) {
     assert.deepEqual([response.status, response.body.message], [400, '新版月報尚未啟用。']);
   }
   assert.equal((await call('GET')).status, 200);
@@ -247,6 +288,12 @@ await check('接口：開關關閉時拒絕所有新版要求；開啟後可讀�
   const view = await call('GET', '?review=2026-11');
   assert.deepEqual([view.status, view.body.view.monthKey], [200, '2026-11']);
   assert.equal((await call('POST', '', { ...action, expectedVersion: 0 })).status, 409);
+  const settings = await call('GET', '?settings=2026-11');
+  assert.deepEqual([settings.status, settings.body.settings.monthKey], [200, '2026-11']);
+  const plan = { reportVersion: 2, month: '2026-11', action: 'plan-add', ticker: 'DEMO-A', side: 'buy', reason: '示範' };
+  assert.equal((await call('POST', '', { ...plan, expectedVersion: 99 })).status, 409);
+  const planned = await call('POST', '', { ...plan, expectedVersion: settings.body.settings.decisions.version });
+  assert.deepEqual([planned.status, planned.body.settings.decisions.plans.length], [200, 1]);
   const updated = await call('POST', '', { ...action, expectedVersion: view.body.view.review.version });
   assert.deepEqual([updated.status, updated.body.view.review.version], [200, view.body.view.review.version + 1]);
   assert.equal((await call('POST', '', { reportVersion: 2, month: '2999-01' })).status, 400);

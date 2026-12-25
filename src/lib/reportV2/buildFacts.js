@@ -70,7 +70,7 @@ function buildMonthlyFactsV2(input) {
         severity: "info",
         date: snapshot.date,
         source: snapshot.id,
-        message: `${label}\u4F30\u503C\u6642\u9593\u70BA ${formatHongKongTime(result2.balance.valuationAt)}\uFF08\u9999\u6E2F\u6642\u9593\uFF09\uFF0C\u8F03\u6708\u4EFD\u754C\u7DDA${describeOffset(result2.balance.offsetMinutes)}\u3002`
+        message: `${label}\u4F30\u503C\u6642\u9593\u70BA ${formatHongKongTime(result2.balance.valuationAt)}\uFF08\u9999\u6E2F\u6642\u9593\uFF09\uFF0C${result2.balance.offsetMinutes === 0 ? "" : "\u8F03\u6708\u4EFD\u754C\u7DDA"}${describeOffset(result2.balance.offsetMinutes)}\u3002`
       });
     }
     return result2;

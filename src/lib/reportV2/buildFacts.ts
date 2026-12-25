@@ -59,7 +59,7 @@ export function buildMonthlyFactsV2(input: MonthlyFactsInput): ReportFactsV2 {
         message: `${label}快照沒有保存實際估值時間。` });
     } else if (!result.balance.aligned) {
       issues.push({ code: 'valuation_off_boundary', area: 'period', severity: 'info', date: snapshot.date, source: snapshot.id,
-        message: `${label}估值時間為 ${formatHongKongTime(result.balance.valuationAt)}（香港時間），較月份界線${describeOffset(result.balance.offsetMinutes)}。` });
+        message: `${label}估值時間為 ${formatHongKongTime(result.balance.valuationAt)}（香港時間），${result.balance.offsetMinutes === 0 ? '' : '較月份界線'}${describeOffset(result.balance.offsetMinutes)}。` });
     }
     return result;
   };

@@ -1,10 +1,18 @@
-import { FieldPath, Timestamp, type DocumentReference, type Firestore } from 'firebase-admin/firestore';
+import { FieldPath, type Firestore } from 'firebase-admin/firestore';
 import { getFirebaseAdminDb } from './firebaseAdmin.js';
 import { buildMonthlyFactsV2 } from '../src/lib/reportV2/buildFacts.js';
 import { applyFlowAnnotations } from '../src/lib/reportV2/flows.js';
 import { evidenceOf, markInvalidated } from '../src/lib/reportV2/review.js';
 import { parseDecimal, sum, toText, ZERO } from '../src/lib/reportV2/decimal.js';
-import { buildMonthPeriod, hongKongDate, hongKongMidnight, parseInstant, resolveReportMonth, shiftDate, shiftMonth } from '../src/lib/reportV2/period.js';
+import { buildMonthPeriod, DAY_MS, hongKongDate, hongKongMidnight, parseInstant, shiftDate, shiftMonth } from '../src/lib/reportV2/period.js';
+import { policyAnchorMs } from '../src/lib/reportV2/benchmarks.js';
+import { TRACKING_DAYS, TRACKING_LOOKBACK_DAYS } from '../src/lib/reportV2/decisions.js';
+import { readMarketData, type MarketNeeds } from './reportV2MarketData.js';
+import { readDecisionSettings, readPolicySettings, updateReportSettings } from './reportV2Settings.js';
+import type { SettingsChange } from '../src/lib/reportV2/settings.js';
+import { instant, numeric, parseMonth, reportPortfolioRef, ReportV2Error, rows, text, type ReportV2Dependencies, type Stored } from './reportV2Shared.js';
+import { CRYPTO_CENTRE, cryptoEventId, cryptoRecords, FUNDING_PREFIX, toPositionCreated, toTradeInput } from './reportV2Trades.js';
+import type { ReportSettingsView } from '../src/types/reportV2Settings';
 import type {
   CashFlowRecord, FlowAnnotation, FlowClassification, FlowReviewHistoryEntry,
   MonthlyFactsInput, MonthlyFlowReview, MonthlyFlowReviewView, PriceEvidence, ReportV2Flows, SnapshotFlowRecord, SnapshotInput,
@@ -16,25 +24,9 @@ const CLASSIFICATIONS: FlowClassification[] = ['external', 'internal_transfer', 
 
 /** 新版月報及核對功能的總開關，預設關閉。 */
 export const isReportV2Enabled = () => process.env.REPORT_V2_ENABLED === 'true';
+export { parseMonth, ReportV2Error, reportPortfolioRef, type ReportV2Dependencies };
 
-export class ReportV2Error extends Error {
-  status: number;
-  constructor(message: string, status = 400) {
-    super(message);
-    this.name = 'ReportV2Error';
-    this.status = status;
-  }
-}
-
-export interface ReportV2Dependencies { db?: Firestore; now?: () => number }
-type Stored = { id: string } & Record<string, unknown>;
-
-export const reportPortfolioRef = (db: Firestore): DocumentReference => db.collection('portfolio').doc('app');
 const reviewRef = (db: Firestore, monthKey: string) => reportPortfolioRef(db).collection('analysisSettings').doc(`report-v2-review-${monthKey}`);
-
-const text = (value: unknown) => (typeof value === 'string' && value.trim() ? value.trim() : null);
-const numeric = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : null);
-const instant = (value: unknown) => (value instanceof Timestamp ? value.toDate().toISOString() : text(value));
 
 /** 直接讀取原始快照欄位；缺失的價格、數量或匯率一律保留為空值，不作補數。 */
 export function toSnapshotInput(document: Stored): SnapshotInput {
@@ -83,8 +75,6 @@ function toSnapshotFlow(document: Stored): SnapshotFlowRecord {
 }
 
 const LEDGER = '資金流水帳';
-const CRYPTO_CENTRE = '加密管理中心';
-const FUNDING_PREFIX = 'crypto_funding_';
 
 function toCashFlow(document: Stored): CashFlowRecord & { note?: string } {
   return {
@@ -115,8 +105,7 @@ function cryptoTransferRecords(movements: Stored[], ledger: CashFlowRecord[]): A
   const funding = new Map(ledger.filter((record) => record.eventId.startsWith('crypto-funding:')).map((record) => [record.eventId, record]));
   const groups = new Map<string, Stored[]>();
   for (const movement of movements.filter((entry) => entry.type === 'transfer_in' || entry.type === 'transfer_out')) {
-    const fundingId = text(movement.fundingId);
-    const key = fundingId ? `crypto-funding:${fundingId}` : `crypto-movement:${movement.id}`;
+    const key = cryptoEventId(movement);
     groups.set(key, [...(groups.get(key) ?? []), movement]);
   }
   return [...groups.entries()].flatMap(([eventId, entries]) => {
@@ -176,10 +165,14 @@ export async function loadMonthlyFactsInput(monthKey: string, dependencies: Repo
   const portfolio = reportPortfolioRef(db);
   const from = shiftDate(period.startDate, -ENDPOINT_TOLERANCE_DAYS);
   const to = shiftDate(period.nextStartDate, ENDPOINT_TOLERANCE_DAYS);
-  const [snapshotQuery, ledgerQuery, movementQuery, review, previousReview, nextReview] = await Promise.all([
+  // 成交追蹤最長一年，須讀取較早的成交；流水及核對仍只看本月前後。
+  const tradesFrom = shiftDate(period.startDate, -TRACKING_LOOKBACK_DAYS);
+  const [snapshotQuery, ledgerQuery, movementQuery, tradeQuery, policySettings, decisionSettings, market, review, previousReview, nextReview] = await Promise.all([
     portfolio.collection('portfolioSnapshots').where('date', '>=', from).where('date', '<=', to).get(),
     portfolio.collection('accountCashFlows').get(),
-    portfolio.collection('cryptoMovements').where('date', '>=', from).where('date', '<=', to).get(),
+    portfolio.collection('cryptoMovements').where('date', '>=', tradesFrom).where('date', '<=', to).get(),
+    portfolio.collection('assetTransactions').where('date', '>=', tradesFrom).where('date', '<=', to).get(),
+    readPolicySettings(db), readDecisionSettings(db), readMarketData(monthKey, db),
     dependencies.review ? Promise.resolve(dependencies.review) : readMonthlyReview(monthKey, { db }),
     readMonthlyReview(shiftMonth(monthKey, -1), { db }),
     readMonthlyReview(shiftMonth(monthKey, 1), { db }),
@@ -187,8 +180,6 @@ export async function loadMonthlyFactsInput(monthKey: string, dependencies: Repo
   // 註明針對紀錄本身：在相鄰月份把生效時間改到本月的流水，本月亦須看見；本月自己的註明優先。
   const inherited = { ...previousReview.annotations, ...nextReview.annotations };
   const annotations = { ...inherited, ...review.annotations };
-  const rows = (query: { docs: Array<{ id: string; data: () => Record<string, unknown> }> }): Stored[] =>
-    query.docs.map((entry) => ({ ...entry.data(), id: entry.id }));
   const snapshots = rows(snapshotQuery).filter((entry) => /^daily-\d{4}-\d{2}-\d{2}$/.test(entry.id));
   const opening = nearest(snapshots, period.startDate);
   const closing = nearest(snapshots, period.nextStartDate);
@@ -199,7 +190,8 @@ export async function loadMonthlyFactsInput(monthKey: string, dependencies: Repo
   const lastDate = [period.nextStartDate, closingInput?.date ?? period.nextStartDate].sort()[1];
   const inRange = (date: string | null) => date === null || hongKongMidnight(date) === null || (date >= firstDate && date <= lastDate);
   const ledger = rows(ledgerQuery).map(toCashFlow);
-  const transfers = cryptoTransferRecords(rows(movementQuery), ledger);
+  const movements = rows(movementQuery);
+  const transfers = cryptoTransferRecords(movements.filter((entry) => String(entry.date) >= from), ledger);
   // 登記或生效日期任何一個在範圍內都要讀入，由計算核心按生效日期歸屬；遲登記的資金不可靜默遺漏。
   const near = (record: CashFlowRecord) => {
     const effective = parseInstant(annotations[record.id]?.effectiveAt ?? record.effectiveAt);
@@ -222,6 +214,33 @@ export async function loadMonthlyFactsInput(monthKey: string, dependencies: Repo
     const date = at === null ? record.date : hongKongDate(at);
     return date !== null && hongKongMidnight(date) !== null ? [shiftDate(date, -1), date, shiftDate(date, 1)] : [];
   }));
+  const byId = <T extends { id: string }>(list: T[]) => list.sort((left, right) => left.id.localeCompare(right.id));
+  const transactions = rows(tradeQuery);
+  const crypto = cryptoRecords(movements, ledger);
+  const trades = byId([...transactions.flatMap(toTradeInput), ...crypto.trades]);
+  const openingAssets = new Set(openingInput?.holdings.map((holding) => holding.assetId));
+  const positionMoves = byId([...transactions.flatMap((entry) => toPositionCreated(entry, openingAssets)), ...crypto.moves.filter((move) => String(move.date) >= from)]);
+  const openingMs = parseInstant(openingInput?.valuationAt);
+  const closingMs = parseInstant(closingInput?.valuationAt);
+  const anchorMs = openingMs === null ? null : policyAnchorMs(policySettings.policies, period, openingMs);
+  // 成交日、到期日及政策起點的匯率，只取自該日保存的快照。
+  const lastKnown = closingInput?.date ?? period.lastDate;
+  const targets = trades.flatMap((trade) => (trade.date === null ? [] : TRACKING_DAYS.map((days) => ({ trade, date: shiftDate(trade.date!, days) })))).filter((entry) => entry.date <= lastKnown);
+  const rateDates = new Set([...trades, ...positionMoves].flatMap((entry) => (entry.date && hongKongMidnight(entry.date) !== null && entry.date <= lastKnown ? [entry.date] : [])));
+  for (const { date } of targets) rateDates.add(date);
+  if (anchorMs !== null && anchorMs !== openingMs) rateDates.add(hongKongDate(anchorMs));
+  const loaded = new Set(within.map(({ input: entry }) => entry.date));
+  const extra = await Promise.all([...rateDates].filter((date) => !loaded.has(date)).sort().map(async (date) => {
+    const found = await portfolio.collection('portfolioSnapshots').doc(`daily-${date}`).get();
+    return found.exists ? [toSnapshotInput({ ...found.data(), id: `daily-${date}` })] : [];
+  }));
+  const dated = [...within.map((entry) => entry.input), ...extra.flat()].filter(takenOnDate);
+  // 加密資產全天候交易，可用當日快照的價格作到期價；上市證券的快照價未必是當日收市價，不可代用。
+  const cryptoPrices = targets.filter(({ trade }) => trade.assetType === 'crypto').flatMap(({ trade, date }) => {
+    const held = dated.find((entry) => entry.date === date)?.holdings.find((holding) => holding.assetType === 'crypto' && holding.ticker === trade.ticker && holding.currency === 'USD');
+    return held?.price ? [{ ticker: trade.ticker, assetType: 'crypto', currency: 'USD', date, price: held.price, source: '當日快照' }] : [];
+  });
+  const priceHistory = [...new Map(cryptoPrices.map((point) => [`${point.ticker}|${point.date}`, point])).values(), ...(market.priceHistory ?? [])];
   const input: MonthlyFactsInput = {
     monthKey,
     generatedAt: new Date(now).toISOString(),
@@ -231,10 +250,26 @@ export async function loadMonthlyFactsInput(monthKey: string, dependencies: Repo
     cashFlows,
     snapshotFlows: within.map(({ snapshot }) => toSnapshotFlow(snapshot)),
     // 快照日期與拍攝時間不符者，不能證明是當日匯率。
-    fxRatesByDate: Object.fromEntries(within.filter(({ input: entry }) => entry.fxRates && flowDates.has(entry.date) && takenOnDate(entry)).map(({ input: entry }) => [entry.date, entry.fxRates])),
+    fxRatesByDate: Object.fromEntries(dated.filter((entry) => entry.fxRates && (flowDates.has(entry.date) || rateDates.has(entry.date))).map((entry) => [entry.date, entry.fxRates!])),
     confirmations: review.confirmations,
+    trades,
+    positionMoves,
+    ...(priceHistory.length ? { priceHistory } : {}),
+    ...(market.corporateActions ? { corporateActions: market.corporateActions, corporateActionCoverage: market.corporateActionCoverage } : {}),
+    ...(market.benchmarkSeries ? { benchmarkSeries: market.benchmarkSeries } : {}),
+    ...(policySettings.policies.length ? { policies: policySettings.policies } : {}),
+    ...(decisionSettings.switchLinks.length ? { switchLinks: decisionSettings.switchLinks } : {}),
+    ...(decisionSettings.rationales.length ? { rationales: decisionSettings.rationales } : {}),
   };
-  return { input, review, inherited, records, closingDocument: closing };
+  const marketNeeds: MarketNeeds | null = openingMs === null || closingMs === null ? null : {
+    openingMs, closingMs, anchorMs,
+    flowInstants: cashFlows.flatMap((record) => {
+      const at = parseInstant(record.effectiveAt) ?? (record.date === null || hongKongMidnight(record.date) === null ? null : hongKongMidnight(record.date)! + DAY_MS);
+      return at !== null && at > openingMs && at < closingMs ? [at] : [];
+    }),
+    trades,
+  };
+  return { input, review, inherited, records, closingDocument: closing, marketNeeds };
 }
 
 export interface SavedRevision { id: string; revision: number; inputDigest?: string; isTimeoutFallback: boolean }
@@ -296,9 +331,23 @@ export async function getMonthlyFlowReviewView(month: unknown, dependencies: Rep
   };
 }
 
-export function parseMonth(month: unknown, now: number): string {
-  try { return resolveReportMonth(month, now); }
-  catch (error) { throw new ReportV2Error(error instanceof Error ? error.message : '報告月份無效。'); }
+/** 政策組合、交易理由及換倉連結的設定畫面所需資料。 */
+export async function getReportSettingsView(month: unknown, dependencies: ReportV2Dependencies = {}): Promise<ReportSettingsView> {
+  const db = dependencies.db ?? getFirebaseAdminDb();
+  const monthKey = parseMonth(month, (dependencies.now ?? Date.now)());
+  const [{ input }, policy, decisions] = await Promise.all([loadMonthlyFactsInput(monthKey, dependencies), readPolicySettings(db), readDecisionSettings(db)]);
+  return {
+    monthKey, policy, decisions,
+    trades: input.trades!.map(({ id, side, date, ticker, name, quantity, price, currency }) => ({ id, side, date, ticker, ...(name ? { name } : {}), quantity, price, currency }))
+      .sort((left, right) => (right.date ?? '').localeCompare(left.date ?? '') || left.id.localeCompare(right.id)),
+  };
+}
+
+export async function changeReportSettings(month: unknown, change: SettingsChange, expectedVersion: unknown, dependencies: ReportV2Dependencies = {}): Promise<ReportSettingsView> {
+  const monthKey = parseMonth(month, (dependencies.now ?? Date.now)());
+  const { input } = await loadMonthlyFactsInput(monthKey, dependencies);
+  await updateReportSettings(change, expectedVersion, input.trades!, dependencies);
+  return getReportSettingsView(monthKey, dependencies);
 }
 
 export function parseAnnotation(value: unknown): FlowAnnotation {
@@ -317,6 +366,15 @@ export function parseAnnotation(value: unknown): FlowAnnotation {
   if (raw.transferGroupId) {
     if (typeof raw.transferGroupId !== 'string' || !/^[\p{L}\p{N}_-]{1,60}$/u.test(raw.transferGroupId)) throw new ReportV2Error('轉帳配對編號只可使用文字、數字、連字號或底線，最多六十字。');
     annotation.transferGroupId = raw.transferGroupId;
+  }
+  if (raw.incomeKind) {
+    if (raw.incomeKind !== 'dividend' && raw.incomeKind !== 'interest') throw new ReportV2Error('收益性質只可為股息或利息。');
+    annotation.incomeKind = raw.incomeKind;
+  }
+  if (raw.incomeTicker) {
+    if (annotation.incomeKind !== 'dividend') throw new ReportV2Error('只有股息才可填寫派息證券代號。');
+    if (typeof raw.incomeTicker !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,19}$/.test(raw.incomeTicker.trim())) throw new ReportV2Error('派息證券代號無效。');
+    annotation.incomeTicker = raw.incomeTicker.trim().toUpperCase();
   }
   for (const key of ['fxRateToHKD', 'amountHKD'] as const) {
     if (raw[key] === undefined || raw[key] === null || raw[key] === '') continue;
