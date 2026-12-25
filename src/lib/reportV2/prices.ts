@@ -2,7 +2,7 @@ import type { CorporateActionCoverage, CorporateActionInput, PriceHistoryPoint }
 import { normalizeCurrencyCode } from '../currency.js';
 import { multiply, ONE, parseDecimal, ZERO, type Decimal } from './decimal.js';
 import { instrumentKey, isListedClass } from './identity.js';
-import { hongKongMidnight, shiftDate } from './period.js';
+import { hongKongMidnight, parseInstant, shiftDate } from './period.js';
 import { latestSession } from './valuation.js';
 
 const markets: Record<string, string> = { HKD: '香港市場', USD: '美國市場', JPY: '日本市場' };
@@ -45,6 +45,18 @@ export function sessionOnOrBefore(currency: string, date: string): string {
   return day;
 }
 
+/** 某一時刻該市場是否正在交易；美股已計及固定假期。 */
+export function isTrading(currency: string, atMs: number): boolean {
+  const session = latestSession(markets[normalizeCurrencyCode(currency)] ?? '', atMs);
+  return Boolean(session?.open) && sessionOnOrBefore(currency, session!.date) === session!.date;
+}
+
+/** 某一時刻之前最近一個已經開市（不論收市與否）的交易日。 */
+export function lastOpenedSession(currency: string, atMs: number): string | null {
+  const session = latestSession(markets[normalizeCurrencyCode(currency)] ?? '', atMs);
+  return session && sessionOnOrBefore(currency, session.date);
+}
+
 /** 某一時刻之前最近一個已經收市的交易日；不支援的市場回傳 null。 */
 export function lastClosedSession(currency: string, atMs: number): string | null {
   const session = latestSession(markets[normalizeCurrencyCode(currency)] ?? '', atMs);
@@ -52,11 +64,12 @@ export function lastClosedSession(currency: string, atMs: number): string | null
 }
 
 interface Instrument { ticker: string; assetType: string; currency: string; instrumentId?: string | null }
-export type PriceLookup = { ok: true; date: string; price: Decimal } | { ok: false; reason: string };
+export type PriceLookup = { ok: true; date: string; price: Decimal; asOfMs: number | null } | { ok: false; reason: string };
 
 /** 按標準識別碼及日期查閱收市價；同一日有兩個不同價格時視為衝突，不任選其一。 */
 export function priceBook(points: PriceHistoryPoint[] = []) {
   const book = new Map<string, Map<string, Decimal | null>>();
+  const times = new Map<string, number | null>();
   for (const point of points) {
     const key = instrumentKey(point);
     const price = parseDecimal(point.price);
@@ -64,6 +77,7 @@ export function priceBook(points: PriceHistoryPoint[] = []) {
     const dates = book.get(key) ?? new Map<string, Decimal | null>();
     dates.set(point.date, dates.has(point.date) && dates.get(point.date) !== valid ? null : valid);
     book.set(key, dates);
+    times.set(`${key}|${point.date}`, parseInstant(point.asOf));
   }
   return (instrument: Instrument, date: string): PriceLookup => {
     const dates = book.get(instrumentKey(instrument));
@@ -75,7 +89,7 @@ export function priceBook(points: PriceHistoryPoint[] = []) {
       const day = shiftDate(expected, -days);
       if (!dates.has(day)) continue;
       const price = dates.get(day)!;
-      return price === null ? { ok: false, reason: 'price_missing' } : { ok: true, date: day, price };
+      return price === null ? { ok: false, reason: 'price_missing' } : { ok: true, date: day, price, asOfMs: times.get(`${instrumentKey(instrument)}|${day}`) ?? null };
     }
     return { ok: false, reason: 'price_missing' };
   };

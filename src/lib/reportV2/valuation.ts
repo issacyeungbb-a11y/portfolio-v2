@@ -12,7 +12,7 @@ import { DAY_MS, hongKongDate, MINUTE_MS, parseInstant, toHongKongIso } from './
 export const ALIGNMENT_TOLERANCE_MS = 5 * MINUTE_MS;
 /** 全天候資產、外匯，以及估值時正在交易的市場，最後報價不得早於界線一小時以上；界線之後的一律不用。 */
 const CONTINUOUS_PRICE_MAX_AGE_MS = 60 * MINUTE_MS;
-/** 收市競價及最後報價發佈所需時間；各市場正式收市價均在此時間內產生。 */
+/** 收市競價及最後報價發佈所需時間；只用於分辨收市前後的報價與盤後價，本身不能證明是正式收市價。 */
 const CLOSING_AUCTION_MINUTES = 30;
 /** 即使來源證實市場休市，收市價亦不得早於界線十日以上。 */
 const LAST_CLOSE_MAX_AGE_MS = 10 * DAY_MS;
@@ -46,7 +46,7 @@ export function convertStrict(amount: Decimal, from: string, to: string, rates: 
 
 const marketLabels: Record<string, string> = { HKD: '香港市場', USD: '美國市場', JPY: '日本市場' };
 
-function marketOf(row: SnapshotHoldingInput, currency: string) {
+export function marketOf(row: SnapshotHoldingInput, currency: string) {
   if (row.assetType === 'crypto') return '全天候資產';
   return marketLabels[currency] ?? `${currency} 市場`;
 }
@@ -99,29 +99,53 @@ function latestFxTime(instantMs: number): number {
  * 必須先排除界線之後的資料，然後才檢查是否過舊。區間價格以區間結束時間計算，未完成的區間因此不會被採用。
  */
 function priceTimeProblem(row: SnapshotHoldingInput, market: string, boundaryMs: number): string | null {
+  return quoteTiming(row, market, boundaryMs).problem;
+}
+
+export interface QuoteTiming {
+  problem: string | null;
+  /** 價格實際代表的時刻：成交為成交時間，收市價為該交易日收市時刻。 */
+  effectiveMs: number | null;
+  /** 沒有收市證明，但報價在收市前一小時至收市後半小時之內。 */
+  nearClose: boolean;
+}
+
+/** 某交易日的收市時刻；沒有交易時段資料的市場回傳 null。 */
+function closeInstant(market: string, date: string): number | null {
+  const session = SESSIONS[market];
+  const base = Date.parse(`${date}T00:00:00Z`);
+  if (!session || !Number.isFinite(base)) return null;
+  const guess = base + session.close * MINUTE_MS;
+  const shown = localTime(session.zone, guess);
+  return guess - (Date.parse(`${shown.date}T00:00:00Z`) + shown.minutes * MINUTE_MS - guess);
+}
+
+export function quoteTiming(row: SnapshotHoldingInput, market: string, boundaryMs: number): QuoteTiming {
   const time = parseInstant(row.priceAsOf);
-  if (time === null) return 'price_time_unknown';
+  const fail = (problem: string, nearClose = false): QuoteTiming => ({ problem, effectiveMs: time, nearClose });
+  const pass = (effectiveMs = time): QuoteTiming => ({ problem: null, effectiveMs, nearClose: false });
+  if (time === null) return fail('price_time_unknown');
   const evidence = row.priceEvidence ?? null;
   const until = evidence?.coversUntil ? parseInstant(evidence.coversUntil) : time;
-  if (until === null) return 'price_time_unknown';
-  if (Math.max(time, until) > boundaryMs) return 'price_after_boundary';
+  if (until === null) return fail('price_time_unknown');
+  if (Math.max(time, until) > boundaryMs) return fail('price_after_boundary');
   const age = boundaryMs - time;
-  if (market === '全天候資產') return age > CONTINUOUS_PRICE_MAX_AGE_MS ? 'price_time_off_boundary' : null;
+  if (market === '全天候資產') return age > CONTINUOUS_PRICE_MAX_AGE_MS ? fail('price_time_off_boundary') : pass();
   const session = SESSIONS[market];
   const expected = latestSession(market, boundaryMs);
-  if (!session || !expected) return 'market_hours_unknown';
+  if (!session || !expected) return fail('market_hours_unknown');
   const proven = evidence?.lastSessionDate ?? null;
   // 沒有來源證實休市時，一律當作最近一個平日有開市。
   const sessionDate = proven !== null && proven <= expected.date ? proven : expected.date;
   const quoted = localTime(session.zone, time);
-  if (quoted.date < sessionDate || age > LAST_CLOSE_MAX_AGE_MS) return 'price_time_off_boundary';
+  if (quoted.date < sessionDate || age > LAST_CLOSE_MAX_AGE_MS) return fail('price_time_off_boundary');
   const open = expected.open && sessionDate === expected.date;
   // 成交疏落、半日市或收市後才發佈的價格，須有來源證明：開市時證明是截止前最後一宗成交，休市時證明是該日收市價。
-  if (evidence && proven === sessionDate && evidence.basis === (open ? 'last_trade' : 'last_close')) return null;
-  if (open) return age <= CONTINUOUS_PRICE_MAX_AGE_MS ? null : 'price_time_off_boundary';
-  // 沒有證明時，只接受收市前一小時至收市後半小時（包括收市競價）的報價；其後的可能是盤後價，不可當作收市價。
-  if (quoted.date > sessionDate || quoted.minutes > session.close + CLOSING_AUCTION_MINUTES) return 'close_not_proven';
-  return quoted.minutes + 60 >= session.close ? null : 'price_time_off_boundary';
+  if (evidence && proven === sessionDate && evidence.basis === (open ? 'last_trade' : 'last_close')) return pass(open ? time : Math.min(time, closeInstant(market, sessionDate)!));
+  if (open) return age <= CONTINUOUS_PRICE_MAX_AGE_MS ? pass() : fail('price_time_off_boundary');
+  // 休市時一律要求來源列明是該日正式收市價；單憑報價時間接近或遲於收市，均不足以證明。
+  if (quoted.date > sessionDate || quoted.minutes > session.close + CLOSING_AUCTION_MINUTES) return fail('close_not_proven');
+  return quoted.minutes + 60 >= session.close ? fail('close_not_proven', true) : fail('price_time_off_boundary');
 }
 
 function fxTimeProblem(asOf: string | null | undefined, boundaryMs: number): string | null {

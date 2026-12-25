@@ -23,7 +23,7 @@ import { buildPublicSearchQuery, describeSecurities, mentionedSymbols, selectSea
 import type { AnalysisSession, DisplayCurrency } from '../../src/types/portfolio';
 import type { FlowAnnotation, FlowReviewHistoryEntry, MonthlyFactsInput, MonthlyFlowReview, ReportFactsV2 } from '../../src/types/reportV2';
 import { caseA, caseAMorning, caseAUnverified, caseB, incompleteScenario, listed, normalScenario, reviewScenario, transitScenario } from './scenarios';
-import { attributionScenario, caseC, caseD, decisionScenario } from './phase2Scenarios';
+import { alignedDecisionScenario, attributionScenario, caseC, caseD, decisionScenario } from './phase2Scenarios';
 import { applySettingsChange, demoSettingsView } from './settingsDemo';
 import { demoTrades, demoTradesWithoutTime, midnightDemo } from './midnightScenario';
 import { legacySession, quarterlyReport, v2Session } from './sessions';
@@ -53,6 +53,7 @@ const initialSessions: AnalysisSession[] = [
   label('個案丙')(v2Session('case-c', caseC(), 1)),
   label('個案丁')(v2Session('case-d', caseD(), 1)),
   label('歸因、基準及交易檢討')(v2Session('decisions', decisionScenario(), 1)),
+  label('比較基準（收市日一致）')(v2Session('decisions-aligned', alignedDecisionScenario(), 2)),
   label('有歸因但缺基準數據')(v2Session('no-benchmark', attributionScenario(), 1)),
   label('舊版月報')(legacySession('legacy', normalScenario())),
 ];

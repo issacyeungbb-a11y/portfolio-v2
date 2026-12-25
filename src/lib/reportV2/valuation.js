@@ -83,26 +83,39 @@ function latestFxTime(instantMs) {
   return at;
 }
 function priceTimeProblem(row, market, boundaryMs) {
+  return quoteTiming(row, market, boundaryMs).problem;
+}
+function closeInstant(market, date) {
+  const session = SESSIONS[market];
+  const base = Date.parse(`${date}T00:00:00Z`);
+  if (!session || !Number.isFinite(base)) return null;
+  const guess = base + session.close * MINUTE_MS;
+  const shown = localTime(session.zone, guess);
+  return guess - (Date.parse(`${shown.date}T00:00:00Z`) + shown.minutes * MINUTE_MS - guess);
+}
+function quoteTiming(row, market, boundaryMs) {
   const time = parseInstant(row.priceAsOf);
-  if (time === null) return "price_time_unknown";
+  const fail = (problem, nearClose = false) => ({ problem, effectiveMs: time, nearClose });
+  const pass = (effectiveMs = time) => ({ problem: null, effectiveMs, nearClose: false });
+  if (time === null) return fail("price_time_unknown");
   const evidence = row.priceEvidence ?? null;
   const until = evidence?.coversUntil ? parseInstant(evidence.coversUntil) : time;
-  if (until === null) return "price_time_unknown";
-  if (Math.max(time, until) > boundaryMs) return "price_after_boundary";
+  if (until === null) return fail("price_time_unknown");
+  if (Math.max(time, until) > boundaryMs) return fail("price_after_boundary");
   const age = boundaryMs - time;
-  if (market === "\u5168\u5929\u5019\u8CC7\u7522") return age > CONTINUOUS_PRICE_MAX_AGE_MS ? "price_time_off_boundary" : null;
+  if (market === "\u5168\u5929\u5019\u8CC7\u7522") return age > CONTINUOUS_PRICE_MAX_AGE_MS ? fail("price_time_off_boundary") : pass();
   const session = SESSIONS[market];
   const expected = latestSession(market, boundaryMs);
-  if (!session || !expected) return "market_hours_unknown";
+  if (!session || !expected) return fail("market_hours_unknown");
   const proven = evidence?.lastSessionDate ?? null;
   const sessionDate = proven !== null && proven <= expected.date ? proven : expected.date;
   const quoted = localTime(session.zone, time);
-  if (quoted.date < sessionDate || age > LAST_CLOSE_MAX_AGE_MS) return "price_time_off_boundary";
+  if (quoted.date < sessionDate || age > LAST_CLOSE_MAX_AGE_MS) return fail("price_time_off_boundary");
   const open = expected.open && sessionDate === expected.date;
-  if (evidence && proven === sessionDate && evidence.basis === (open ? "last_trade" : "last_close")) return null;
-  if (open) return age <= CONTINUOUS_PRICE_MAX_AGE_MS ? null : "price_time_off_boundary";
-  if (quoted.date > sessionDate || quoted.minutes > session.close + CLOSING_AUCTION_MINUTES) return "close_not_proven";
-  return quoted.minutes + 60 >= session.close ? null : "price_time_off_boundary";
+  if (evidence && proven === sessionDate && evidence.basis === (open ? "last_trade" : "last_close")) return pass(open ? time : Math.min(time, closeInstant(market, sessionDate)));
+  if (open) return age <= CONTINUOUS_PRICE_MAX_AGE_MS ? pass() : fail("price_time_off_boundary");
+  if (quoted.date > sessionDate || quoted.minutes > session.close + CLOSING_AUCTION_MINUTES) return fail("close_not_proven");
+  return quoted.minutes + 60 >= session.close ? fail("close_not_proven", true) : fail("price_time_off_boundary");
 }
 function fxTimeProblem(asOf, boundaryMs) {
   const time = parseInstant(asOf);
@@ -327,6 +340,8 @@ export {
   convertStrict,
   isBorrowing,
   latestSession,
+  marketOf,
   normalizeFxRates,
+  quoteTiming,
   valueSnapshot
 };

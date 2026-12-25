@@ -292,10 +292,11 @@ test('計算四：轉帳跨越期末估值時，途中資金不會變成虛假�
 });
 
 test('計算五：正式自然月回報在報價過舊、美股開市時段用舊價或沿用舊價時一律留空', () => {
-  const run = (priceAsOf: string | null, options: Parameters<typeof snapshot>[2] = {}, currency = 'HKD') => build(confirmAll(monthInput({
-    opening: snapshot(MONTH_START, [stock(10, 100, { currency })]), closing: snapshot(MONTH_END, [stock(10, 101, { currency, priceAsOf })], options) }))).performance;
-  assert.equal(run('2026-11-30T16:00:00+08:00').formalMonth.value, '0.01');
+  const run = (priceAsOf: string | null, options: Parameters<typeof snapshot>[2] = {}, currency = 'HKD', proven = false) => build(confirmAll(monthInput({
+    opening: snapshot(MONTH_START, [stock(10, 100, { currency })]), closing: snapshot(MONTH_END, [stock(10, 101, { currency, priceAsOf, ...(proven ? { priceEvidence: { source: '示範', basis: 'last_close' as const, lastSessionDate: '2026-11-30' } } : {}) })], options) }))).performance;
+  assert.equal(run('2026-11-30T16:00:00+08:00', {}, 'HKD', true).formalMonth.value, '0.01', '正向對照：有正式收市證明');
   for (const [performance, reason] of [
+    [run('2026-11-30T16:00:00+08:00'), 'close_not_proven'],
     [run('2026-11-20T16:00:00+08:00'), 'price_time_off_boundary'],
     [run('2026-11-28T05:00:00+08:00', {}, 'USD'), 'price_time_off_boundary'],
     [run('2026-11-30T16:00:00+08:00', { fallbackAssetCount: 1 }), 'price_fallback'],

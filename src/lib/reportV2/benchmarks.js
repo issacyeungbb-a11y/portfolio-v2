@@ -3,9 +3,9 @@ import { absolute, decimal, divide, multiply, ONE, parseDecimal, sum, toText, ZE
 import { resolveFlowRate } from "./flows.js";
 import { instrumentKey } from "./identity.js";
 import { DAY_MS, hongKongDate, hongKongMidnight, MINUTE_MS, parseInstant, toHongKongIso } from "./period.js";
-import { carryOneShare, corporateActionBook, lastClosedSession, priceBook } from "./prices.js";
+import { carryOneShare, corporateActionBook, isTrading, lastClosedSession, lastOpenedSession, priceBook } from "./prices.js";
 import { modifiedDietz, remainingWeight } from "./returns.js";
-import { isBorrowing } from "./valuation.js";
+import { isBorrowing, marketOf, quoteTiming } from "./valuation.js";
 const BENCHMARK_KEYS = ["sp500", "nasdaq100", "bitcoin"];
 const POLICY_COMPONENT_KEYS = [...BENCHMARK_KEYS, "cash_hkd", "cash_usd"];
 const SPOT_MAX_AGE_MS = 60 * MINUTE_MS;
@@ -42,6 +42,32 @@ function seriesLevels(context, series) {
     const rate = fxAt(context, series.currency, atMs, role);
     if (rate === null) return { ok: false, reason: "benchmark_fx_missing" };
     return { ok: true, value: multiply(point.value, rate), point: { date: point.date, asOf: point.at === null ? point.date : toHongKongIso(point.at), value: toText(point.value), fxRate: toText(rate) } };
+  };
+}
+function timingProblems(valuation, atMs, daily) {
+  const problems = /* @__PURE__ */ new Set();
+  let latest = null;
+  for (const { row, currency, local } of valuation.rows) {
+    if (row.assetType === "cash" || isBorrowing(row) || local === ZERO) continue;
+    const { problem, effectiveMs, nearClose } = quoteTiming(row, marketOf(row, currency), atMs);
+    if (problem === "price_time_unknown" || problem === "market_hours_unknown") problems.add("portfolio_price_time_unknown");
+    else if (problem !== null && !nearClose) problems.add("portfolio_price_time_mismatch");
+    if (effectiveMs !== null) latest = Math.max(latest ?? effectiveMs, effectiveMs);
+  }
+  const closed = lastClosedSession("USD", atMs);
+  if (daily && latest !== null && closed !== null && (lastOpenedSession("USD", latest) ?? "") > closed) problems.add("benchmark_close_earlier");
+  return [...problems];
+}
+const comparisonProblems = (context, daily) => [.../* @__PURE__ */ new Set([
+  ...timingProblems(context.opening, context.openingMs, daily),
+  ...timingProblems(context.closing, context.closingMs, daily)
+])];
+function differenceOf(result, problems) {
+  const reasons = result.portfolio === null ? ["portfolio_return_unavailable"] : problems;
+  return {
+    portfolioReturn: result.portfolio === null ? null : toText(result.portfolio),
+    difference: result.portfolio === null || problems.length ? null : toText(result.portfolio - result.value),
+    reasons
   };
 }
 function compare(context, levelAt) {
@@ -88,10 +114,8 @@ function marketBenchmark(context, key) {
       end: result.end,
       returnHKD: toText(result.value),
       returnLocal: toText(divide(decimal(result.end.value), decimal(result.start.value)) - ONE),
-      portfolioReturn: result.portfolio === null ? null : toText(result.portfolio),
-      difference: result.portfolio === null ? null : toText(result.portfolio - result.value),
+      ...differenceOf(result, comparisonProblems(context, series.kind !== "spot")),
       method: result.method,
-      reasons: result.portfolio === null ? ["portfolio_return_unavailable"] : [],
       notes: [
         ...series.kind === "adjusted_fund_proxy" ? ["fund_proxy"] : [],
         ...failures.length ? ["fallback_source"] : [],
@@ -166,6 +190,7 @@ function policyBenchmark(context) {
   const anchorMs = anchorInstant(anchorDate, period, openingMs);
   const drifted = anchorDate !== period.startDate;
   const levels = /* @__PURE__ */ new Map();
+  const daily = policy.components.some((entry) => entry.key === "sp500" || entry.key === "nasdaq100");
   for (const { key } of policy.components) {
     if (key === "cash_hkd" || key === "cash_usd") {
       levels.set(key, (atMs, role) => {
@@ -202,13 +227,11 @@ function policyBenchmark(context) {
     anchorDate,
     components: policy.components.map(({ key, weight }) => {
       const single = compare({ ...context, window: [] }, levels.get(key));
-      return { key, weight: toText(decimal(weight)), returnHKD: single.ok ? toText(single.value) : null };
+      return { key, weight: toText(decimal(weight)), returnHKD: single.ok ? toText(single.value) : null, ...single.ok && !key.startsWith("cash_") ? { startDate: single.start.date, endDate: single.end.date } : {} };
     }),
     returnHKD: toText(result.value),
-    portfolioReturn: result.portfolio === null ? null : toText(result.portfolio),
-    difference: result.portfolio === null ? null : toText(result.portfolio - result.value),
+    ...differenceOf(result, comparisonProblems(context, daily)),
     method: result.method,
-    reasons: result.portfolio === null ? ["portfolio_return_unavailable"] : [],
     notes: [
       ...policy.components.some((entry) => entry.key.startsWith("cash_")) ? ["policy_cash_without_interest"] : [],
       ...result.method === "same_flows_modified_dietz" ? ["same_flows_applied"] : []
@@ -238,6 +261,7 @@ function holdBenchmark(context) {
   const contributions = /* @__PURE__ */ new Map();
   const traded = /* @__PURE__ */ new Map();
   let anyDividend = false;
+  const earlierPrices = /* @__PURE__ */ new Map();
   const reasons = /* @__PURE__ */ new Set();
   const valueAtEnd = (instrument, date, quantity) => {
     const key = instrumentKey(instrument);
@@ -263,6 +287,11 @@ function holdBenchmark(context) {
     if (price === null || rate === null) {
       reasons.add(price === null ? "hold_price_missing" : "hold_fx_missing");
       return null;
+    }
+    if (history?.ok) {
+      const proven = closing.rows.some(({ row, currency }) => currency === normalizeCurrencyCode(instrument.currency) && row.priceEvidence?.basis === "last_close" && row.priceEvidence.lastSessionDate === history.date);
+      const sameTime = listed ? !isTrading(instrument.currency, closingMs) && (history.date === through || proven) : history.asOfMs !== null && history.asOfMs <= closingMs && closingMs - history.asOfMs <= SPOT_MAX_AGE_MS;
+      if (!sameTime) earlierPrices.set(key, { ticker: instrument.ticker, name: known?.name ?? instrument.ticker, date: history.date });
     }
     const { shares, dividends } = carryOneShare(events);
     if (dividends !== ZERO) anyDividend = true;
@@ -293,6 +322,26 @@ function holdBenchmark(context) {
   const weights = window.map((flow) => ({ amount: flow.amountHKD, weight: remainingWeight(openingMs, closingMs, flow.at ?? flow.dayEnd) }));
   const [actual, hold] = [modifiedDietz(begin, end, weights), modifiedDietz(begin, holdEnd, weights)];
   const compared = actual.ok && hold.ok;
+  const notes = [
+    ...windowTrades.length ? [] : ["no_trades_in_period"],
+    ...anyDividend ? ["hold_dividend_by_ex_date"] : [],
+    ...attributed.attribution.status === "partial" ? ["unallocated_in_both"] : []
+  ];
+  if (earlierPrices.size) {
+    return {
+      status: "available",
+      actualReturn: compared ? toText(actual.value) : null,
+      holdReturn: compared ? toText(hold.value) : null,
+      difference: null,
+      actualEndHKD: toText(end),
+      holdEndHKD: toText(holdEnd),
+      differenceHKD: null,
+      contributions: [],
+      earlierPrices: [...earlierPrices.values()],
+      reasons: ["hold_price_earlier"],
+      notes
+    };
+  }
   return {
     status: "available",
     actualReturn: compared ? toText(actual.value) : null,
@@ -303,11 +352,7 @@ function holdBenchmark(context) {
     differenceHKD: toText(differenceHKD),
     contributions: [...contributions.entries()].map(([key, entry]) => ({ key, ticker: entry.ticker, name: entry.name, differenceHKD: toText(entry.amount) })).sort((left, right) => absolute(decimal(right.differenceHKD)) > absolute(decimal(left.differenceHKD)) ? 1 : -1),
     reasons: compared ? [] : ["denominator_not_positive"],
-    notes: [
-      ...windowTrades.length ? [] : ["no_trades_in_period"],
-      ...anyDividend ? ["hold_dividend_by_ex_date"] : [],
-      ...attributed.attribution.status === "partial" ? ["unallocated_in_both"] : []
-    ]
+    notes
   };
 }
 function buildBenchmarks(context) {

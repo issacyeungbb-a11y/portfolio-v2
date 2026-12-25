@@ -183,7 +183,8 @@ test('補測08丙：股票在截止時交易中只用截止前成交；休市用
   assert.equal(us(at(-5_000), evidence('last_trade', '2026-11-30')).value, '0.1', '有來源證明是截止前最後一宗成交');
   assert.equal(us('2026-11-27T13:00:00-05:00', evidence('last_close', '2026-11-27')).value, '0.1', '來源證實當日休市，採最近有效收市價');
   // 港股在香港零時已收市。
-  assert.equal(formal({ priceAsOf: '2026-11-30T16:08:00+08:00' }).value, '0.1');
+  assert.deepEqual(formal({ priceAsOf: '2026-11-30T16:08:00+08:00' }).reasons, ['close_not_proven'], '時間接近收市，但沒有正式收市證明');
+  assert.equal(formal({ priceAsOf: '2026-11-30T16:08:00+08:00', priceEvidence: evidence('last_close', '2026-11-30') }).value, '0.1', '正向對照：有正式收市證明');
   assert.deepEqual(formal({ priceAsOf: '2026-11-30T10:00:00+08:00' }).reasons, ['price_time_off_boundary'], '上午報價不可冒充收市價');
   assert.equal(formal({ priceAsOf: '2026-11-30T12:00:00+08:00', priceEvidence: evidence('last_close', '2026-11-30') }).value, '0.1', '半日市，有收市證據');
   assert.deepEqual(formal({ priceAsOf: '2026-11-27T16:08:00+08:00' }).reasons, ['price_time_off_boundary']);
@@ -198,7 +199,7 @@ test('補測08丁：外幣匯率同樣不可取自截止之後；沒有報價時
   assert.deepEqual(us({ USD: at(1) }).reasons, ['fx_after_boundary']);
   assert.deepEqual(us({ USD: at(-3_601) }).reasons, ['fx_time_off_boundary']);
   assert.deepEqual(us().reasons, ['fx_time_unknown']);
-  assert.equal(formal({ priceAsOf: '2026-11-30T16:08:00+08:00' }).value, '0.1');
+  assert.equal(formal({ priceAsOf: '2026-11-30T16:08:00+08:00', priceEvidence: { source: '示範', basis: 'last_close', lastSessionDate: '2026-11-30' } }).value, '0.1');
   // 十一月一日香港零時為紐約星期六正午，外匯休市，以香港星期六凌晨五時前的收市匯率為準。
   const weekend = (asOf: string) => build(confirmAll(monthInput({
     monthKey: '2026-10', opening: snapshot('2026-10-01T00:00:00+08:00', [cash(1)]),

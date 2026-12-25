@@ -33,6 +33,10 @@ const phase2ReasonLabels = {
   benchmark_not_provided: "\u6C92\u6709\u57FA\u6E96\u8CC7\u6599",
   benchmark_price_missing: "\u57FA\u6E96\u5728\u671F\u521D\u3001\u671F\u672B\u6216\u8CC7\u91D1\u9032\u51FA\u7576\u65E5\u7F3A\u50F9",
   benchmark_time_mismatch: "\u57FA\u6E96\u5831\u50F9\u6642\u9593\u8207\u4F30\u503C\u6642\u9593\u76F8\u5DEE\u904E\u9060",
+  benchmark_close_earlier: "\u7D44\u5408\u5305\u542B\u57FA\u6E96\u6536\u5E02\u5F8C\u7684\u5373\u5E02\u50F9\uFF0C\u57FA\u6E96\u53EA\u6709\u8F03\u65E9\u6536\u5E02\u50F9\uFF0C\u6642\u9593\u4E0D\u540C\uFF0C\u4E0D\u8A08\u7B97\u5DEE\u8DDD",
+  portfolio_price_time_unknown: "\u7D44\u5408\u90E8\u5206\u5831\u50F9\u6642\u9593\u4E0D\u8A73\uFF0C\u672A\u80FD\u78BA\u8A8D\u8207\u57FA\u6E96\u540C\u6642\uFF0C\u4E0D\u8A08\u7B97\u5DEE\u8DDD",
+  portfolio_price_time_mismatch: "\u7D44\u5408\u90E8\u5206\u5831\u50F9\u8207\u4F30\u503C\u6642\u9593\u4E0D\u7B26\uFF0C\u4E0D\u8A08\u7B97\u5DEE\u8DDD",
+  hold_price_earlier: "\u5DF2\u6E05\u5009\u8CC7\u7522\u53EA\u6709\u8F03\u65E9\u50F9\u683C\uFF0C\u8207\u7D44\u5408\u4F30\u503C\u6642\u9593\u4E0D\u540C\uFF0C\u4E0D\u8A08\u7B97\u5DEE\u8DDD",
   benchmark_fx_missing: "\u7F3A\u5C11\u57FA\u6E96\u63DB\u7B97\u532F\u7387",
   price_index_not_allowed: "\u53EA\u6709\u50F9\u683C\u6307\u6578\uFF0C\u4E0D\u5305\u62EC\u80A1\u606F\uFF0C\u4E0D\u53EF\u4EE3\u66FF\u7E3D\u56DE\u5831",
   benchmark_kind_invalid: "\u57FA\u6E96\u985E\u578B\u4E0D\u7B26",
@@ -108,6 +112,8 @@ function buildPhase2Sections(facts, tools) {
   const { money, ratio, reasons, join, residual } = tools;
   const verified = attribution.status !== "not_reconciled";
   const result = [];
+  const valuedAt = (at) => at?.slice(0, 16).replace("T", " ") ?? "\u6642\u9593\u4E0D\u8A73";
+  const compareText = (entry) => entry.difference !== null ? `\u7D44\u5408 ${ratio(entry.portfolioReturn)}\uFF0C\u5DEE\u8DDD ${formatPoints(entry.difference)}` : join(entry.portfolioReturn === null ? "" : `\u7D44\u5408 ${ratio(entry.portfolioReturn)}\uFF08\u4F30\u503C ${valuedAt(facts.balances.opening?.valuationAt)} \u81F3 ${valuedAt(facts.balances.closing?.valuationAt)}\uFF09`, reasons(entry.reasons));
   const always = ["original", "added", "reduced", "closed", "fx", "dividend", "interest", "fees"];
   result.push({ key: "attribution", title: "\u6295\u8CC7\u640D\u76CA\u4F86\u6E90", lines: [
     { key: "attributionStatus", label: "\u6838\u5C0D\u72C0\u614B", value: attributionStatusLabels[attribution.status], note: reasons(attribution.reasons) || void 0 },
@@ -149,7 +155,7 @@ function buildPhase2Sections(facts, tools) {
       label: componentLabels[entry.key],
       value: entry.returnHKD === null ? "\u4E0D\u63D0\u4F9B" : ratio(entry.returnHKD),
       note: entry.status === "unavailable" ? reasons(entry.reasons) : join(
-        entry.difference === null ? reasons(entry.reasons) : `\u7D44\u5408 ${ratio(entry.portfolioReturn)}\uFF0C\u5DEE\u8DDD ${formatPoints(entry.difference)}`,
+        compareText(entry),
         `${kindLabels[entry.kind]} ${entry.symbol}\uFF0C${entry.start.date} \u81F3 ${entry.end.date}`,
         reasons(entry.notes)
       )
@@ -159,8 +165,8 @@ function buildPhase2Sections(facts, tools) {
       label: `\u653F\u7B56\u7D44\u5408${benchmarks.policy.version === null ? "" : `\uFF08\u7B2C ${benchmarks.policy.version} \u7248\uFF09`}`,
       value: benchmarks.policy.returnHKD === null ? benchmarks.policy.status === "not_configured" ? "\u672A\u8A2D\u5B9A" : "\u4E0D\u63D0\u4F9B" : ratio(benchmarks.policy.returnHKD),
       note: benchmarks.policy.status !== "available" ? reasons(benchmarks.policy.reasons) : join(
-        benchmarks.policy.difference === null ? reasons(benchmarks.policy.reasons) : `\u7D44\u5408 ${ratio(benchmarks.policy.portfolioReturn)}\uFF0C\u5DEE\u8DDD ${formatPoints(benchmarks.policy.difference)}`,
-        `${benchmarks.policy.components.map((entry) => `${componentLabels[entry.key]} ${toFixedText(multiply(decimal(entry.weight), decimal(100)), 2)}%`).join("\u3001")}\uFF0C\u518D\u5E73\u8861\uFF1A${rebalanceLabels[benchmarks.policy.rebalance]}`,
+        compareText(benchmarks.policy),
+        `${benchmarks.policy.components.map((entry) => `${componentLabels[entry.key]} ${toFixedText(multiply(decimal(entry.weight), decimal(100)), 2)}%${entry.startDate ? `\uFF08${entry.startDate} \u81F3 ${entry.endDate}\uFF09` : ""}`).join("\u3001")}\uFF0C\u518D\u5E73\u8861\uFF1A${rebalanceLabels[benchmarks.policy.rebalance]}`,
         reasons(benchmarks.policy.notes)
       )
     },
@@ -168,7 +174,7 @@ function buildPhase2Sections(facts, tools) {
       key: "benchmark-hold",
       label: "\u7DAD\u6301\u539F\u5009\u4E0D\u52D5",
       value: benchmarks.hold.holdReturn === null ? "\u4E0D\u63D0\u4F9B" : ratio(benchmarks.hold.holdReturn),
-      note: benchmarks.hold.status === "unavailable" ? reasons(benchmarks.hold.reasons) : join(reasons([...benchmarks.hold.reasons, ...benchmarks.hold.notes]))
+      note: benchmarks.hold.status === "unavailable" ? reasons(benchmarks.hold.reasons) : join(benchmarks.hold.earlierPrices?.map((entry) => `${entry.name}\u63A1\u7528 ${entry.date} \u50F9\u683C`).join("\u3001"), reasons([...benchmarks.hold.reasons, ...benchmarks.hold.notes]))
     }
   ] });
   result.push({ key: "operations", title: "\u64CD\u4F5C\u6210\u7E3E\u8868", lines: [
@@ -176,7 +182,10 @@ function buildPhase2Sections(facts, tools) {
       key: "holdDifference",
       label: "\u5BE6\u969B\u7D44\u5408\u6E1B\u7DAD\u6301\u539F\u5009",
       value: benchmarks.hold.difference === null ? "\u4E0D\u63D0\u4F9B" : formatPoints(benchmarks.hold.difference),
-      note: benchmarks.hold.status === "unavailable" ? reasons(benchmarks.hold.reasons) : join(benchmarks.hold.actualReturn === null ? "" : `\u5BE6\u969B ${ratio(benchmarks.hold.actualReturn)}\u3001\u539F\u5009 ${ratio(benchmarks.hold.holdReturn)}\uFF08\u540C\u4EE5\u4FEE\u6B63\u8FEA\u8328\u8A08\u7B97\uFF09`, "\u5DEE\u8DDD\u5305\u542B\u6301\u5009\u3001\u6642\u6A5F\u53CA\u8CBB\u7528\u5F71\u97FF\uFF0C\u4E0D\u6B78\u56E0\u65BC\u55AE\u4E00\u6C7A\u7B56")
+      note: benchmarks.hold.status === "unavailable" ? reasons(benchmarks.hold.reasons) : join(
+        benchmarks.hold.actualReturn === null ? "" : `\u5BE6\u969B ${ratio(benchmarks.hold.actualReturn)}\u3001\u539F\u5009 ${ratio(benchmarks.hold.holdReturn)}\uFF08\u540C\u4EE5\u4FEE\u6B63\u8FEA\u8328\u8A08\u7B97\uFF09`,
+        benchmarks.hold.difference === null ? reasons(benchmarks.hold.reasons) : "\u5DEE\u8DDD\u5305\u542B\u6301\u5009\u3001\u6642\u6A5F\u53CA\u8CBB\u7528\u5F71\u97FF\uFF0C\u4E0D\u6B78\u56E0\u65BC\u55AE\u4E00\u6C7A\u7B56"
+      )
     },
     {
       key: "holdAmount",

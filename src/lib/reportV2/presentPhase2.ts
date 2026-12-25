@@ -38,6 +38,10 @@ export const phase2ReasonLabels: Record<string, string> = {
   benchmark_not_provided: '沒有基準資料',
   benchmark_price_missing: '基準在期初、期末或資金進出當日缺價',
   benchmark_time_mismatch: '基準報價時間與估值時間相差過遠',
+  benchmark_close_earlier: '組合包含基準收市後的即市價，基準只有較早收市價，時間不同，不計算差距',
+  portfolio_price_time_unknown: '組合部分報價時間不詳，未能確認與基準同時，不計算差距',
+  portfolio_price_time_mismatch: '組合部分報價與估值時間不符，不計算差距',
+  hold_price_earlier: '已清倉資產只有較早價格，與組合估值時間不同，不計算差距',
   benchmark_fx_missing: '缺少基準換算匯率',
   price_index_not_allowed: '只有價格指數，不包括股息，不可代替總回報',
   benchmark_kind_invalid: '基準類型不符',
@@ -108,6 +112,11 @@ export function buildPhase2Sections(facts: ReportFactsV2, tools: PresentTools): 
   const { money, ratio, reasons, join, residual } = tools;
   const verified = attribution.status !== 'not_reconciled';
   const result: ReportV2Section[] = [];
+  const valuedAt = (at: string | null | undefined) => at?.slice(0, 16).replace('T', ' ') ?? '時間不詳';
+  /** 不能相減時，兩邊回報及實際日期仍分別列出。 */
+  const compareText = (entry: { difference: string | null; portfolioReturn: string | null; reasons: string[] }) => entry.difference !== null
+    ? `組合 ${ratio(entry.portfolioReturn)}，差距 ${formatPoints(entry.difference)}`
+    : join(entry.portfolioReturn === null ? '' : `組合 ${ratio(entry.portfolioReturn)}（估值 ${valuedAt(facts.balances.opening?.valuationAt)} 至 ${valuedAt(facts.balances.closing?.valuationAt)}）`, reasons(entry.reasons));
   const always: AttributionLineKey[] = ['original', 'added', 'reduced', 'closed', 'fx', 'dividend', 'interest', 'fees'];
   result.push({ key: 'attribution', title: '投資損益來源', lines: [
     { key: 'attributionStatus', label: '核對狀態', value: attributionStatusLabels[attribution.status], note: reasons(attribution.reasons) || undefined },
@@ -137,23 +146,25 @@ export function buildPhase2Sections(facts: ReportFactsV2, tools: PresentTools): 
     ...benchmarks.market.map((entry) => ({
       key: `benchmark-${entry.key}`, label: componentLabels[entry.key], value: entry.returnHKD === null ? '不提供' : ratio(entry.returnHKD),
       note: entry.status === 'unavailable' ? reasons(entry.reasons) : join(
-        entry.difference === null ? reasons(entry.reasons) : `組合 ${ratio(entry.portfolioReturn)}，差距 ${formatPoints(entry.difference)}`,
+        compareText(entry),
         `${kindLabels[entry.kind!]} ${entry.symbol}，${entry.start!.date} 至 ${entry.end!.date}`, reasons(entry.notes)),
     })),
     { key: 'benchmark-policy', label: `政策組合${benchmarks.policy.version === null ? '' : `（第 ${benchmarks.policy.version} 版）`}`,
       value: benchmarks.policy.returnHKD === null ? (benchmarks.policy.status === 'not_configured' ? '未設定' : '不提供') : ratio(benchmarks.policy.returnHKD),
       note: benchmarks.policy.status !== 'available' ? reasons(benchmarks.policy.reasons) : join(
-        benchmarks.policy.difference === null ? reasons(benchmarks.policy.reasons) : `組合 ${ratio(benchmarks.policy.portfolioReturn)}，差距 ${formatPoints(benchmarks.policy.difference)}`,
-        `${benchmarks.policy.components.map((entry) => `${componentLabels[entry.key]} ${toFixedText(multiply(decimal(entry.weight), decimal(100)), 2)}%`).join('、')}，再平衡：${rebalanceLabels[benchmarks.policy.rebalance!]}`,
+        compareText(benchmarks.policy),
+        `${benchmarks.policy.components.map((entry) => `${componentLabels[entry.key]} ${toFixedText(multiply(decimal(entry.weight), decimal(100)), 2)}%${entry.startDate ? `（${entry.startDate} 至 ${entry.endDate}）` : ''}`).join('、')}，再平衡：${rebalanceLabels[benchmarks.policy.rebalance!]}`,
         reasons(benchmarks.policy.notes)) },
     { key: 'benchmark-hold', label: '維持原倉不動', value: benchmarks.hold.holdReturn === null ? '不提供' : ratio(benchmarks.hold.holdReturn),
-      note: benchmarks.hold.status === 'unavailable' ? reasons(benchmarks.hold.reasons) : join(reasons([...benchmarks.hold.reasons, ...benchmarks.hold.notes])) },
+      note: benchmarks.hold.status === 'unavailable' ? reasons(benchmarks.hold.reasons)
+        : join(benchmarks.hold.earlierPrices?.map((entry) => `${entry.name}採用 ${entry.date} 價格`).join('、'), reasons([...benchmarks.hold.reasons, ...benchmarks.hold.notes])) },
   ] });
 
   result.push({ key: 'operations', title: '操作成績表', lines: [
     { key: 'holdDifference', label: '實際組合減維持原倉', value: benchmarks.hold.difference === null ? '不提供' : formatPoints(benchmarks.hold.difference),
       note: benchmarks.hold.status === 'unavailable' ? reasons(benchmarks.hold.reasons)
-        : join(benchmarks.hold.actualReturn === null ? '' : `實際 ${ratio(benchmarks.hold.actualReturn)}、原倉 ${ratio(benchmarks.hold.holdReturn)}（同以修正迪茨計算）`, '差距包含持倉、時機及費用影響，不歸因於單一決策') },
+        : join(benchmarks.hold.actualReturn === null ? '' : `實際 ${ratio(benchmarks.hold.actualReturn)}、原倉 ${ratio(benchmarks.hold.holdReturn)}（同以修正迪茨計算）`,
+          benchmarks.hold.difference === null ? reasons(benchmarks.hold.reasons) : '差距包含持倉、時機及費用影響，不歸因於單一決策') },
     { key: 'holdAmount', label: '期末金額差', value: benchmarks.hold.differenceHKD === null ? '不提供' : money(benchmarks.hold.differenceHKD, true),
       note: benchmarks.hold.contributions.length ? benchmarks.hold.contributions.slice(0, 5).map((entry) => `${entry.name} ${money(entry.differenceHKD, true)}`).join('、') : undefined },
     ...decisions.summary.map((row) => ({

@@ -68,6 +68,81 @@ test('驗收22：基準缺價或只有價格指數時，不展示回報或差距
   }
 });
 
+test('時間錯配：組合用即市價而基準只有較早收市價，只分別列示回報及日期，不計算超額回報', () => {
+  const us = { currency: 'USD', ticker: 'DEMO-US', name: '示範美股' };
+  const run = (at: string, closing: Parameters<typeof stock>[2], points: Array<[string, number]> = []) => {
+    const [index, proxy, coin] = demoBenchmarks();
+    const add = <T extends BenchmarkSeriesInput>(series: T) => ({ ...series, points: [...series.points, ...points.map(([date, value]) => ({ date, value }))] });
+    return facts(confirmAll(monthInput({
+      opening: snapshot(MONTH_START, [stock(10, 100, us)]), closing: snapshot(at, [stock(10, 105, { ...us, ...closing })]), trades: [],
+      benchmarkSeries: [add(index), add(proxy), { ...coin, points: [...coin.points, { date: '2026-11-30', value: 66_500, at: '2026-11-30T21:50:00Z' }] }], policies: [demoPolicy()],
+    })));
+  };
+  const separate = (result: ReturnType<typeof facts>, reason: string) => {
+    const { market: [index, proxy], policy } = result.benchmarks!;
+    for (const entry of [index, proxy, policy]) {
+      assert.deepEqual([entry.status, entry.difference, entry.reasons], ['available', null, [reason]]);
+      assert.notEqual(entry.returnHKD, null);
+      near(entry.portfolioReturn, 0.05);
+    }
+    const lines = buildReportSections(result, 'HKD').find((section) => section.key === 'benchmarks')!.lines;
+    for (const key of ['benchmark-sp500', 'benchmark-nasdaq100', 'benchmark-policy']) {
+      const { value, note } = lines.find((line) => line.key === key)!;
+      assert.match(value, /%$/);
+      assert.match(note!, /組合 \+5\.00%（估值 2026-11-01 00:00 至 2026-12-01 0/);
+      assert.match(note!, /2026-10-30 至 2026-11-/);
+      assert.match(note!, /不計算差距/);
+      assert.doesNotMatch(note!, /百分點/);
+    }
+    assert.doesNotMatch(buildCopyTextV2(result, 'HKD', '', '', []).match(/標普500（總回報）.*/)![0], /百分點/);
+  };
+  // 香港零時美股正在交易：組合為即市價，指數只有十一月二十七日收市。
+  const live = run(MONTH_END, {});
+  separate(live, 'benchmark_close_earlier');
+  assert.notEqual(live.benchmarks!.market[2].difference, null, '比特幣現貨與組合同時，仍可比較');
+  // 正向對照：早上六時美股已收市，兩邊同為十一月三十日收市。
+  const morning = '2026-12-01T06:00:00+08:00';
+  const close = { priceAsOf: '2026-12-01T05:00:00+08:00' };
+  const same = run(morning, close, [['2026-11-30', 10_400]]);
+  assert.deepEqual([same.benchmarks!.market[0].end!.date, same.benchmarks!.market[0].reasons], ['2026-11-30', []]);
+  near(same.benchmarks!.market[0].difference, 0.05 - 0.04);
+  assert.notEqual(same.benchmarks!.policy.difference, null);
+  // 盤後價、過舊價格或時間不詳，均不能當作與基準同時。
+  separate(run(morning, { priceAsOf: '2026-12-01T05:45:00+08:00' }, [['2026-11-30', 10_400]]), 'portfolio_price_time_mismatch');
+  separate(run(morning, { priceAsOf: '2026-11-28T05:00:00+08:00' }, [['2026-11-30', 10_400]]), 'portfolio_price_time_mismatch');
+  separate(run(morning, { priceAsOf: null }, [['2026-11-30', 10_400]]), 'portfolio_price_time_unknown');
+});
+
+test('時間錯配：組合只有港股時，收市後美股未再開市，與基準的最近收市可以比較；加入即市加密資產即不可', () => {
+  const run = (extra: ReturnType<typeof stock>[]) => facts(quiet({ benchmarkSeries: demoBenchmarks(),
+    opening: snapshot(MONTH_START, [stock(10, 100), ...extra]), closing: snapshot(MONTH_END, [stock(10, 105), ...extra]) })).benchmarks!.market[0];
+  assert.notEqual(run([]).difference, null);
+  const mixed = run([stock(1, 100, { assetId: 'coin', ticker: 'DEMO-COIN', name: '示範加密貨幣', assetType: 'crypto', accountSource: 'Crypto' })]);
+  assert.deepEqual([mixed.difference, mixed.reasons], [null, ['benchmark_close_earlier']]);
+  assert.notEqual(mixed.returnHKD, null);
+});
+
+test('時間錯配：維持原倉遇上清倉美股只有較早收市價，列出兩邊回報及日期，不計算差距及金額差', () => {
+  const us = { ticker: 'DEMO-US', name: '示範美股', assetType: 'stock', currency: 'USD' };
+  const run = (at: string, date: string) => facts(confirmAll(monthInput({
+    opening: snapshot(MONTH_START, [stock(10, 100, us)]), closing: snapshot(at, [cash(1_100, { currency: 'USD', accountSource: 'Futu' })]),
+    trades: [trade('s', 'sell', 10, 110, '2026-11-12', us)], fxRatesByDate: { '2026-11-12': { USD: 7.8 } },
+    corporateActionCoverage: [{ ...us, from: '2026-11-01', through: '2026-11-30', source: '模擬' }], priceHistory: [{ ...us, date, price: 105, source: '模擬' }],
+  })));
+  const early = run(MONTH_END, '2026-11-27');
+  const { hold } = early.benchmarks!;
+  assert.deepEqual([hold.status, hold.difference, hold.differenceHKD, hold.contributions, hold.reasons], ['available', null, null, [], ['hold_price_earlier']]);
+  assert.deepEqual(hold.earlierPrices, [{ ticker: 'DEMO-US', name: '示範美股', date: '2026-11-27' }]);
+  near(hold.holdReturn, 0.05);
+  near(hold.actualReturn, 0.1);
+  const sections = buildReportSections(early, 'HKD');
+  const text = JSON.stringify([sections.find((section) => section.key === 'benchmarks'), sections.find((section) => section.key === 'operations')]);
+  assert.match(text, /採用 2026-11-27 價格/);
+  assert.doesNotMatch(text, /[\d.]+ 個百分點/);
+  const aligned = run('2026-12-01T06:00:00+08:00', '2026-11-30').benchmarks!.hold;
+  assert.deepEqual([aligned.differenceHKD, aligned.reasons], ['390', []]);
+});
+
 test('總回報指數缺價時可改用基金代理並標明；比特幣報價過時則停用', () => {
   const series = [sp500({ points: [] }), sp500({ kind: 'adjusted_fund_proxy', symbol: 'DEMO-FUND', adjustedFor: ['dividend', 'split'] })];
   const [entry] = facts(quiet({ benchmarkSeries: series })).benchmarks!.market;

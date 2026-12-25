@@ -106,3 +106,17 @@ export function decisionScenario(): MonthlyFactsInput {
     ],
   });
 }
+
+/** 與上例相同，但期末為早上六時：美股已收市，組合與基準同為 11 月 30 日收市，可以計算差距。 */
+export function alignedDecisionScenario(): MonthlyFactsInput {
+  const base = decisionScenario();
+  const at = '2026-12-01T06:00:00+08:00';
+  const holdings = base.closing!.holdings.map(({ priceAsOf: _time, priceEvidence: _evidence, ...holding }) => holding);
+  const values: Record<string, { date: string; value: number; at?: string }> = {
+    sp500: { date: '2026-11-30', value: 10_350 }, nasdaq100: { date: '2026-11-30', value: 492 }, bitcoin: { date: '2026-11-30', value: 66_400, at: '2026-11-30T21:55:00Z' },
+  };
+  return confirmAll({
+    ...base, closing: snapshot(at, holdings, { fxRates: base.closing!.fxRates }),
+    benchmarkSeries: base.benchmarkSeries!.map((series) => ({ ...series, points: [...series.points, values[series.key]] })),
+  });
+}

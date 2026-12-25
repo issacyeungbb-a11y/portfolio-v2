@@ -87,6 +87,8 @@ export interface PriceHistoryPoint extends InstrumentRef {
   date: string;
   price: Numeric | null;
   source: string;
+  /** 全天候資產的實際報價時間；沒有即不能證明與期末估值同時。 */
+  asOf?: string | null;
 }
 
 export type BenchmarkKey = 'sp500' | 'nasdaq100' | 'bitcoin';
@@ -249,7 +251,7 @@ export interface ReportV2BenchmarkEntry {
   returnHKD: string | null;
   returnLocal: string | null;
   portfolioReturn: string | null;
-  /** 組合回報減基準回報；一等於一百個百分點。 */
+  /** 組合回報減基準回報；一等於一百個百分點。兩邊價格時間不同時一律留空，只分別列示。 */
   difference: string | null;
   method: 'point_to_point' | 'same_flows_modified_dietz' | null;
   reasons: string[];
@@ -266,6 +268,8 @@ export interface ReportV2HoldBenchmark {
   differenceHKD: string | null;
   /** 令兩者出現差距的各項已成交資產。 */
   contributions: Array<{ key: string; ticker: string; name: string; differenceHKD: string }>;
+  /** 已清倉資產只有較早價格可用時，列明實際日期；此時不計算差距。 */
+  earlierPrices?: Array<{ ticker: string; name: string; date: string }>;
   reasons: string[];
   notes: string[];
 }
@@ -275,7 +279,7 @@ export interface ReportV2PolicyBenchmark {
   version: number | null;
   rebalance: RebalanceFrequency | null;
   anchorDate: string | null;
-  components: Array<{ key: PolicyComponentKey; weight: string; returnHKD: string | null }>;
+  components: Array<{ key: PolicyComponentKey; weight: string; returnHKD: string | null; startDate?: string; endDate?: string }>;
   returnHKD: string | null;
   portfolioReturn: string | null;
   difference: string | null;

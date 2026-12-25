@@ -213,7 +213,7 @@ async function loadMonthlyFactsInput(monthKey, dependencies = {}) {
   const dated = [...within.map((entry) => entry.input), ...extra.flat()].filter(takenOnDate);
   const cryptoPrices = targets.filter(({ trade }) => trade.assetType === "crypto").flatMap(({ trade, date }) => {
     const held = dated.find((entry) => entry.date === date)?.holdings.find((holding) => holding.assetType === "crypto" && holding.ticker === trade.ticker && holding.currency === "USD");
-    return held?.price ? [{ ticker: trade.ticker, assetType: "crypto", currency: "USD", date, price: held.price, source: "\u7576\u65E5\u5FEB\u7167" }] : [];
+    return held?.price ? [{ ticker: trade.ticker, assetType: "crypto", currency: "USD", date, price: held.price, asOf: held.priceAsOf ?? null, source: "\u7576\u65E5\u5FEB\u7167" }] : [];
   });
   const priceHistory = [...new Map(cryptoPrices.map((point) => [`${point.ticker}|${point.date}`, point])).values(), ...market.priceHistory ?? []];
   const input = {

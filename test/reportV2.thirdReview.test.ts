@@ -128,13 +128,12 @@ test('收市價：按日期列出的日線紀錄優先；沒有證明的報價�
   assert.equal(valuation.snapshot.holdings.find((row) => row.assetId === 'm-us')!.price, null);
 });
 
-test('收市價：月報核對報價時間時，盤後或翌日的無證明報價不可代表收市價；有收市證據者照常採用', () => {
+test('收市價：月報核對報價時間時，不論收市前後，沒有正式收市證明的報價一律不可代表收市價；有收市證據者照常採用', () => {
   const evidence = (basis: PriceEvidence['basis']): PriceEvidence => ({ source: '示範', basis, lastSessionDate: '2026-11-30' });
   const formal = (priceAsOf: string, priceEvidence?: PriceEvidence) => buildMonthlyFactsV2(confirmAll(monthInput({
     opening: snapshot(MONTH_START, [stock(1, 100)]), closing: snapshot(MONTH_END, [stock(1, 110, { priceAsOf, priceEvidence })]),
   }))).performance.formalMonth;
-  for (const time of ['16:00:00', '16:08:00', '16:30:00']) assert.equal(formal(`2026-11-30T${time}+08:00`).value, '0.1', time);
-  for (const time of ['16:31:00', '18:00:00', '23:59:59']) {
+  for (const time of ['15:30:00', '16:00:00', '16:08:00', '16:30:00', '16:31:00', '18:00:00', '23:59:59']) {
     assert.deepEqual([formal(`2026-11-30T${time}+08:00`).value, formal(`2026-11-30T${time}+08:00`).reasons], [null, ['close_not_proven']], time);
     assert.equal(formal(`2026-11-30T${time}+08:00`, evidence('last_trade')).value, null, '成交紀錄不等於收市價');
     assert.equal(formal(`2026-11-30T${time}+08:00`, evidence('last_close')).value, '0.1', '來源列明是該日收市價');

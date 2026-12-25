@@ -135,6 +135,16 @@ for (const currency of ['HKD', 'USD', 'JPY']) {
 }
 await setCurrency(page, 'HKD');
 pass('交易檢討：未到期顯示追蹤中，事後理由有標示；三種貨幣下畫面與複製內容一致');
+const benchmarkNote = (key) => page.locator(`[data-line="${key}"] dd span`).innerText();
+for (const key of ['benchmark-sp500', 'benchmark-nasdaq100', 'benchmark-policy']) {
+  const note = await benchmarkNote(key);
+  assert.match(note, /不計算差距/);
+  assert.match(note, /2026-11-27/);
+  assert.doesNotMatch(note, /個百分點/);
+}
+await selectReport(page, '比較基準（收市日一致）');
+for (const key of ['benchmark-sp500', 'benchmark-nasdaq100', 'benchmark-policy']) assert.match(await benchmarkNote(key), /個百分點/);
+pass('時間錯配：零時即市價對上較早收市價，只分列回報及日期；兩邊同日收市才計算差距');
 await selectReport(page, '有歸因但缺基準數據');
 const absent = await page.locator('[data-section="benchmarks"]').innerText();
 assert.match(absent, /不提供/);

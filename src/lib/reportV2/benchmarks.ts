@@ -9,9 +9,9 @@ import { absolute, decimal, divide, multiply, ONE, parseDecimal, sum, toText, ZE
 import { resolveFlowRate, type FlowMovement, type ResolvedFlow } from './flows.js';
 import { instrumentKey } from './identity.js';
 import { DAY_MS, hongKongDate, hongKongMidnight, MINUTE_MS, parseInstant, toHongKongIso } from './period.js';
-import { carryOneShare, corporateActionBook, lastClosedSession, priceBook } from './prices.js';
+import { carryOneShare, corporateActionBook, isTrading, lastClosedSession, lastOpenedSession, priceBook } from './prices.js';
 import { modifiedDietz, remainingWeight } from './returns.js';
-import { isBorrowing, type ValuationResult } from './valuation.js';
+import { isBorrowing, marketOf, quoteTiming, type ValuationResult } from './valuation.js';
 
 export const BENCHMARK_KEYS: BenchmarkKey[] = ['sp500', 'nasdaq100', 'bitcoin'];
 export const POLICY_COMPONENT_KEYS: PolicyComponentKey[] = [...BENCHMARK_KEYS, 'cash_hkd', 'cash_usd'];
@@ -82,6 +82,40 @@ function seriesLevels(context: Context, series: BenchmarkSeriesInput): LevelAt {
   };
 }
 
+/**
+ * 組合與日線基準在某一端的價格是否屬同一時點；可以相減才回傳空白。
+ * 組合有即市價或基準收市後才產生的價格，而基準其間已再開市，兩者便不是同一期間。
+ */
+function timingProblems(valuation: ValuationResult, atMs: number, daily: boolean): string[] {
+  const problems = new Set<string>();
+  let latest: number | null = null;
+  for (const { row, currency, local } of valuation.rows) {
+    if (row.assetType === 'cash' || isBorrowing(row) || local === ZERO) continue;
+    const { problem, effectiveMs, nearClose } = quoteTiming(row, marketOf(row, currency), atMs);
+    if (problem === 'price_time_unknown' || problem === 'market_hours_unknown') problems.add('portfolio_price_time_unknown');
+    // 收市前後的報價雖未能證明是正式收市價，時間上仍屬同一收市時點。
+    else if (problem !== null && !nearClose) problems.add('portfolio_price_time_mismatch');
+    if (effectiveMs !== null) latest = Math.max(latest ?? effectiveMs, effectiveMs);
+  }
+  const closed = lastClosedSession('USD', atMs);
+  if (daily && latest !== null && closed !== null && (lastOpenedSession('USD', latest) ?? '') > closed) problems.add('benchmark_close_earlier');
+  return [...problems];
+}
+
+/** 兩端合計的時間錯配原因；有任何一項即不可計算差距。 */
+const comparisonProblems = (context: Context, daily: boolean): string[] => [...new Set([
+  ...timingProblems(context.opening!, context.openingMs!, daily), ...timingProblems(context.closing!, context.closingMs!, daily),
+])];
+
+/** 差距只在組合回報已核實、而兩邊價格屬同一時點時計算；否則兩邊只分別列示。 */
+function differenceOf(result: { value: Decimal; portfolio: Decimal | null }, problems: string[]) {
+  const reasons = result.portfolio === null ? ['portfolio_return_unavailable'] : problems;
+  return {
+    portfolioReturn: result.portfolio === null ? null : toText(result.portfolio),
+    difference: result.portfolio === null || problems.length ? null : toText(result.portfolio - result.value), reasons,
+  };
+}
+
 type Comparison = { ok: true; value: Decimal; portfolio: Decimal | null; method: 'point_to_point' | 'same_flows_modified_dietz'; start: BenchmarkLevel; end: BenchmarkLevel } | Failure;
 
 /**
@@ -122,10 +156,8 @@ function marketBenchmark(context: Context, key: BenchmarkKey): ReportV2Benchmark
       key, status: 'available', ...describe(series), start: result.start, end: result.end,
       returnHKD: toText(result.value),
       returnLocal: toText(divide(decimal(result.end.value), decimal(result.start.value)) - ONE),
-      portfolioReturn: result.portfolio === null ? null : toText(result.portfolio),
-      difference: result.portfolio === null ? null : toText(result.portfolio - result.value),
+      ...differenceOf(result, comparisonProblems(context, series.kind !== 'spot')),
       method: result.method,
-      reasons: result.portfolio === null ? ['portfolio_return_unavailable'] : [],
       notes: [
         ...(series.kind === 'adjusted_fund_proxy' ? ['fund_proxy'] : []),
         ...(failures.length ? ['fallback_source'] : []),
@@ -193,6 +225,7 @@ function policyBenchmark(context: Context): ReportV2PolicyBenchmark {
   const drifted = anchorDate !== period.startDate;
 
   const levels = new Map<PolicyComponentKey, LevelAt>();
+  const daily = policy.components.some((entry) => entry.key === 'sp500' || entry.key === 'nasdaq100');
   for (const { key } of policy.components) {
     if (key === 'cash_hkd' || key === 'cash_usd') {
       levels.set(key, (atMs, role) => {
@@ -230,11 +263,9 @@ function policyBenchmark(context: Context): ReportV2PolicyBenchmark {
     status: 'available', version: policy.version, rebalance: policy.rebalance, anchorDate,
     components: policy.components.map(({ key, weight }) => {
       const single = compare({ ...context, window: [] }, levels.get(key)!);
-      return { key, weight: toText(decimal(weight)), returnHKD: single.ok ? toText(single.value) : null };
+      return { key, weight: toText(decimal(weight)), returnHKD: single.ok ? toText(single.value) : null, ...(single.ok && !key.startsWith('cash_') ? { startDate: single.start.date, endDate: single.end.date } : {}) };
     }),
-    returnHKD: toText(result.value), portfolioReturn: result.portfolio === null ? null : toText(result.portfolio),
-    difference: result.portfolio === null ? null : toText(result.portfolio - result.value), method: result.method,
-    reasons: result.portfolio === null ? ['portfolio_return_unavailable'] : [],
+    returnHKD: toText(result.value), ...differenceOf(result, comparisonProblems(context, daily)), method: result.method,
     notes: [
       ...(policy.components.some((entry) => entry.key.startsWith('cash_')) ? ['policy_cash_without_interest'] : []),
       ...(result.method === 'same_flows_modified_dietz' ? ['same_flows_applied'] : []),
@@ -261,6 +292,7 @@ function holdBenchmark(context: Context): ReportV2HoldBenchmark {
   const contributions = new Map<string, { ticker: string; name: string; amount: Decimal }>();
   const traded = new Map<string, Decimal>();
   let anyDividend = false;
+  const earlierPrices = new Map<string, { ticker: string; name: string; date: string }>();
   const reasons = new Set<string>();
   /** 一宗持倉增減至期末的港元價值，包括其後的拆股及除息。 */
   const valueAtEnd = (instrument: { ticker: string; assetType: string; currency: string; instrumentId?: string | null }, date: string, quantity: Decimal): Decimal | null => {
@@ -277,6 +309,13 @@ function holdBenchmark(context: Context): ReportV2HoldBenchmark {
     const history = known && known.closingQuantity !== ZERO ? null : priceOf(instrument, through);
     const price = known && known.closingQuantity !== ZERO ? divide(known.closingLocal, known.closingQuantity) : history?.ok ? history.price : null;
     if (price === null || rate === null) { reasons.add(price === null ? 'hold_price_missing' : 'hold_fx_missing'); return null; }
+    if (history?.ok) {
+      // 已清倉資產只有歷史價格：估值時如仍在交易，或價格早於應有的收市日而沒有同市場的休市證明，便與組合不同時。
+      const proven = closing.rows.some(({ row, currency }) => currency === normalizeCurrencyCode(instrument.currency) && row.priceEvidence?.basis === 'last_close' && row.priceEvidence.lastSessionDate === history.date);
+      const sameTime = listed ? !isTrading(instrument.currency, closingMs) && (history.date === through || proven)
+        : history.asOfMs !== null && history.asOfMs <= closingMs && closingMs - history.asOfMs <= SPOT_MAX_AGE_MS;
+      if (!sameTime) earlierPrices.set(key, { ticker: instrument.ticker, name: known?.name ?? instrument.ticker, date: history.date });
+    }
     const { shares, dividends } = carryOneShare(events);
     if (dividends !== ZERO) anyDividend = true;
     traded.set(key, (traded.get(key) ?? ZERO) + multiply(quantity, shares));
@@ -311,6 +350,15 @@ function holdBenchmark(context: Context): ReportV2HoldBenchmark {
   const weights = window.map((flow) => ({ amount: flow.amountHKD, weight: remainingWeight(openingMs, closingMs, flow.at ?? flow.dayEnd) }));
   const [actual, hold] = [modifiedDietz(begin, end, weights), modifiedDietz(begin, holdEnd, weights)];
   const compared = actual.ok && hold.ok;
+  const notes = [...(windowTrades.length ? [] : ['no_trades_in_period']), ...(anyDividend ? ['hold_dividend_by_ex_date'] : []),
+    ...(attributed.attribution.status === 'partial' ? ['unallocated_in_both'] : [])];
+  if (earlierPrices.size) {
+    return {
+      status: 'available', actualReturn: compared ? toText(actual.value) : null, holdReturn: compared ? toText(hold.value) : null, difference: null,
+      actualEndHKD: toText(end), holdEndHKD: toText(holdEnd), differenceHKD: null, contributions: [], earlierPrices: [...earlierPrices.values()],
+      reasons: ['hold_price_earlier'], notes,
+    };
+  }
   return {
     status: 'available',
     actualReturn: compared ? toText(actual.value) : null, holdReturn: compared ? toText(hold.value) : null, difference: compared ? toText(actual.value - hold.value) : null,
@@ -318,8 +366,7 @@ function holdBenchmark(context: Context): ReportV2HoldBenchmark {
     contributions: [...contributions.entries()].map(([key, entry]) => ({ key, ticker: entry.ticker, name: entry.name, differenceHKD: toText(entry.amount) }))
       .sort((left, right) => (absolute(decimal(right.differenceHKD)) > absolute(decimal(left.differenceHKD)) ? 1 : -1)),
     reasons: compared ? [] : ['denominator_not_positive'],
-    notes: [...(windowTrades.length ? [] : ['no_trades_in_period']), ...(anyDividend ? ['hold_dividend_by_ex_date'] : []),
-      ...(attributed.attribution.status === 'partial' ? ['unallocated_in_both'] : [])],
+    notes,
   };
 }
 

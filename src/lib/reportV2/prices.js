@@ -1,7 +1,7 @@
 import { normalizeCurrencyCode } from "../currency.js";
 import { multiply, ONE, parseDecimal, ZERO } from "./decimal.js";
 import { instrumentKey, isListedClass } from "./identity.js";
-import { hongKongMidnight, shiftDate } from "./period.js";
+import { hongKongMidnight, parseInstant, shiftDate } from "./period.js";
 import { latestSession } from "./valuation.js";
 const markets = { HKD: "\u9999\u6E2F\u5E02\u5834", USD: "\u7F8E\u570B\u5E02\u5834", JPY: "\u65E5\u672C\u5E02\u5834" };
 const HOLIDAY_LOOKBACK_DAYS = 7;
@@ -43,12 +43,21 @@ function sessionOnOrBefore(currency, date) {
   while (isWeekend(day) || normalizeCurrencyCode(currency) === "USD" && isUsMarketHoliday(day)) day = shiftDate(day, -1);
   return day;
 }
+function isTrading(currency, atMs) {
+  const session = latestSession(markets[normalizeCurrencyCode(currency)] ?? "", atMs);
+  return Boolean(session?.open) && sessionOnOrBefore(currency, session.date) === session.date;
+}
+function lastOpenedSession(currency, atMs) {
+  const session = latestSession(markets[normalizeCurrencyCode(currency)] ?? "", atMs);
+  return session && sessionOnOrBefore(currency, session.date);
+}
 function lastClosedSession(currency, atMs) {
   const session = latestSession(markets[normalizeCurrencyCode(currency)] ?? "", atMs);
   return session && sessionOnOrBefore(currency, session.open ? shiftDate(session.date, -1) : session.date);
 }
 function priceBook(points = []) {
   const book = /* @__PURE__ */ new Map();
+  const times = /* @__PURE__ */ new Map();
   for (const point of points) {
     const key = instrumentKey(point);
     const price = parseDecimal(point.price);
@@ -56,6 +65,7 @@ function priceBook(points = []) {
     const dates = book.get(key) ?? /* @__PURE__ */ new Map();
     dates.set(point.date, dates.has(point.date) && dates.get(point.date) !== valid ? null : valid);
     book.set(key, dates);
+    times.set(`${key}|${point.date}`, parseInstant(point.asOf));
   }
   return (instrument, date) => {
     const dates = book.get(instrumentKey(instrument));
@@ -66,7 +76,7 @@ function priceBook(points = []) {
       const day = shiftDate(expected, -days);
       if (!dates.has(day)) continue;
       const price = dates.get(day);
-      return price === null ? { ok: false, reason: "price_missing" } : { ok: true, date: day, price };
+      return price === null ? { ok: false, reason: "price_missing" } : { ok: true, date: day, price, asOfMs: times.get(`${instrumentKey(instrument)}|${day}`) ?? null };
     }
     return { ok: false, reason: "price_missing" };
   };
@@ -107,8 +117,10 @@ function carryOneShare(events) {
 export {
   carryOneShare,
   corporateActionBook,
+  isTrading,
   isUsMarketHoliday,
   lastClosedSession,
+  lastOpenedSession,
   priceBook,
   sessionOnOrBefore
 };

@@ -8,7 +8,7 @@ import { buildMonthPeriod, DAY_MS, hongKongMidnight, parseInstant, toHongKongIso
 import { describeOffset, formatHongKongTime } from "./present.js";
 import { EXACT_VALUATION_GAP_MS, investmentResult, modifiedDietz, moneyWeighted, remainingWeight, timeWeighted } from "./returns.js";
 import { valueSnapshot } from "./valuation.js";
-const REPORT_V2_ALGORITHM_VERSION = "2026-12-phase2-1";
+const REPORT_V2_ALGORITHM_VERSION = "2026-12-phase2-2";
 const MONTH_PROXY_MAX_OFFSET_MS = 1.5 * DAY_MS;
 const LARGE_FLOW_RATIO = decimal("0.1");
 const emptyReturn = (reasons) => ({

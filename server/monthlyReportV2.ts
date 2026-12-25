@@ -238,7 +238,7 @@ export async function loadMonthlyFactsInput(monthKey: string, dependencies: Repo
   // 加密資產全天候交易，可用當日快照的價格作到期價；上市證券的快照價未必是當日收市價，不可代用。
   const cryptoPrices = targets.filter(({ trade }) => trade.assetType === 'crypto').flatMap(({ trade, date }) => {
     const held = dated.find((entry) => entry.date === date)?.holdings.find((holding) => holding.assetType === 'crypto' && holding.ticker === trade.ticker && holding.currency === 'USD');
-    return held?.price ? [{ ticker: trade.ticker, assetType: 'crypto', currency: 'USD', date, price: held.price, source: '當日快照' }] : [];
+    return held?.price ? [{ ticker: trade.ticker, assetType: 'crypto', currency: 'USD', date, price: held.price, asOf: held.priceAsOf ?? null, source: '當日快照' }] : [];
   });
   const priceHistory = [...new Map(cryptoPrices.map((point) => [`${point.ticker}|${point.date}`, point])).values(), ...(market.priceHistory ?? [])];
   const input: MonthlyFactsInput = {

@@ -22,7 +22,7 @@ import type { AssetType, AccountSource, ReportFactsPayload } from '../src/types/
 import type { PortfolioAnalysisRequest, PortfolioAnalysisResponse } from '../src/types/portfolioAnalysis';
 import type { ReportFactsV2, SnapshotInput } from '../src/types/reportV2';
 
-export const REPORT_V2_PROMPT_VERSION = '2026-12-phase2-1';
+export const REPORT_V2_PROMPT_VERSION = '2026-12-phase2-2';
 /** 現有搜尋只能查「過去一個月」；月結後超過一星期便會混入其他月份的消息。 */
 const SEARCH_WINDOW_MS = 7 * DAY_MS;
 const MODEL_BUDGET_MS = 270_000;
@@ -53,7 +53,7 @@ function phase2Rules(facts: ReportFactsV2): string[] {
     '個別資產的貢獻只可引用【投資損益來源】、【主要貢獻及拖累】及【各項資產損益明細】所列數字。新買入或清倉金額並非盈虧，不可當作貢獻。',
     '標示「不提供」的資產只可描述市值變化，不可推算盈虧。有未分配項時必須寫明金額，並說明不屬任何單一資產。',
     compared
-      ? '只可就列有差距的基準比較表現，並以百分點表達；標示「不提供」或「未設定」的基準不可比較，亦不可估計。'
+      ? '只可就列有差距的基準比較表現，並以百分點表達；標示「不提供」「未設定」或「不計算差距」的基準不可比較，亦不可自行相減或估計。'
       : '本月沒有可用的基準差距，不可稱組合跑贏或跑輸任何基準。',
     '操作成績的差距包含持倉、時機及費用影響，不可歸因於單一決策；標示「追蹤中」的成交不可下結論。',
     '系統沒有提供交易或換倉的動機。不可推測買賣或換倉的原因，亦不可把一宗賣出與另一宗買入自行連成換倉。',
