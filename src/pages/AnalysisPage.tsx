@@ -31,6 +31,8 @@ import { useMonthlyFlowReview } from '../hooks/useMonthlyFlowReview';
 import { useReportSettings } from '../hooks/useReportSettings';
 import { ReportSettingsPanel } from '../components/analysis/ReportSettingsPanel';
 import { MonthlyFlowReviewPanel } from '../components/analysis/MonthlyFlowReviewPanel';
+import { RegenerationPreview } from '../components/analysis/RegenerationPreview';
+import { previewChanges } from '../lib/reportV2/revisionDiff.js';
 import { buildMonthlyCopyText } from '../lib/portfolio/monthlyReportCopy';
 import { REPORT_V2_UI_ENABLED } from '../lib/reportV2Flag';
 import {
@@ -350,7 +352,18 @@ export function AnalysisPage() {
   const [reportMonth, setReportMonth] = useState<string | null>(null);
   const [isFlowReviewOpen, setIsFlowReviewOpen] = useState(false);
   const selectedReportMonth = reportMonth ?? currentMonthPeriod.key;
-  const flowReview = useMonthlyFlowReview(selectedReportMonth, REPORT_V2_UI_ENABLED && isFlowReviewOpen);
+  const [isRegenerationOpen, setIsRegenerationOpen] = useState(false);
+  const flowReview = useMonthlyFlowReview(selectedReportMonth, REPORT_V2_UI_ENABLED && (isFlowReviewOpen || isRegenerationOpen));
+  /** 所選月份已保存的最新新版月報；重新生成前與最新資料比較。 */
+  const savedReport = useMemo(
+    () => monthlyAnalysisSessions.filter((session) => session.reportFactsPayload?.v2?.period.monthKey === selectedReportMonth)
+      .reduce<AnalysisSession | null>((latest, session) => (latest && (latest.reportFactsPayload!.v2!.revision ?? 0) >= (session.reportFactsPayload!.v2!.revision ?? 0) ? latest : session), null),
+    [monthlyAnalysisSessions, selectedReportMonth],
+  );
+  const regenerationChanges = useMemo(
+    () => (isRegenerationOpen && savedReport && flowReview.view?.monthKey === selectedReportMonth ? previewChanges(savedReport.id, savedReport.reportFactsPayload!.v2!, flowReview.view.facts) : null),
+    [isRegenerationOpen, savedReport, flowReview.view, selectedReportMonth],
+  );
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const reportSettings = useReportSettings(selectedReportMonth, REPORT_V2_UI_ENABLED && isSettingsOpen);
   const generatingPeriodicReport = monthlyGeneration.running ? 'monthly'
@@ -494,7 +507,14 @@ export function AnalysisPage() {
     }
   }
 
-  async function handleGenerateMonthlyAnalysisReport() {
+  async function handleGenerateMonthlyAnalysisReport(confirmed = false) {
+    if (REPORT_V2_UI_ENABLED && savedReport && !confirmed) {
+      // 流水核對已開啟時重新讀取，確保設定改動亦反映於差異。
+      if (isFlowReviewOpen) flowReview.reload();
+      setIsRegenerationOpen(true);
+      return;
+    }
+    setIsRegenerationOpen(false);
     setAnalysisError(null);
     setAnalysisSuccess(null);
     await monthlyGeneration.start(REPORT_V2_UI_ENABLED ? { reportVersion: 2, month: selectedReportMonth } : undefined);
@@ -650,7 +670,7 @@ export function AnalysisPage() {
           <div className="report-v2-controls">
             <label className="form-field">
               <span>報告月份</span>
-              <select value={selectedReportMonth} onChange={(event) => setReportMonth(event.target.value)} disabled={generatingPeriodicReport !== null}>
+              <select value={selectedReportMonth} onChange={(event) => { setReportMonth(event.target.value); setIsRegenerationOpen(false); }} disabled={generatingPeriodicReport !== null}>
                 {listCompletedReportMonths(currentTime).map((month) => <option key={month.value} value={month.value}>{month.label}</option>)}
               </select>
             </label>
@@ -678,7 +698,7 @@ export function AnalysisPage() {
                 ? '生成中...'
                 : hasCurrentMonthAnalysis && !REPORT_V2_UI_ENABLED
                   ? '重新生成月報'
-                  : '生成月報'}
+                  : savedReport && REPORT_V2_UI_ENABLED ? '重新生成（先看差異）' : '生成月報'}
             </button>
           ) : (
             <button
@@ -718,6 +738,10 @@ export function AnalysisPage() {
       ) : null}
       {isEmpty && isMonthlyTab ? <p className="status-message">尚未有可分析資產</p> : null}
 
+      {REPORT_V2_UI_ENABLED && isMonthlyTab && isRegenerationOpen && savedReport ? (
+        <RegenerationPreview label={savedReport.reportFactsPayload!.v2!.period.label} changes={regenerationChanges} error={flowReview.error} busy={generatingPeriodicReport !== null || flowReview.busy}
+          onCancel={() => setIsRegenerationOpen(false)} onConfirm={() => void handleGenerateMonthlyAnalysisReport(true)} />
+      ) : null}
       {REPORT_V2_UI_ENABLED && isMonthlyTab && isFlowReviewOpen ? (
         <MonthlyFlowReviewPanel view={flowReview.view} busy={flowReview.busy} error={flowReview.error} onReload={flowReview.reload} onChange={flowReview.change} />
       ) : null}

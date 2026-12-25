@@ -1,6 +1,7 @@
 /**
  * 投資月報 2.0 模擬預覽的瀏覽器檢查。
- * 執行：node scripts/reportV2PreviewCheck.mjs [網址] [截圖資料夾]
+ * 執行：node scripts/reportV2PreviewCheck.mjs [網址] [截圖資料夾] [部分]
+ * 部分可填 layout（三種寬度的版面）、figures（第一至四階段的數字及流程）或 reading（第五階段閱讀及複製）；不填即全部依次執行，亦可分開同時執行。
  * 不提供網址時，會在本機以靜態檔案伺服器開啟 dist-report-preview。
  */
 import assert from 'node:assert/strict';
@@ -11,7 +12,9 @@ import { extname, join, normalize } from 'node:path';
 
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
-const [, , givenUrl, shots] = process.argv;
+const [, , givenUrl, shots, part = ''] = process.argv;
+assert.ok(['', 'layout', 'figures', 'reading'].includes(part), '部分名稱無效');
+const runs = (name) => !part || part === name;
 const root = new URL('../dist-report-preview/', import.meta.url).pathname;
 const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css' };
 let server;
@@ -47,25 +50,76 @@ async function open(width, height) {
 const line = (page, key) => page.locator(`[data-line="${key}"] dd strong`).first().innerText();
 const amount = (text) => Number(text.replace(/^[A-Z]{3} /, '').replaceAll(',', '').replace('−', '-').replace('+', ''));
 const noOverflow = async (page) => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
-const selectReport = (page, text) => page.locator('.quarterly-report-row-main', { hasText: text }).first().click();
+/** 按年月收合的歷史清單須先展開，才可選取較早月份。 */
+const openReport = async (page, text) => {
+  await page.locator('.report-v2-month').evaluateAll((all) => all.forEach((entry) => { entry.open = true; }));
+  await page.locator('.quarterly-report-row-main', { hasText: text }).first().click();
+};
+const expandAll = async (page) => { const button = page.getByRole('button', { name: '展開全部' }); if (await button.count()) await button.click(); };
+const selectReport = async (page, text) => { await openReport(page, text); await expandAll(page); };
 const setCurrency = (page, currency) => page.locator('.currency-toggle-button', { hasText: currency }).click();
 const tab = (page, text) => page.getByRole('tab', { name: text }).click();
 
-await Promise.all([[390, 844], [768, 1024], [1440, 900]].map(async ([width, height]) => {
+/** 找出超出可見範圍（可局部橫向捲動的表格除外），或在數字中間換行的金額及百分比。 */
+const brokenNumbers = (page) => page.evaluate(() => {
+  const found = [];
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  const scrollable = (node) => { for (let at = node; at && at !== document.body; at = at.parentElement) if (['auto', 'scroll'].includes(getComputedStyle(at).overflowX) && at.scrollWidth > at.clientWidth) return true; return false; };
+  while (walker.nextNode()) {
+    const node = walker.currentNode;
+    const element = node.parentElement;
+    if (!element?.checkVisibility() || element.closest('textarea, pre, script, style, thead')) continue;
+    for (const match of node.data.matchAll(/E-[0-9a-f]{10}|\d{4}-\d{2}(?:-\d{2})?|[+\-−]?\d[\d,]*(?:\.\d+)?%?/g)) {
+      const date = /^(?:E-|\d{4}-\d{2})/.test(match[0]); // 日期及證據編號可在連字號後換行，並非金額截斷。
+      const range = document.createRange();
+      range.setStart(node, match.index); range.setEnd(node, match.index + match[0].length);
+      const boxes = [...range.getClientRects()].filter((box) => box.width > 0);
+      if (!boxes.length) continue;
+      if (!date && new Set(boxes.map((box) => Math.round(box.top))).size > 1) found.push(`換行：${match[0]}｜${node.data.slice(0, 60)}`);
+      const right = Math.max(...boxes.map((box) => box.right));
+      if ((right > innerWidth + 0.5 || boxes[0].left < -0.5) && !scrollable(element)) found.push(`超出畫面：${match[0]}｜${node.data.slice(0, 60)}`);
+      for (let at = element; at && at !== document.body; at = at.parentElement) {
+        const style = getComputedStyle(at);
+        if (['hidden', 'clip'].includes(style.overflowX) && right > at.getBoundingClientRect().right + 1) { found.push(`被遮蓋：${match[0]}｜${node.data.slice(0, 60)}`); break; }
+      }
+    }
+  }
+  return found.slice(0, 5);
+});
+
+if (runs('layout')) await Promise.all([[390, 844], [768, 1024], [1440, 900]].map(async ([width, height]) => {
   const page = await open(width, height);
   const views = [
-    ['normal', () => selectReport(page, '資料齊全')], ['incomplete', () => selectReport(page, '資料不全')], ['legacy', () => selectReport(page, '舊版月報')],
-    ['decisions', () => selectReport(page, '歸因、基準及交易檢討')], ['risk', () => selectReport(page, '穿透風險綜合示範')], ['macro', () => selectReport(page, '驗收19 宏觀證據')], ['macro-missing', () => selectReport(page, '驗收20')], ['rejected', () => selectReport(page, '驗收21、23')], ['revision', () => selectReport(page, '驗收24')], ['review', () => tab(page, '流水核對示範')], ['settings', () => tab(page, '基準、交易及風險設定')], ['quarterly', () => tab(page, '季報幣別修正')], ['privacy', () => tab(page, '外部搜尋私隱')], ['midnight', () => tab(page, '零時估值模擬')], ['custom', () => tab(page, '自訂驗收個案')],
+    ['normal', () => openReport(page, '資料齊全')], ['incomplete', () => openReport(page, '資料不全')], ['legacy', () => openReport(page, '舊版月報')],
+    ['decisions', () => openReport(page, '歸因、基準及交易檢討')], ['risk', () => openReport(page, '穿透風險綜合示範')], ['macro', () => openReport(page, '驗收19 宏觀證據')], ['macro-missing', () => openReport(page, '驗收20')], ['rejected', () => openReport(page, '驗收21、23')], ['revision', () => openReport(page, '驗收24')], ['regenerate', async () => { await tab(page, '重新生成預覽'); await page.getByRole('button', { name: '重新生成（先看差異）' }).click(); }], ['review', () => tab(page, '流水核對示範')], ['settings', () => tab(page, '基準、交易及風險設定')], ['quarterly', () => tab(page, '季報幣別修正')], ['privacy', () => tab(page, '外部搜尋私隱')], ['midnight', () => tab(page, '零時估值模擬')], ['custom', () => tab(page, '自訂驗收個案')],
   ];
   for (const [name, go] of views) {
     await go();
     assert.equal(await noOverflow(page), true, `${width} 像素「${name}」出現整頁橫向溢出`);
+    assert.deepEqual(await brokenNumbers(page), [], `${width} 像素「${name}」有數字被截斷`);
     if (shots) await page.screenshot({ path: `${shots}/${width}-${name}.png`, fullPage: true, timeout: 40_000 });
   }
+  // 全部月報、全部區塊展開及三種幣別，逐一檢查溢出及數字截斷。
+  await tab(page, '月報畫面');
+  await page.locator('.report-v2-month').evaluateAll((all) => all.forEach((entry) => { entry.open = true; }));
+  const rows = page.locator('.quarterly-report-row-main');
+  const total = await rows.count();
+  for (let index = 0; index < total; index += 1) {
+    await rows.nth(index).click();
+    await expandAll(page);
+    for (const currency of ['USD', 'JPY', 'HKD']) {
+      await setCurrency(page, currency);
+      const label = `${width} 像素「${await rows.nth(index).locator('strong').innerText()}」${currency}`;
+      assert.equal(await noOverflow(page), true, `${label}出現整頁橫向溢出`);
+      assert.deepEqual(await brokenNumbers(page), [], `${label}有數字被截斷`);
+    }
+  }
+  pass(`${width} 像素：${total} 份月報全部展開，三種幣別均沒有整頁橫向溢出或數字截斷`);
   await page.context().close();
   pass(`${width} 像素：${views.length} 個畫面均沒有整頁橫向溢出`);
 }));
 
+async function figures() {
 const page = await open(1440, 900);
 await selectReport(page, '個案甲');
 assert.deepEqual([await line(page, 'positiveAssets'), await line(page, 'liabilities'), await line(page, 'closingNet'), await line(page, 'assetChange'), await line(page, 'investmentResult')],
@@ -73,7 +127,7 @@ assert.deepEqual([await line(page, 'positiveAssets'), await line(page, 'liabilit
 pass('個案甲：正值資產、負債、淨資產、變化及投資損益與規格書一致');
 
 await selectReport(page, '個案乙');
-const holding = page.locator('[data-section="holdings"] tbody tr').first().locator('td').nth(4).locator('strong');
+const holding = page.locator('[data-section="holdings"] tbody tr').first().locator('[data-cell="value"] strong');
 const values = {};
 for (const currency of ['HKD', 'USD', 'JPY', 'USD', 'HKD', 'JPY']) {
   await setCurrency(page, currency);
@@ -93,6 +147,7 @@ pass('資料齊全個案：日圓檢視下，正值資產減負債等於淨資�
 await selectReport(page, '資料不全');
 assert.match(await page.locator('.analysis-report-main-card').innerText(), /無法換算/);
 assert.equal(await line(page, 'formalMonth'), '不提供');
+assert.equal(await page.locator('[data-holding="DEMO-X"] [data-cell="local"]').innerText(), '未有資料', '缺價資產不可列為零');
 await selectReport(page, '舊版月報');
 for (const currency of ['USD', 'JPY']) {
   await setCurrency(page, currency);
@@ -272,8 +327,8 @@ await profileForm.getByRole('button', { name: '儲存分類' }).click();
 assert.notEqual(await line(page, 'theme-china_tech'), money('0.00'));
 const ruleForm = page.locator('[data-settings="risk-rule"]');
 await ruleForm.getByLabel('監察項目').selectOption('theme');
-await ruleForm.getByLabel('人工智能').check();
-await ruleForm.getByLabel('分母').selectOption('net_assets');
+await ruleForm.getByRole('checkbox', { name: '人工智能' }).check();
+await ruleForm.locator('label', { hasText: /^分母/ }).locator('select').selectOption('net_assets');
 await ruleForm.getByLabel('比較方式').selectOption('>');
 await ruleForm.getByLabel('門檻（%）').fill('25');
 await ruleForm.getByLabel('設定理由').fill('示範理由');
@@ -399,13 +454,206 @@ await page.locator('textarea').fill('{');
 await page.getByRole('button', { name: '計算', exact: true }).click();
 assert.match(await page.getByRole('alert').innerText(), /未能計算/);
 pass('自訂個案：可即時計算，格式錯誤時有提示');
+await page.context().close();
+}
+
+/** 第五階段：首頁、十二區塊、複製、舊月報、季報、版本差異及門檻衝突提示。 */
+async function reading() {
+  const money = /[A-Z]{3} [+\-]?[\d,]+(?:\.\d+)?/;
+  const copyOf = async (page) => { await page.getByRole('button', { name: '複製內容' }).click(); return page.getByTestId('copied').innerText(); };
+  const flat = (text) => text.replace(/\s+/g, '');
+  await Promise.all([[390, 844, 1], [768, 1024, 2], [1440, 900, 4]].map(async ([width, height, columns]) => {
+    const page = await open(width, height);
+    await openReport(page, '個案甲');
+    const home = page.getByTestId('report-home');
+    const tile = (key) => page.locator(`[data-tile="${key}"] dd strong`).innerText();
+    assert.deepEqual([await tile('net'), await tile('change'), await tile('flow'), await tile('result')], ['HKD 105,000.00', '▲ +5.00%', 'HKD +10,000.00', '▼ HKD -5,000.00']);
+    assert.match(await page.getByTestId('home-summary').innerText(), /入金令結餘上升，投資虧損 HKD 5,000\.00[\s\S]*−?-?4\.76%/);
+    const shown = await page.locator('.report-v2-tiles').evaluate((node) => getComputedStyle(node).gridTemplateColumns.split(' ').length);
+    assert.equal(shown, columns, `${width} 像素摘要應為 ${columns} 欄`);
+    const start = await page.locator('.analysis-report-main-card').evaluate((node) => node.getBoundingClientRect().top + scrollY);
+    const bottom = async (selector) => page.locator(selector).first().evaluate((node, top) => Math.round(node.getBoundingClientRect().bottom + scrollY - top), start);
+    const [result, follow, risks] = [await bottom('[data-tile="result"]'), await bottom('.report-v2-follow-ups li'), await bottom('.report-v2-risks')];
+    assert.ok(result <= height, `投資損益須在月報首屏，現為 ${result}`);
+    assert.ok(follow <= height, `首項跟進須在月報首屏，現為 ${follow}`);
+    assert.ok(risks <= height * 2, `風險實況須在兩屏內，現為 ${risks}`);
+    const length = flat(await home.innerText()).length;
+    assert.ok(length <= 600, `首頁文字過長：${length} 字`);
+    pass(`${width} 像素首頁：四格為 ${columns} 欄，由月報頂部起計損益至 ${result}、首項跟進至 ${follow}、風險至 ${risks} 像素（屏高 ${height}），共 ${length} 字`);
+
+    const blocks = await page.locator('[data-block]').evaluateAll((all) => all.map((node) => [node.dataset.block, node.querySelector('details')?.open ?? null, node.querySelector('header h3').textContent]));
+    assert.deepEqual(blocks.map(([number]) => number), Array.from({ length: 12 }, (_, index) => String(index + 1).padStart(2, '0')));
+    for (const [number, isOpen] of blocks) assert.notEqual(isOpen, Number(number) > 3, `第 ${number} 區的預設展開狀態不符`);
+    for (const number of ['04', '05', '06', '07', '08', '09', '10', '11', '12']) assert.ok((await page.locator(`[data-block="${number}"] [data-testid="key-line"]`).innerText()).length > 5, `第 ${number} 區收合時須有關鍵一句`);
+    await openReport(page, '驗收19');
+    assert.match(await page.locator('[data-block="09"]').innerText(), /反證：/);
+    await openReport(page, '個案甲');
+
+    // 鍵盤：跟進項目跳至所屬區塊並展開；區塊可用鍵盤收合。
+    const first = page.locator('.report-v2-follow-ups button').first();
+    const target = (await first.locator('.report-v2-jump').innerText()).match(/\d+/)[0];
+    await first.focus(); await page.keyboard.press('Enter');
+    assert.ok((await page.locator(`[data-block="${target}"] details`).evaluateAll((all) => all.every((node) => node.open))));
+    assert.equal(await page.evaluate(() => document.activeElement?.closest('[data-block]')?.dataset.block), target);
+    const summary = page.locator('[data-block="12"] summary');
+    const before = await page.locator('[data-block="12"] details').evaluate((node) => node.open);
+    await summary.focus(); await page.keyboard.press('Enter');
+    assert.equal(await page.locator('[data-block="12"] details').evaluate((node) => node.open), !before);
+    if (width === 390) {
+      const small = await page.locator('.is-report-v2 button:visible, .is-report-v2 summary:visible, .is-report-v2 .analysis-report-actions a:visible').evaluateAll((all) => all.filter((node) => node.getBoundingClientRect().height < 43.5).map((node) => node.textContent));
+      assert.deepEqual(small, [], '手機按鈕高度不足 44 像素');
+    }
+    pass(`${width} 像素：十二區塊次序正確，首三區展開；鍵盤可跳至第 ${target} 區及開合第12區`);
+
+    // 風險設定的門檻衝突提示。
+    await tab(page, '基準、交易及風險設定');
+    const conflict = page.locator('[data-settings="risk-rule"] [data-conflict]');
+    assert.equal(await conflict.count(), 1);
+    assert.equal(await conflict.getAttribute('role'), 'status');
+    const text = await conflict.innerText();
+    assert.match(text, /月報現行有效：監察人工智能曝險：高於 40\.00%[\s\S]*門檻衝突[\s\S]*暫停/);
+    assert.doesNotMatch(text, /已觸發|未觸發|30\.00%/);
+    const box = await conflict.boundingBox();
+    assert.ok(box.y < (await page.locator('[data-settings="risk-rule"] select').first().boundingBox()).y, '衝突提示須在表格之前');
+    assert.ok(box.x >= 0 && box.x + box.width <= width && box.height > 0);
+    assert.equal(await noOverflow(page), true);
+    if (shots) { await conflict.scrollIntoViewIfNeeded(); await page.locator('[data-settings="risk-rule"]').screenshot({ path: `${shots}/${width}-conflict.png` }); }
+    pass(`${width} 像素風險設定：門檻衝突提示完整顯示，列明沿用四成及暫停判斷`);
+    await page.context().close();
+  }));
+
+  const page = await open(1440, 900);
+  const inCopy = async (name, currency, extra = '') => {
+    const copied = flat(await copyOf(page));
+    const texts = await page.locator(`.report-v2-tiles dd strong, .report-v2-risks strong, .report-v2-follow-ups strong, [data-testid="key-line"], [data-testid="home-summary"], .report-v2-chart li strong, .report-v2-lines > div:not([data-line="stress-trial"]) dd strong${extra}`).allInnerTexts();
+    for (const text of texts) assert.ok(copied.includes(flat(text.replace(/^[▲▼] /, ''))), `${name}（${currency}）複製內容缺少「${text}」`);
+    for (const text of [`顯示幣別：${currency}`, '估值', '資料限制']) assert.ok(copied.includes(flat(text)), `${name}（${currency}）複製內容缺少「${text}」`);
+    return [copied, texts.length];
+  };
+  await openReport(page, '驗收19');
+  await page.locator('[data-block="06"] summary').click();
+  let checked = 0;
+  for (const currency of ['USD', 'JPY', 'HKD', 'USD']) {
+    await setCurrency(page, currency);
+    assert.deepEqual(await page.locator('[data-block] details').evaluateAll((all) => all.filter((node) => node.open).map((node) => node.closest('[data-block]').dataset.block)), ['01', '02', '06'], '切換幣別不可改變展開狀態');
+    assert.match(await page.locator('[data-tile="net"] dd strong').innerText(), new RegExp(`^${currency} `));
+  }
+  for (const name of ['資料齊全', '資料不全', '驗收19', '穿透風險綜合示範', '歸因、基準及交易檢討', '門檻衝突', '驗收24']) {
+    await selectReport(page, name);
+    for (const currency of ['USD', 'JPY', 'HKD']) { await setCurrency(page, currency); checked += (await inCopy(name, currency))[1]; }
+  }
+  pass(`切換幣別保留展開狀態；七份月報、三種幣別共 ${checked} 項畫面內容均見於複製文字，並附幣別、估值日期及限制`);
+
+  // 未設定警戒線：只列實際佔比。
+  await selectReport(page, '資料齊全');
+  const plain = await page.locator('.analysis-report-main-card').innerText();
+  assert.match(plain, /未設定警戒線/);
+  assert.doesNotMatch(plain.replaceAll('不判定偏高或安全', ''), /偏高|偏低|過高|過度集中|安全/);
+  pass('未設定警戒線：畫面只列實際佔比，沒有偏高、偏低或安全的判定');
+
+  // 附錄搜尋只篩選顯示，不改變數字。
+  await selectReport(page, '歸因、基準及交易檢討');
+  const holdings = page.locator('[data-block="12"] [data-section="holdings"] tbody tr');
+  const all = await holdings.allInnerTexts();
+  const ticker = await holdings.nth(1).getAttribute('data-holding');
+  const search = page.getByLabel('搜尋附錄');
+  await search.fill(ticker.toLowerCase());
+  const filtered = await holdings.allInnerTexts();
+  assert.ok(filtered.length >= 1 && filtered.length < all.length && filtered.every((row) => all.includes(row)));
+  await search.fill('沒有這個項目');
+  assert.match(await page.locator('[data-block="12"]').innerText(), /沒有符合/);
+  await search.fill('');
+  assert.deepEqual(await holdings.allInnerTexts(), all);
+  pass(`附錄搜尋：「${ticker}」由 ${all.length} 項篩選至 ${filtered.length} 項，金額不變，清除後復原`);
+
+  // 頁首、更多選單及歷史月份。
+  const header = page.locator('.analysis-report-header');
+  assert.match(await header.innerText(), /2026年11月[\s\S]*估值截止[\s\S]*第 1 版/);
+  assert.doesNotMatch(await header.innerText(), /刪除|模型|生成：|原始/);
+  await header.getByText('更多', { exact: true }).click();
+  assert.match(await header.innerText(), /生成：[\s\S]*模型：[\s\S]*原始[\s\S]*刪除這份月報/);
+  const months = await page.locator('.report-v2-month').evaluateAll((entries) => entries.map((entry) => entry.dataset.month));
+  assert.deepEqual(months, [...months].sort().reverse());
+  assert.ok(months.length >= 2);
+  const firstMonth = page.locator('.report-v2-month').first();
+  await firstMonth.locator('summary').click();
+  assert.equal(await firstMonth.locator('.quarterly-report-row-main').first().isVisible(), false);
+  pass(`頁首只列月份、估值截止及版本；生成時間、模型及刪除移入「更多」；歷史月份倒序（${months.join('、')}）並可收合`);
+
+  // 舊版月報。
+  await openReport(page, '舊版月報');
+  const legacy = page.getByTestId('legacy-report');
+  assert.equal(await page.getByTestId('report-home').count(), 0);
+  assert.equal(await page.locator('[data-block]').count(), 0);
+  const bodies = new Set();
+  for (const currency of ['HKD', 'USD', 'JPY']) {
+    await setCurrency(page, currency);
+    const [view, copied] = [await legacy.innerText(), await copyOf(page)];
+    assert.match(view, /沒有保存[\s\S]*不以現時資料補寫/);
+    assert.doesNotMatch(view, /偏高|偏低|高集中/);
+    assert.equal(/正文金額按生成當時的文字照錄/.test(view), currency !== 'HKD');
+    if (currency !== 'HKD') assert.match(await page.locator('.report-allocation-total').innerText(), /無法換算/);
+    else assert.match(await page.locator('.report-allocation-total').innerText(), money);
+    for (const text of ['金額口徑：按生成當時的正文及幣別，未作換算', '資料限制', '2026']) assert.ok(copied.includes(text), `舊版月報複製內容缺少「${text}」`);
+    bodies.add(await legacy.locator('.report-rich-body').innerText());
+  }
+  assert.equal(bodies.size, 1, '切換幣別不可改寫舊月報正文');
+  if (shots) await page.screenshot({ path: `${shots}/1440-legacy-jpy.png`, fullPage: true });
+  await setCurrency(page, 'HKD');
+  pass('舊版月報：三種幣別均可閱讀及複製，正文不變；沒有匯率時列「無法換算」，不補值，亦不顯示偏高或偏低標籤');
+
+  // 版本差異及重新生成。
+  await selectReport(page, '驗收24');
+  const difference = Number((await header.innerText()).match(/較第 1 版有 (\d+) 項差異/)[1]);
+  assert.ok(difference > 0 && await page.locator('[data-section="changes"]').count() === 1);
+  await tab(page, '重新生成預覽');
+  const rows = page.locator('.quarterly-report-row-main');
+  const regenerate = page.getByRole('button', { name: '重新生成（先看差異）' });
+  const original = await page.locator('[data-tile="flow"] dd strong').innerText();
+  await regenerate.click();
+  const preview = page.getByTestId('regeneration-preview');
+  const flowRow = await preview.locator('tbody tr', { hasText: '淨入金' }).first().locator('td').allInnerTexts();
+  assert.match(await preview.innerText(), /與已保存的第 1 版有 \d+ 項差異[\s\S]*現有版本保留不變/);
+  assert.doesNotMatch(await preview.innerText(), /宏觀證據.*已刪除/);
+  assert.equal(await rows.count(), 1);
+  await preview.getByRole('button', { name: '取消' }).click();
+  assert.deepEqual([await rows.count(), await preview.count()], [1, 0]);
+  await regenerate.click();
+  if (shots) await page.screenshot({ path: `${shots}/1440-regenerate.png`, fullPage: true });
+  await page.getByRole('button', { name: '確認並另存新版本' }).click();
+  assert.equal(await rows.count(), 2);
+  const renewed = await page.locator('[data-tile="flow"] dd strong').innerText();
+  assert.deepEqual(flowRow.slice(1), [original, renewed]);
+  await rows.nth(1).click();
+  assert.equal(await page.locator('[data-tile="flow"] dd strong').innerText(), original);
+  pass(`版本差異：先列差異（淨入金 ${original} → ${renewed}），取消不作改動；確認後另存第2版，第1版數字不變`);
+
+  // 季報。
+  await tab(page, '季報幣別修正');
+  const value = page.locator('.report-holdings-table tbody tr td:nth-child(5) strong');
+  const table = {};
+  for (const currency of ['HKD', 'USD', 'JPY', 'HKD']) {
+    await setCurrency(page, currency);
+    const values = await value.allInnerTexts();
+    for (const text of values) assert.match(text, new RegExp(`^-?(?:${currency}|HK\\$|US\\$|\\$|¥|JP¥)`));
+    if (table[currency]) assert.deepEqual(values, table[currency], '來回切換後季報金額不一致');
+    table[currency] = values;
+  }
+  assert.notDeepEqual(table.HKD, table.USD);
+  pass(`季報：三種幣別切換 ${table.HKD.length} 項持倉，換回港元後金額完全相同`);
+  await page.context().close();
+}
+
+if (runs('figures')) await figures();
+if (runs('reading')) await reading();
 
 const external = [...requests].filter((entry) => new URL(entry).origin !== origin && !entry.startsWith('data:'));
 assert.deepEqual(external, [], '出現對外連線');
 assert.deepEqual(problems, [], '出現頁面錯誤');
 assert.deepEqual([...requests].filter((entry) => new URL(entry).pathname.startsWith('/api/')), []);
 pass(`全程 ${requests.size} 個不同網址均屬本站靜態檔案，沒有對外連線、接口請求或頁面錯誤`);
-const stored = await page.evaluate(() => ({ cookies: document.cookie, local: localStorage.length, session: sessionStorage.length }));
+const last = await open(1440, 900);
+const stored = await last.evaluate(() => ({ cookies: document.cookie, local: localStorage.length, session: sessionStorage.length }));
 assert.deepEqual(stored, { cookies: '', local: 0, session: 0 });
 pass('沒有寫入瀏覽器儲存空間或曲奇');
 await browser.close();

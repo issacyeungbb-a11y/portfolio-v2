@@ -155,10 +155,10 @@ function buildRisk(input, closing, policyDate) {
   const opaque = (kind) => risk.underlyings.filter((entry) => entry.opaque === kind);
   const totalOf = (entries) => toText(sum(entries.map((entry) => decimal(entry.valueHKD))));
   const unexpanded = opaque("fund_not_expanded");
-  if (unexpanded.length) issue("fund_not_expanded", `\u6709 ${unexpanded.length} \u96BB\u57FA\u91D1\u6C92\u6709\u53EF\u7528\u7684\u6210\u5206\u8CC7\u6599\uFF0C\u672A\u80FD\u5C55\u958B\u81F3\u5E95\u5C64\u8CC7\u7522\uFF0C\u4E3B\u984C\u66DD\u96AA\u53EF\u80FD\u504F\u4F4E\u3002`, totalOf(unexpanded));
+  if (unexpanded.length) issue("fund_not_expanded", `\u6709 ${unexpanded.length} \u96BB\u57FA\u91D1\u6C92\u6709\u53EF\u7528\u7684\u6210\u5206\u8CC7\u6599\uFF0C\u672A\u80FD\u5C55\u958B\u81F3\u5E95\u5C64\u8CC7\u7522\uFF0C\u4E3B\u984C\u66DD\u96AA\u53EF\u80FD\u5C11\u8A08\u3002`, totalOf(unexpanded));
   const unknown = opaque("fund_unknown_part");
   if (unknown.length) issue("fund_unknown_part", "\u90E8\u5206\u57FA\u91D1\u7684\u6210\u5206\u8CC7\u6599\u672A\u6DB5\u84CB\u5168\u90E8\u6B0A\u91CD\uFF0C\u5176\u9918\u5217\u70BA\u672A\u77E5\u3002", totalOf(unknown));
-  if (risk.unclassified.count) issue("theme_unclassified", `\u6709 ${risk.unclassified.count} \u9805\u80A1\u7968\u6216\u57FA\u91D1\u672A\u6B78\u985E\u4E3B\u984C\uFF0C\u4E3B\u984C\u66DD\u96AA\u53EF\u80FD\u504F\u4F4E\u3002`, risk.unclassified.valueHKD);
+  if (risk.unclassified.count) issue("theme_unclassified", `\u6709 ${risk.unclassified.count} \u9805\u80A1\u7968\u6216\u57FA\u91D1\u672A\u6B78\u985E\u4E3B\u984C\uFF0C\u4E3B\u984C\u66DD\u96AA\u53EF\u80FD\u5C11\u8A08\u3002`, risk.unclassified.valueHKD);
   if (risk.collateral.status === "unavailable") issue("collateral_unavailable", "\u501F\u8CB8\u7684\u62B5\u62BC\u8CC7\u6599\u4E0D\u8DB3\uFF0C\u672A\u80FD\u8A55\u4F30\u5065\u5EB7\u56E0\u5B50\uFF0C\u4EA6\u4E0D\u63D0\u4F9B\u6E05\u7B97\u50F9\u3002", risk.collateral.borrowingHKD === "0" ? void 0 : risk.collateral.borrowingHKD);
   return { risk, stress: { scenarios: scenarios.map((scenario) => runStress(risk, scenario)) }, issues };
 }

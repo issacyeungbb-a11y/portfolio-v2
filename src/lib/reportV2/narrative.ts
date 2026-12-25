@@ -204,12 +204,19 @@ export function renderNarrative(narrative: Narrative, facts: ReportFactsV2, curr
   }).join('\n\n');
 }
 
+/** 已核對並可逐項重新填值的正文；其他版本的正文金額固定為生成當時的港元。 */
+const fillable = (facts: ReportFactsV2, currency: DisplayCurrency) => {
+  const content = facts.narrative?.status === 'validated' ? facts.narrative.content : null;
+  if (!content) return null;
+  const catalog = buildFactCatalog(facts, currency);
+  return NARRATIVE_FIELDS.some(({ field }) => content[field].some((entry) => entry.factIds.some((id) => !catalog.byId.has(id)))) ? null : content;
+};
+export const bodyFollowsCurrency = (facts: ReportFactsV2): boolean => fillable(facts, 'HKD') !== null;
+
 /** 畫面及複製所用正文：已核對的正文按所選幣別填入數值；其他版本照錄已保存的文字。 */
 export function reportBody(facts: ReportFactsV2 | undefined, saved: string, currency: DisplayCurrency): string {
-  const content = facts?.narrative?.status === 'validated' ? facts.narrative.content : null;
+  const content = facts ? fillable(facts, currency) : null;
   if (!facts || !content) return saved;
-  const catalog = buildFactCatalog(facts, currency);
-  if (NARRATIVE_FIELDS.some(({ field }) => content[field].some((entry) => entry.factIds.some((id) => !catalog.byId.has(id))))) return saved;
   const notice = saved.split('\n').filter((line) => line.startsWith('（系統提示：'));
   return [renderNarrative(content, facts, currency), ...notice].join('\n\n');
 }

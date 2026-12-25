@@ -192,16 +192,22 @@ function renderNarrative(narrative, facts, currency) {
     return [`\u3010${title}\u3011`, ...lines.length ? lines : ["\uFF08\u8B49\u64DA\u4E0D\u8DB3\uFF0C\u672C\u6708\u6C92\u6709\u91CD\u9EDE\u89C0\u5BDF\u3002\uFF09"]].join("\n");
   }).join("\n\n");
 }
-function reportBody(facts, saved, currency) {
-  const content = facts?.narrative?.status === "validated" ? facts.narrative.content : null;
-  if (!facts || !content) return saved;
+const fillable = (facts, currency) => {
+  const content = facts.narrative?.status === "validated" ? facts.narrative.content : null;
+  if (!content) return null;
   const catalog = buildFactCatalog(facts, currency);
-  if (NARRATIVE_FIELDS.some(({ field }) => content[field].some((entry) => entry.factIds.some((id) => !catalog.byId.has(id))))) return saved;
+  return NARRATIVE_FIELDS.some(({ field }) => content[field].some((entry) => entry.factIds.some((id) => !catalog.byId.has(id)))) ? null : content;
+};
+const bodyFollowsCurrency = (facts) => fillable(facts, "HKD") !== null;
+function reportBody(facts, saved, currency) {
+  const content = facts ? fillable(facts, currency) : null;
+  if (!facts || !content) return saved;
   const notice = saved.split("\n").filter((line) => line.startsWith("\uFF08\u7CFB\u7D71\u63D0\u793A\uFF1A"));
   return [renderNarrative(content, facts, currency), ...notice].join("\n\n");
 }
 export {
   NARRATIVE_FIELDS,
+  bodyFollowsCurrency,
   buildFactCatalog,
   renderNarrative,
   renderText,

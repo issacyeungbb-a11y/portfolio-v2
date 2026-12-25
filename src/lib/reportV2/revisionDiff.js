@@ -1,4 +1,5 @@
 import { buildFactCatalog } from "./narrative.js";
+import { settleRules } from "./ruleStatus.js";
 import { readSavedReport } from "./savedReport.js";
 const MAX_LINES = 60;
 function buildChanges(previousId, before, after) {
@@ -21,6 +22,11 @@ function buildChanges(previousId, before, after) {
   ].filter(Boolean);
   return { previousId, previousRevision: before.revision ?? 0, reasons: reasons.length ? reasons : ["\u91CD\u65B0\u751F\u6210"], lines: lines.slice(0, MAX_LINES), omitted: Math.max(0, lines.length - MAX_LINES) };
 }
+function previewChanges(previousId, saved, current) {
+  const comparable = (facts) => ({ ...facts, evidence: void 0, research: void 0, actions: void 0, narrative: void 0, changes: void 0, inputs: { ...facts.inputs, contextDigest: void 0 } });
+  return buildChanges(previousId, comparable(saved), comparable(settleRules(current, [saved])));
+}
 export {
-  buildChanges
+  buildChanges,
+  previewChanges
 };

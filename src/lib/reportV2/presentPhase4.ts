@@ -1,5 +1,6 @@
 import type { ReportFactsV2 } from '../../types/reportV2';
 import type { ActionStatus, AttemptOutcome, EvidenceItem, MacroScope, ReportV2Narrative, ResearchBasis, ResearchResult, ScenarioName, TrackedAction } from '../../types/reportV2Phase4';
+import type { ReportSettingsView } from '../../types/reportV2Settings';
 import type { ReportV2Line, ReportV2Section } from './present';
 import type { PresentTools } from './presentPhase2';
 import { decimal, multiply, parseDecimal, roundTo, toFixedText, toText } from './decimal.js';
@@ -14,7 +15,7 @@ export const phase4ReasonLabels: Record<string, string> = {
   research_not_held: '期末沒有持有', research_not_published: '截止前未能證明財報已公佈', research_report_stale: '最新財報已超過十五個月', research_price_missing: '期末價格或估值不完整', research_limit: '已超出每類三項的上限',
   invalid_structure: '結構不符', unknown_fact: '引用不存在的事實編號', fact_not_listed: '事實編號沒有列明', unknown_evidence: '引用不存在的證據', evidence_after_cutoff: '引用截止後才公佈的資料', evidence_not_listed: '證據編號沒有列明', unapproved_number: '自行填寫數字',
   unverified_result: '損益未核實卻作盈虧判斷', unavailable_benchmark: '沒有基準差距卻作比較', contradicts_fact: '說法與系統數字相反', contradicts_status: '說法與系統狀態矛盾', threshold_rewritten: '改寫已核准門檻', trading_instruction: '含有交易指令',
-  macro_without_evidence: '沒有證據的市場歸因', observation_without_support: '觀察沒有事實或證據支持', fact_purpose_mismatch: '數值用途與敘述不符', evidence_mismatch: '證據內容與結論不符', claim_not_verifiable: '說法不在可核實的範圍', model_timeout: '模型回應逾時', model_failed: '模型未能完成回應',
+  macro_without_evidence: '沒有證據的市場歸因', observation_without_support: '觀察沒有事實或證據支持', fact_purpose_mismatch: '數值用途與敘述不符', evidence_mismatch: '證據內容與結論不符', level_without_threshold: '沒有已觸發的警戒線卻判定偏高', claim_not_verifiable: '說法不在可核實的範圍', model_timeout: '模型回應逾時', model_failed: '模型未能完成回應',
 };
 const reason = (code: string) => phase4ReasonLabels[code] ?? code;
 export const scopeLabels: Record<MacroScope, string> = { rates_growth: '利率、通脹及增長', fx_flows: '美元與資金流', ai: '人工智能產業', crypto: '加密市場' };
@@ -143,3 +144,9 @@ export function buildPhase4Details(facts: ReportFactsV2, tools: PresentTools): R
     ]),
   ];
 }
+
+/** 設定畫面所列的跟進項目；警戒線有衝突時附上月報現行有效的門檻及原因。 */
+export const trackedForSettings = (facts: ReportFactsV2 | null | undefined): ReportSettingsView['tracked'] => (facts?.actions?.items ?? []).map((entry) => ({
+  id: entry.id, kind: entry.kind, text: actionText(entry), status: entry.status,
+  ...(facts!.risk?.rules.some((rule) => rule.conflict && entry.id === `rule:${rule.ruleId}`) ? { conflict: entry.blocker! } : {}),
+}));

@@ -6,6 +6,8 @@ import { buildPhase3Sections, buildRiskDetailSections, phase3ReasonLabels } from
 import { buildPhase4Details, buildPhase4Sections, phase4ReasonLabels } from './presentPhase4.js';
 import { convertStrict, normalizeFxRates } from './valuation.js';
 
+export { buildCopyTextV2 } from './layout.js';
+
 /** 顯示、複製及匯出共用同一套文字，確保金額一致。 */
 export const NOT_CONVERTIBLE = '無法換算';
 export const NOT_AVAILABLE = '未有資料';
@@ -215,24 +217,6 @@ export function buildLimitations(facts: ReportFactsV2): string[] {
   return facts.quality.issues.filter((entry) => entry.severity !== 'info' || entry.area === 'period')
     .map((entry) => [entry.message, entry.accountSource ? `帳戶：${accountLabel(entry.accountSource)}` : '', entry.amountHKD ? `涉及 ${formatAmount(entry.amountHKD, 'HKD', { sign: true })}` : '']
       .filter(Boolean).join('｜'));
-}
-
-/** 複製內容：附日期、口徑、幣別及限制，金額與畫面逐字一致。 */
-export function buildCopyTextV2(facts: ReportFactsV2, body: string, currency: DisplayCurrency): string {
-  const rates = facts.balances.closing?.fxRates ?? {};
-  const rate = currency === 'HKD' ? '' : rates[currency] ? `（期末快照匯率：1 ${currency} = ${rates[currency]} HKD）` : '（期末快照沒有保存匯率，未能換算）';
-  const limitations = buildLimitations(facts);
-  return [
-    `${facts.period.label}投資月報${facts.revision ? `（第 ${facts.revision} 版）` : ''}`,
-    `生成時間：${facts.generatedAt}`,
-    `顯示幣別：${currency}${rate}`,
-    ...[...buildReportSections(facts, currency), ...buildAssetSections(facts, currency), ...buildTrackingSections(facts, currency)].flatMap((section) => [
-      '', `【${section.title}】`,
-      ...section.lines.map((line) => `${line.label}：${line.value}${line.note ? `（${line.note}）` : ''}${line.href ? ` ${line.href}` : ''}`),
-    ]),
-    ...(limitations.length ? ['', '【資料限制】', ...limitations.map((line) => `- ${line}`)] : []),
-    ...(body.trim() ? ['', body.trim()] : []),
-  ].join('\n');
 }
 
 /** 舊版月報沒有新版事實資料，只附上已保存的日期、口徑及限制。 */

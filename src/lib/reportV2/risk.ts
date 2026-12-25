@@ -141,10 +141,10 @@ export function buildRisk(input: RiskInput, closing: ValuationResult | null, pol
   const opaque = (kind: string) => risk.underlyings.filter((entry) => entry.opaque === kind);
   const totalOf = (entries: typeof risk.underlyings) => toText(sum(entries.map((entry) => decimal(entry.valueHKD))));
   const unexpanded = opaque('fund_not_expanded');
-  if (unexpanded.length) issue('fund_not_expanded', `有 ${unexpanded.length} 隻基金沒有可用的成分資料，未能展開至底層資產，主題曝險可能偏低。`, totalOf(unexpanded));
+  if (unexpanded.length) issue('fund_not_expanded', `有 ${unexpanded.length} 隻基金沒有可用的成分資料，未能展開至底層資產，主題曝險可能少計。`, totalOf(unexpanded));
   const unknown = opaque('fund_unknown_part');
   if (unknown.length) issue('fund_unknown_part', '部分基金的成分資料未涵蓋全部權重，其餘列為未知。', totalOf(unknown));
-  if (risk.unclassified.count) issue('theme_unclassified', `有 ${risk.unclassified.count} 項股票或基金未歸類主題，主題曝險可能偏低。`, risk.unclassified.valueHKD);
+  if (risk.unclassified.count) issue('theme_unclassified', `有 ${risk.unclassified.count} 項股票或基金未歸類主題，主題曝險可能少計。`, risk.unclassified.valueHKD);
   if (risk.collateral.status === 'unavailable') issue('collateral_unavailable', '借貸的抵押資料不足，未能評估健康因子，亦不提供清算價。', risk.collateral.borrowingHKD === '0' ? undefined : risk.collateral.borrowingHKD);
   return { risk, stress: { scenarios: scenarios.map((scenario) => runStress(risk, scenario)) }, issues };
 }

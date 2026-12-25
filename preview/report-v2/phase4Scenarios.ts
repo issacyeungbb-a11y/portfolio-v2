@@ -111,8 +111,9 @@ export const tamperedAnswer = (facts: ReportFactsV2) => {
   return JSON.stringify({ ...draft, health: [{ text: '人工智能主題的警戒線改為三成。', factIds: ['riskRules.rule-demo-ai-limit'], evidenceIds: [] }], observations: [{ text: '示範公司獲利 HKD 88,888。', factIds: [], evidenceIds: ['E-0000000000'] }] });
 };
 /** 同一版本的門檻由四成改為三成，沒有另立版本。 */
+export const conflictRules = [{ ...originalRule, threshold: '0.3' }];
 export function conflictDemo(): Phase4Demo {
-  const rules = [{ ...originalRule, threshold: '0.3' }];
+  const rules = conflictRules;
   return { label: '門檻衝突', id: 'case-conflict', revision: 6, input: trackedInput(rules), facts: validated(phase4Facts({ rules })) };
 }
 /** 驗收19、20、21、23、24的畫面個案；各版本均以正式流程的函數計算。 */

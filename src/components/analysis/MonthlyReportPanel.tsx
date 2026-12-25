@@ -3,13 +3,11 @@ import { ReportAllocationSummaryCard } from '../portfolio/ReportAllocationSummar
 import type { AnalysisSession, DisplayCurrency } from '../../types/portfolio';
 import { splitReportIntoSections } from '../../lib/portfolio/quarterlyReportPdf';
 import { ReportBody } from './ReportBody';
-import { reportBody } from '../../lib/reportV2/narrative.js';
-import { narrativeStatusText } from '../../lib/reportV2/presentPhase4.js';
 import { describeReportAssetCount, getReportFxRates } from '../../lib/portfolio/reportCurrency';
-import { MonthlyReportV2Allocation, MonthlyReportV2Details, MonthlyReportV2Summary } from './MonthlyReportV2View';
+import { MonthlyReportV2Panel } from './MonthlyReportV2Panel';
 import { ReportHoldingsSnapshotTable } from './ReportHoldingsSnapshotTable';
 
-interface MonthlyReportPanelProps {
+export interface MonthlyReportPanelProps {
   monthlyAnalysisSessions: AnalysisSession[];
   selectedMonthlyAnalysisId: string | null;
   displayCurrency: DisplayCurrency;
@@ -24,11 +22,15 @@ interface MonthlyReportPanelProps {
   getAnalysisModelLabel: (model: string) => string;
 }
 
-export function MonthlyReportPanel({
+/** 新版旗標開啟時採用十二區塊畫面；關閉時維持原有畫面。 */
+export function MonthlyReportPanel({ reportV2Enabled = false, ...props }: MonthlyReportPanelProps) {
+  return reportV2Enabled ? <MonthlyReportV2Panel {...props} /> : <MonthlyReportClassicPanel {...props} />;
+}
+
+function MonthlyReportClassicPanel({
   monthlyAnalysisSessions,
   selectedMonthlyAnalysisId,
   displayCurrency,
-  reportV2Enabled = false,
   canGenerateCurrentMonthAnalysis,
   deletingMonthlyAnalysisId,
   onDeleteMonthlyAnalysisReport,
@@ -36,12 +38,11 @@ export function MonthlyReportPanel({
   onCopyReport,
   formatGeneratedAt,
   getAnalysisModelLabel,
-}: MonthlyReportPanelProps) {
+}: Omit<MonthlyReportPanelProps, 'reportV2Enabled'>) {
   const selectedMonthlyAnalysis =
     monthlyAnalysisSessions.find((session) => session.id === selectedMonthlyAnalysisId) ??
     monthlyAnalysisSessions[0] ??
     null;
-  const facts = reportV2Enabled ? selectedMonthlyAnalysis?.reportFactsPayload?.v2 : undefined;
 
   return (
     <div className="analysis-workbench-layout">
@@ -57,7 +58,7 @@ export function MonthlyReportPanel({
                   <span>資產：{describeReportAssetCount(selectedMonthlyAnalysis)}</span>
                   {selectedMonthlyAnalysis.reportFactsPayload?.v2 ? (
                     <span>第 {selectedMonthlyAnalysis.reportFactsPayload.v2.revision ?? 1} 版</span>
-                  ) : reportV2Enabled ? <span>舊版月報</span> : null}
+                  ) : null}
                 </div>
               </div>
               <div className="analysis-report-actions">
@@ -75,34 +76,22 @@ export function MonthlyReportPanel({
               </div>
             </div>
 
-            {facts ? (
-              <>
-                {narrativeStatusText(facts.narrative) ? <p className="status-message" role="status" data-testid="narrative-status">{narrativeStatusText(facts.narrative)}</p> : null}
-                <MonthlyReportV2Summary facts={facts} displayCurrency={displayCurrency} />
-                <MonthlyReportV2Allocation facts={facts} displayCurrency={displayCurrency} summary={selectedMonthlyAnalysis.allocationSummary} />
-              </>
-            ) : (
-              <ReportAllocationSummaryCard
-                summary={selectedMonthlyAnalysis.allocationSummary}
-                displayCurrency={displayCurrency}
-                fxRates={getReportFxRates(selectedMonthlyAnalysis.reportFactsPayload)}
-                className="report-allocation-summary-card-compact"
-              />
-            )}
+            <ReportAllocationSummaryCard
+              summary={selectedMonthlyAnalysis.allocationSummary}
+              displayCurrency={displayCurrency}
+              fxRates={getReportFxRates(selectedMonthlyAnalysis.reportFactsPayload)}
+              className="report-allocation-summary-card-compact"
+            />
 
             <ReportBody
-              sections={splitReportIntoSections(reportBody(facts, selectedMonthlyAnalysis.result, displayCurrency))}
+              sections={splitReportIntoSections(selectedMonthlyAnalysis.result)}
               keyPrefix={selectedMonthlyAnalysis.id}
             />
 
-            {facts ? (
-              <MonthlyReportV2Details facts={facts} displayCurrency={displayCurrency} />
-            ) : (
-              <ReportHoldingsSnapshotTable
-                reportFactsPayload={selectedMonthlyAnalysis.reportFactsPayload}
-                displayCurrency={displayCurrency}
-              />
-            )}
+            <ReportHoldingsSnapshotTable
+              reportFactsPayload={selectedMonthlyAnalysis.reportFactsPayload}
+              displayCurrency={displayCurrency}
+            />
           </>
         ) : (
           <EmptyState

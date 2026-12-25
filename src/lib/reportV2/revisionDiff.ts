@@ -1,6 +1,7 @@
 import type { ReportFactsV2 } from '../../types/reportV2';
 import type { ReportV2Changes } from '../../types/reportV2Phase4';
 import { buildFactCatalog } from './narrative.js';
+import { settleRules } from './ruleStatus.js';
 import { readSavedReport } from './savedReport.js';
 
 const MAX_LINES = 60;
@@ -26,4 +27,13 @@ export function buildChanges(previousId: string, before: ReportFactsV2, after: R
     before.narrative && !['validated', 'plain'].includes(before.narrative.status) ? '補回上一版未生成的正文' : '',
   ].filter(Boolean);
   return { previousId, previousRevision: before.revision ?? 0, reasons: reasons.length ? reasons : ['重新生成'], lines: lines.slice(0, MAX_LINES), omitted: Math.max(0, lines.length - MAX_LINES) };
+}
+
+/**
+ * 重新生成之前的預覽：以最新資料即時計算的事實，與已保存的最新版本比較。
+ * 即時計算不包括宏觀證據、研究、跟進項目及正文，因此這些部分不列入比較，亦不可顯示為「已刪除」。
+ */
+export function previewChanges(previousId: string, saved: ReportFactsV2, current: ReportFactsV2): ReportV2Changes {
+  const comparable = (facts: ReportFactsV2): ReportFactsV2 => ({ ...facts, evidence: undefined, research: undefined, actions: undefined, narrative: undefined, changes: undefined, inputs: { ...facts.inputs, contextDigest: undefined } });
+  return buildChanges(previousId, comparable(saved), comparable(settleRules(current, [saved])));
 }

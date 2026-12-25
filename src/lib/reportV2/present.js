@@ -3,6 +3,7 @@ import { buildAssetLines, buildDecisionSections, buildPhase2Sections, phase2Reas
 import { buildPhase3Sections, buildRiskDetailSections, phase3ReasonLabels } from "./presentPhase3.js";
 import { buildPhase4Details, buildPhase4Sections, phase4ReasonLabels } from "./presentPhase4.js";
 import { convertStrict, normalizeFxRates } from "./valuation.js";
+import { buildCopyTextV2 } from "./layout.js";
 const NOT_CONVERTIBLE = "\u7121\u6CD5\u63DB\u7B97";
 const NOT_AVAILABLE = "\u672A\u6709\u8CC7\u6599";
 const reasonLabels = {
@@ -206,23 +207,6 @@ function buildReportSections(facts, currency) {
 }
 function buildLimitations(facts) {
   return facts.quality.issues.filter((entry) => entry.severity !== "info" || entry.area === "period").map((entry) => [entry.message, entry.accountSource ? `\u5E33\u6236\uFF1A${accountLabel(entry.accountSource)}` : "", entry.amountHKD ? `\u6D89\u53CA ${formatAmount(entry.amountHKD, "HKD", { sign: true })}` : ""].filter(Boolean).join("\uFF5C"));
-}
-function buildCopyTextV2(facts, body, currency) {
-  const rates = facts.balances.closing?.fxRates ?? {};
-  const rate = currency === "HKD" ? "" : rates[currency] ? `\uFF08\u671F\u672B\u5FEB\u7167\u532F\u7387\uFF1A1 ${currency} = ${rates[currency]} HKD\uFF09` : "\uFF08\u671F\u672B\u5FEB\u7167\u6C92\u6709\u4FDD\u5B58\u532F\u7387\uFF0C\u672A\u80FD\u63DB\u7B97\uFF09";
-  const limitations = buildLimitations(facts);
-  return [
-    `${facts.period.label}\u6295\u8CC7\u6708\u5831${facts.revision ? `\uFF08\u7B2C ${facts.revision} \u7248\uFF09` : ""}`,
-    `\u751F\u6210\u6642\u9593\uFF1A${facts.generatedAt}`,
-    `\u986F\u793A\u5E63\u5225\uFF1A${currency}${rate}`,
-    ...[...buildReportSections(facts, currency), ...buildAssetSections(facts, currency), ...buildTrackingSections(facts, currency)].flatMap((section) => [
-      "",
-      `\u3010${section.title}\u3011`,
-      ...section.lines.map((line) => `${line.label}\uFF1A${line.value}${line.note ? `\uFF08${line.note}\uFF09` : ""}${line.href ? ` ${line.href}` : ""}`)
-    ]),
-    ...limitations.length ? ["", "\u3010\u8CC7\u6599\u9650\u5236\u3011", ...limitations.map((line) => `- ${line}`)] : [],
-    ...body.trim() ? ["", body.trim()] : []
-  ].join("\n");
 }
 function buildLegacyCopyText(params) {
   return [

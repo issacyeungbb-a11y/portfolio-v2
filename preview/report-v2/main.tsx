@@ -7,6 +7,8 @@ import { MonthlyFlowReviewPanel } from '../../src/components/analysis/MonthlyFlo
 import { ReportSettingsPanel } from '../../src/components/analysis/ReportSettingsPanel';
 import { MonthlyReportPanel } from '../../src/components/analysis/MonthlyReportPanel';
 import { MonthlyReportV2Details, MonthlyReportV2Summary } from '../../src/components/analysis/MonthlyReportV2View';
+import { RegenerationPreview } from '../../src/components/analysis/RegenerationPreview';
+import { previewChanges } from '../../src/lib/reportV2/revisionDiff.js';
 import { QuarterlyReportPanel } from '../../src/components/analysis/QuarterlyReportPanel';
 import { CurrencyToggle } from '../../src/components/ui/CurrencyToggle';
 import type { FlowReviewChange } from '../../src/hooks/useMonthlyFlowReview';
@@ -31,9 +33,10 @@ import { applySettingsChange, demoSettingsView } from './settingsDemo';
 import { demoTrades, demoTradesWithoutTime, midnightDemo } from './midnightScenario';
 import { legacySession, quarterlyReport, v2Session } from './sessions';
 
-type Tab = 'reports' | 'review' | 'settings' | 'quarterly' | 'privacy' | 'midnight' | 'custom';
+type Tab = 'reports' | 'regenerate' | 'review' | 'settings' | 'quarterly' | 'privacy' | 'midnight' | 'custom';
 const tabs: Array<{ value: Tab; label: string }> = [
   { value: 'reports', label: '月報畫面' },
+  { value: 'regenerate', label: '重新生成預覽' },
   { value: 'review', label: '流水核對示範' },
   { value: 'settings', label: '基準、交易及風險設定' },
   { value: 'quarterly', label: '季報幣別修正' },
@@ -89,6 +92,31 @@ function Reports({ currency }: { currency: DisplayCurrency }) {
         onCopyReport={() => { const text = buildMonthlyCopyText(current, currency); setCopied(text); void copy(text, setMessage); }}
         formatGeneratedAt={formatTime} getAnalysisModelLabel={(model) => model}
       />
+    </>
+  );
+}
+
+/** 重新生成示範：補錄遲到入金後，先列差異，確認後才另存第 2 版。 */
+function Regenerate({ currency }: { currency: DisplayCurrency }) {
+  const [stage, setStage] = useState<'saved' | 'preview' | 'done'>('saved');
+  const { first, late, changes } = useMemo(() => {
+    const [original, , , , revised] = phase4Demos();
+    const session = (demo: typeof original, revision: number, text: string) => label(text)(v2Session(`regenerate-${revision}`, demo.input, revision, '', demo.facts));
+    return { first: session(original, 1, '原有版本'), late: session(revised, 2, '補錄入金後'), changes: previewChanges('regenerate-1', { ...original.facts, revision: 1 }, buildMonthlyFactsV2(revised.input)) };
+  }, []);
+  const sessions = stage === 'done' ? [late, first] : [first];
+  const [selected, setSelected] = useState(first.id);
+  return (
+    <>
+      <section className="card">
+        <h2>重新生成月報</h2>
+        <p className="table-hint">示範情況：第 1 版保存後，補錄了 11 月 25 日一筆 3,000 港元入金。</p>
+        {stage === 'done' ? <p className="status-message" role="status">已另存第 2 版，第 1 版仍保留，可在歷史月報查閱。</p> : null}
+        <button className="button button-primary" type="button" disabled={stage !== 'saved'} onClick={() => setStage('preview')}>重新生成（先看差異）</button>
+      </section>
+      {stage === 'preview' ? <RegenerationPreview label={first.reportFactsPayload!.v2!.period.label} changes={changes} error={null} busy={false} onCancel={() => setStage('saved')} onConfirm={() => { setStage('done'); setSelected(late.id); }} /> : null}
+      <MonthlyReportPanel reportV2Enabled monthlyAnalysisSessions={sessions} selectedMonthlyAnalysisId={selected} displayCurrency={currency} canGenerateCurrentMonthAnalysis deletingMonthlyAnalysisId={null}
+        onDeleteMonthlyAnalysisReport={nothing} onSelectedMonthlyAnalysisIdChange={setSelected} onCopyReport={nothing} formatGeneratedAt={formatTime} getAnalysisModelLabel={(model) => model} />
     </>
   );
 }
@@ -331,7 +359,7 @@ function App() {
     <main className="preview-shell">
       <header className="card">
         <h1>投資月報 2.0 模擬預覽</h1>
-        <p className="table-hint">第四階段驗收用（包含第一至三階段全部內容）。全部資料均為虛構；本頁沒有連接任何資料庫、排程、模型或外部服務。</p>
+        <p className="table-hint">第五階段驗收用：首頁及十二區塊（包含第一至四階段全部內容）。全部資料均為虛構；本頁沒有連接任何資料庫、排程、模型或外部服務。</p>
         <div className="preview-bar">
           <div className="preview-tabs" role="tablist" aria-label="預覽內容">
             {tabs.map((entry) => (
@@ -342,7 +370,7 @@ function App() {
           <CurrencyToggle value={currency} onChange={setCurrency} />
         </div>
       </header>
-      {tab === 'reports' ? <Reports currency={currency} /> : tab === 'review' ? <Review currency={currency} />
+      {tab === 'reports' ? <Reports currency={currency} /> : tab === 'regenerate' ? <Regenerate currency={currency} /> : tab === 'review' ? <Review currency={currency} />
         : tab === 'settings' ? <Settings currency={currency} /> : tab === 'quarterly' ? <Quarterly currency={currency} /> : tab === 'privacy' ? <Privacy /> : tab === 'midnight' ? <Midnight /> : <Custom currency={currency} />}
     </main>
   );

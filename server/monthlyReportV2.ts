@@ -11,7 +11,7 @@ import { readMarketData, type MarketNeeds } from './reportV2MarketData.js';
 import { classifyAiLayers, readAiOverrides, readDecisionSettings, readPolicySettings, readResearchSettings, readRiskSettings, updateReportSettings } from './reportV2Settings.js';
 import { readEvidence, type SavedEvidence } from './reportV2Evidence.js';
 import type { PreviousReport } from '../src/lib/reportV2/actions.js';
-import { actionText } from '../src/lib/reportV2/presentPhase4.js';
+import { trackedForSettings } from '../src/lib/reportV2/presentPhase4.js';
 import { attachPhase4 } from '../src/lib/reportV2/phase4.js';
 import { readSavedReport } from '../src/lib/reportV2/savedReport.js';
 import { themeFinder } from '../src/lib/reportV2/exposure.js';
@@ -384,9 +384,7 @@ const riskHoldings = (closing: SnapshotInput | null) => [...new Map((closing?.ho
 
 async function readTracked(db: Firestore, monthKey: string): Promise<ReportSettingsView['tracked']> {
   const { facts } = readSavedReport(toRevisions(await revisionRange(db, monthKey).get()).at(-1)?.facts, {});
-  return (facts?.actions?.items ?? []).map((entry) => ({
-    id: entry.id, kind: entry.kind, text: actionText(entry), status: entry.status, ...(facts!.risk?.rules.some((rule) => rule.conflict && entry.id === `rule:${rule.ruleId}`) ? { conflict: entry.blocker! } : {}),
-  }));
+  return trackedForSettings(facts);
 }
 export async function getReportSettingsView(month: unknown, dependencies: ReportV2Dependencies = {}): Promise<ReportSettingsView> {
   const db = dependencies.db ?? getFirebaseAdminDb();

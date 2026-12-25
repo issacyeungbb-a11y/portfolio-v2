@@ -68,6 +68,8 @@ const SHARED_SRC_MODULES = [
   'src/lib/reportV2/phase4.ts',
   'src/lib/reportV2/presentPhase4.ts',
   'src/lib/reportV2/present.ts',
+  'src/lib/reportV2/home.ts',
+  'src/lib/reportV2/layout.ts',
   'src/lib/reportV2/presentPhase2.ts',
   'src/lib/reportV2/presentPhase3.ts',
   'src/lib/reportV2/settingsError.ts',

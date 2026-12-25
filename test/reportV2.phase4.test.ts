@@ -217,7 +217,9 @@ test('驗收23：結構、編號、數字、證據及說法逐項核對，任何
 test('正文核對：持倉代號及名稱可含數字，但不可借代號夾帶金額；合理的保留語句不會誤拒', () => {
   const base = structuredClone(facts);
   base.holdings[0].ticker = '0700.HK';
-  assert.deepEqual(observe('0700.HK 佔比偏高，須留意三至五年的盈利假設。', ['topHoldings.1'], [], base), []);
+  assert.deepEqual(observe('0700.HK佔淨資產為{{fact:topHoldings.1}}，須留意三至五年的盈利假設。', ['topHoldings.1'], [], base), []);
+  // 第五階段收緊：沒有相應的已觸發警戒線，不可判定偏高。
+  assert.deepEqual(observe('0700.HK 佔比偏高，須留意三至五年的盈利假設。', ['topHoldings.1'], [], base), ['level_without_threshold']);
   assert.ok(observe('0700.HK% 已改變。', [], [], base).includes('unapproved_number'));
   assert.ok(observe('0700 萬元。', [], [], base).includes('unapproved_number'));
   for (const text of ['沒有可用基準，不可稱組合跑贏大市。', '如利率上升，長債或會受壓。', '淨資產變化不代表投資盈虧。', '未有新證據前，不建議加倉。']) assert.deepEqual(observe(text), [], text);

@@ -198,12 +198,14 @@ function buildExposure(rows, risk, valuationMs, assets, net) {
   };
 }
 const unionOf = (underlyings, themes) => sum(underlyings.filter((entry) => entry.themes.some((theme) => themes.includes(theme))).map((entry) => decimal(entry.valueHKD)));
+const largestUnderlying = (entries) => entries.filter((entry) => entry.opaque !== "fund_unknown_part" && entry.opaque !== "fund_not_expanded").reduce((top, entry) => top === null || decimal(entry.valueHKD) > decimal(top.valueHKD) ? entry : top, null);
 export {
   PRICE_THEMES,
   RISK_THEMES,
   buildExposure,
   compositionProblem,
   isStablecoin,
+  largestUnderlying,
   profileFinder,
   publishedCompositions,
   riskKey,

@@ -1,7 +1,8 @@
 import type { ReportFactsV2 } from '../../types/reportV2';
-import type { RuleResult } from '../../types/reportV2Phase3';
+import type { RiskMetric, RuleResult } from '../../types/reportV2Phase3';
 import type { EvidenceItem, EvidenceScope, NarrativeItem, TrackedAction } from '../../types/reportV2Phase4';
 import { decimal, parseDecimal } from './decimal.js';
+import { largestUnderlying } from './exposure.js';
 import { macroAttributionAllowed } from './evidence.js';
 import type { FactCatalog } from './narrative.js';
 
@@ -205,6 +206,8 @@ export function checkClaims(item: NarrativeItem, facts: ReportFactsV2, catalog: 
     return rule.confirmed && rule.effectiveFrom < facts.period.startDate && (!entry || (entry.thresholdChange === null && entry.threshold?.version === rule.version && entry.threshold.value === String(rule.threshold)));
   };
   const ruleOf = (id: string) => rules.find((rule) => id === `riskRules.rule-${rule.ruleId}` || id === `tracking.rule:${rule.ruleId}`);
+  /** 「偏高」須有依據：同一指標設有已確認的上限，本月已觸發，而且引用了該條警戒線。沒有設定時只可列實際佔比。 */
+  const exceeded = (matches: (metric: RiskMetric) => boolean) => rules.some((rule) => rule.confirmed && rule.status === 'triggered' && ['>', '>='].includes(rule.comparator) && listed.has(`riskRules.rule-${rule.ruleId}`) && matches(rule.metric));
   const act = (raw: string): string | null => {
     const match = new RegExp(`^(?:${ACTIONS})(?:(?:及|並|和|或)(?:${ACTIONS}))?(.+)$`).exec(raw);
     return match && covers(plain(match[1]), nouns) ? raw : null;
@@ -302,10 +305,14 @@ export function checkClaims(item: NarrativeItem, facts: ReportFactsV2, catalog: 
         }
 
         // 判斷及提示。
-        if (/^(?:組合)?(?:的)?(?:持倉)?集中程度(?:仍然|仍)?(?:偏高|較高)$/.test(body)) return 'judgement';
+        if (/^(?:組合)?(?:的)?(?:持倉)?集中程度(?:仍然|仍)?(?:偏高|較高)$/.test(body)) return same(exceeded((metric) => metric.kind === 'largest_holding' || metric.kind === 'theme'), 'judgement', 'level_without_threshold');
         if ((match = /^(.+?)(?:的)?(?:佔比|比重|曝險)(?:仍然|仍)?(?:偏高|較高)$/.exec(body))) {
           const subject = plain(match[1]).replace(/主題$/, '');
-          return same([...listed].some((entry) => /^(?:topHoldings|riskThemes|allocation)\./.test(entry) && plain(catalog.byId.get(entry)?.label ?? '').replace(/佔(?:正值資產|淨資產)$/, '') === subject), 'judgement', 'fact_purpose_mismatch');
+          const measured = [...listed].filter((entry) => /^(?:topHoldings|riskThemes|allocation)\./.test(entry) && plain(catalog.byId.get(entry)?.label ?? '').replace(/佔(?:正值資產|淨資產)$/, '') === subject);
+          if (!measured.length) return fail('fact_purpose_mismatch');
+          const top = largestUnderlying(facts.risk?.underlyings ?? []);
+          return same(exceeded((metric) => (metric.kind === 'theme' ? metric.themes.length === 1 && measured.includes(`riskThemes.theme-${metric.themes[0]}`)
+            : metric.kind === 'largest_holding' && top !== null && [top.ticker, top.name].map(plain).includes(subject))), 'judgement', 'level_without_threshold');
         }
         if ((match = /^(.+?)(?:為|是)(?:組合)?(?:期末)?最大(?:單一)?(?:直接)?持倉$/.exec(body))) {
           const top = [...facts.holdings].filter((entry) => entry.shareOfNet !== null).sort((left, right) => { const gap = decimal(right.shareOfNet!) - decimal(left.shareOfNet!); return gap > 0n ? 1 : gap < 0n ? -1 : 0; })[0];
@@ -359,7 +366,7 @@ export function checkClaims(item: NarrativeItem, facts: ReportFactsV2, catalog: 
 export const CLAIM_GUIDE: Array<{ use: string; examples: string[] }> = [
   { use: '引用數字：最穩妥是只寫 {{line:事實編號}}，由系統產生「名稱為數值」的完整句子。如寫成「名稱為{{fact:事實編號}}」，名稱必須與該編號的標籤相同，不可把一項數字稱作另一項', examples: ['{{line:performance.investmentResult}}。', '期末淨資產為{{fact:balances.closingNet}}。', '淨資產變化為{{fact:balances.assetChange}}，包含出入金。'] },
   { use: '說明用途及假設', examples: ['淨資產變化不代表投資盈虧。', '壓力測試只屬假設情境，並非預測。'] },
-  { use: '提示關注：只列名詞，不寫已發生的事件', examples: ['集中程度偏高。', '留意集中風險及現金流。', '重疊風險仍須留意。'] },
+  { use: '提示關注：只列名詞，不寫已發生的事件', examples: ['留意集中程度及佔比。', '留意集中風險及現金流。', '重疊風險仍須留意。'] },
   { use: '假設：以「如」「若」「假設」開首，後果用「或會」，或寫明甚麼會推翻判斷', examples: ['如利率上升，長債或會受壓。', '假設盈利不變，利率回升會推翻這項判斷。', '主要客戶減少訂單會推翻判斷。'] },
   { use: '跟進事項：只可覆核、檢討、確認、補錄、修復、監察、研究、比較、核對、更新或評估；不可要求買賣', examples: ['必須跟進：覆核資料限制。', '可以考慮：研究投資假設及反證。', '暫時不建議：未有新證據前維持觀察。', '未有新證據前，不建議加倉。'] },
 ];

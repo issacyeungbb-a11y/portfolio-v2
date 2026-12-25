@@ -1,4 +1,5 @@
 import { decimal, parseDecimal } from "./decimal.js";
+import { largestUnderlying } from "./exposure.js";
 import { macroAttributionAllowed } from "./evidence.js";
 const fail = (problem) => ({ problem });
 const words = (text) => text.split(/\s+/).filter(Boolean);
@@ -205,6 +206,7 @@ function checkClaims(item, facts, catalog, names) {
     return rule.confirmed && rule.effectiveFrom < facts.period.startDate && (!entry || entry.thresholdChange === null && entry.threshold?.version === rule.version && entry.threshold.value === String(rule.threshold));
   };
   const ruleOf = (id) => rules.find((rule) => id === `riskRules.rule-${rule.ruleId}` || id === `tracking.rule:${rule.ruleId}`);
+  const exceeded = (matches) => rules.some((rule) => rule.confirmed && rule.status === "triggered" && [">", ">="].includes(rule.comparator) && listed.has(`riskRules.rule-${rule.ruleId}`) && matches(rule.metric));
   const act = (raw) => {
     const match = new RegExp(`^(?:${ACTIONS})(?:(?:\u53CA|\u4E26|\u548C|\u6216)(?:${ACTIONS}))?(.+)$`).exec(raw);
     return match && covers(plain(match[1]), nouns) ? raw : null;
@@ -304,10 +306,13 @@ function checkClaims(item, facts, catalog, names) {
             return entity !== void 0 && held.has(entity.ticker || entity.name);
           }), "evidence", "evidence_mismatch");
         }
-        if (/^(?:組合)?(?:的)?(?:持倉)?集中程度(?:仍然|仍)?(?:偏高|較高)$/.test(body)) return "judgement";
+        if (/^(?:組合)?(?:的)?(?:持倉)?集中程度(?:仍然|仍)?(?:偏高|較高)$/.test(body)) return same(exceeded((metric) => metric.kind === "largest_holding" || metric.kind === "theme"), "judgement", "level_without_threshold");
         if (match = /^(.+?)(?:的)?(?:佔比|比重|曝險)(?:仍然|仍)?(?:偏高|較高)$/.exec(body)) {
           const subject = plain(match[1]).replace(/主題$/, "");
-          return same([...listed].some((entry) => /^(?:topHoldings|riskThemes|allocation)\./.test(entry) && plain(catalog.byId.get(entry)?.label ?? "").replace(/佔(?:正值資產|淨資產)$/, "") === subject), "judgement", "fact_purpose_mismatch");
+          const measured = [...listed].filter((entry) => /^(?:topHoldings|riskThemes|allocation)\./.test(entry) && plain(catalog.byId.get(entry)?.label ?? "").replace(/佔(?:正值資產|淨資產)$/, "") === subject);
+          if (!measured.length) return fail("fact_purpose_mismatch");
+          const top = largestUnderlying(facts.risk?.underlyings ?? []);
+          return same(exceeded((metric) => metric.kind === "theme" ? metric.themes.length === 1 && measured.includes(`riskThemes.theme-${metric.themes[0]}`) : metric.kind === "largest_holding" && top !== null && [top.ticker, top.name].map(plain).includes(subject)), "judgement", "level_without_threshold");
         }
         if (match = /^(.+?)(?:為|是)(?:組合)?(?:期末)?最大(?:單一)?(?:直接)?持倉$/.exec(body)) {
           const top = [...facts.holdings].filter((entry) => entry.shareOfNet !== null).sort((left, right) => {
@@ -361,7 +366,7 @@ function checkClaims(item, facts, catalog, names) {
 const CLAIM_GUIDE = [
   { use: "\u5F15\u7528\u6578\u5B57\uFF1A\u6700\u7A69\u59A5\u662F\u53EA\u5BEB {{line:\u4E8B\u5BE6\u7DE8\u865F}}\uFF0C\u7531\u7CFB\u7D71\u7522\u751F\u300C\u540D\u7A31\u70BA\u6578\u503C\u300D\u7684\u5B8C\u6574\u53E5\u5B50\u3002\u5982\u5BEB\u6210\u300C\u540D\u7A31\u70BA{{fact:\u4E8B\u5BE6\u7DE8\u865F}}\u300D\uFF0C\u540D\u7A31\u5FC5\u9808\u8207\u8A72\u7DE8\u865F\u7684\u6A19\u7C64\u76F8\u540C\uFF0C\u4E0D\u53EF\u628A\u4E00\u9805\u6578\u5B57\u7A31\u4F5C\u53E6\u4E00\u9805", examples: ["{{line:performance.investmentResult}}\u3002", "\u671F\u672B\u6DE8\u8CC7\u7522\u70BA{{fact:balances.closingNet}}\u3002", "\u6DE8\u8CC7\u7522\u8B8A\u5316\u70BA{{fact:balances.assetChange}}\uFF0C\u5305\u542B\u51FA\u5165\u91D1\u3002"] },
   { use: "\u8AAA\u660E\u7528\u9014\u53CA\u5047\u8A2D", examples: ["\u6DE8\u8CC7\u7522\u8B8A\u5316\u4E0D\u4EE3\u8868\u6295\u8CC7\u76C8\u8667\u3002", "\u58D3\u529B\u6E2C\u8A66\u53EA\u5C6C\u5047\u8A2D\u60C5\u5883\uFF0C\u4E26\u975E\u9810\u6E2C\u3002"] },
-  { use: "\u63D0\u793A\u95DC\u6CE8\uFF1A\u53EA\u5217\u540D\u8A5E\uFF0C\u4E0D\u5BEB\u5DF2\u767C\u751F\u7684\u4E8B\u4EF6", examples: ["\u96C6\u4E2D\u7A0B\u5EA6\u504F\u9AD8\u3002", "\u7559\u610F\u96C6\u4E2D\u98A8\u96AA\u53CA\u73FE\u91D1\u6D41\u3002", "\u91CD\u758A\u98A8\u96AA\u4ECD\u9808\u7559\u610F\u3002"] },
+  { use: "\u63D0\u793A\u95DC\u6CE8\uFF1A\u53EA\u5217\u540D\u8A5E\uFF0C\u4E0D\u5BEB\u5DF2\u767C\u751F\u7684\u4E8B\u4EF6", examples: ["\u7559\u610F\u96C6\u4E2D\u7A0B\u5EA6\u53CA\u4F54\u6BD4\u3002", "\u7559\u610F\u96C6\u4E2D\u98A8\u96AA\u53CA\u73FE\u91D1\u6D41\u3002", "\u91CD\u758A\u98A8\u96AA\u4ECD\u9808\u7559\u610F\u3002"] },
   { use: "\u5047\u8A2D\uFF1A\u4EE5\u300C\u5982\u300D\u300C\u82E5\u300D\u300C\u5047\u8A2D\u300D\u958B\u9996\uFF0C\u5F8C\u679C\u7528\u300C\u6216\u6703\u300D\uFF0C\u6216\u5BEB\u660E\u751A\u9EBC\u6703\u63A8\u7FFB\u5224\u65B7", examples: ["\u5982\u5229\u7387\u4E0A\u5347\uFF0C\u9577\u50B5\u6216\u6703\u53D7\u58D3\u3002", "\u5047\u8A2D\u76C8\u5229\u4E0D\u8B8A\uFF0C\u5229\u7387\u56DE\u5347\u6703\u63A8\u7FFB\u9019\u9805\u5224\u65B7\u3002", "\u4E3B\u8981\u5BA2\u6236\u6E1B\u5C11\u8A02\u55AE\u6703\u63A8\u7FFB\u5224\u65B7\u3002"] },
   { use: "\u8DDF\u9032\u4E8B\u9805\uFF1A\u53EA\u53EF\u8986\u6838\u3001\u6AA2\u8A0E\u3001\u78BA\u8A8D\u3001\u88DC\u9304\u3001\u4FEE\u5FA9\u3001\u76E3\u5BDF\u3001\u7814\u7A76\u3001\u6BD4\u8F03\u3001\u6838\u5C0D\u3001\u66F4\u65B0\u6216\u8A55\u4F30\uFF1B\u4E0D\u53EF\u8981\u6C42\u8CB7\u8CE3", examples: ["\u5FC5\u9808\u8DDF\u9032\uFF1A\u8986\u6838\u8CC7\u6599\u9650\u5236\u3002", "\u53EF\u4EE5\u8003\u616E\uFF1A\u7814\u7A76\u6295\u8CC7\u5047\u8A2D\u53CA\u53CD\u8B49\u3002", "\u66AB\u6642\u4E0D\u5EFA\u8B70\uFF1A\u672A\u6709\u65B0\u8B49\u64DA\u524D\u7DAD\u6301\u89C0\u5BDF\u3002", "\u672A\u6709\u65B0\u8B49\u64DA\u524D\uFF0C\u4E0D\u5EFA\u8B70\u52A0\u5009\u3002"] }
 ];

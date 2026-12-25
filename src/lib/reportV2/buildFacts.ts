@@ -13,7 +13,7 @@ import { EXACT_VALUATION_GAP_MS, investmentResult, modifiedDietz, moneyWeighted,
 import { buildRisk } from './risk.js';
 import { valueSnapshot, type ValuationResult } from './valuation.js';
 
-export const REPORT_V2_ALGORITHM_VERSION = '2026-12-phase4-4';
+export const REPORT_V2_ALGORITHM_VERSION = '2026-12-phase5-1';
 
 /** 快照日期與月份界線相差超過一日，便不足以代表該自然月。 */
 const MONTH_PROXY_MAX_OFFSET_MS = 1.5 * DAY_MS;

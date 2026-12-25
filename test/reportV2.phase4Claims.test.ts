@@ -200,7 +200,7 @@ async function delayed(change: (run: { db: Parameters<typeof withPhase4>[1]; dat
       if (calls === 1 || options.every) await change({ db, data, start });
       if (options.fail) throw new DOMException('逾時', 'TimeoutError');
       const item = (text: string) => ({ text, factIds: [], evidenceIds: [] });
-      return { ...request, provider: 'anthropic', model: 'demo', answer: JSON.stringify({ summary: [item('集中程度偏高。')], changes: [item('淨資產變化不代表投資盈虧。')], health: [item('留意集中風險。')], observations: [], actions: [item('暫時不建議：維持觀察。')] }), generatedAt: '2026-12-21T02:01:00.000Z' };
+      return { ...request, provider: 'anthropic', model: 'demo', answer: JSON.stringify({ summary: [item('留意集中程度。')], changes: [item('淨資產變化不代表投資盈虧。')], health: [item('留意集中風險。')], observations: [], actions: [item('暫時不建議：維持觀察。')] }), generatedAt: '2026-12-21T02:01:00.000Z' };
     },
   } as unknown as Parameters<typeof runMonthlyReportV2>[2];
   const start = (id: string) => runMonthlyReportV2('2026-11', id, dependencies);

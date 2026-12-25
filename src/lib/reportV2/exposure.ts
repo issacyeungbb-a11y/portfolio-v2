@@ -183,3 +183,7 @@ export function buildExposure(rows: ValuedRow[], risk: RiskInput, valuationMs: n
 /** 主題聯合曝險的金額；每項資產只計一次。 */
 export const unionOf = (underlyings: UnderlyingExposure[], themes: RiskTheme[]): Decimal =>
   sum(underlyings.filter((entry) => entry.themes.some((theme) => themes.includes(theme))).map((entry) => decimal(entry.valueHKD)));
+
+/** 最大單一資產；未展開的基金並非單一資產，不計在內。與警戒線的計法一致。 */
+export const largestUnderlying = (entries: UnderlyingExposure[]): UnderlyingExposure | null => entries.filter((entry) => entry.opaque !== 'fund_unknown_part' && entry.opaque !== 'fund_not_expanded')
+  .reduce<UnderlyingExposure | null>((top, entry) => (top === null || decimal(entry.valueHKD) > decimal(top.valueHKD) ? entry : top), null);

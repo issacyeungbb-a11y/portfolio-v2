@@ -44,6 +44,7 @@ const phase4ReasonLabels = {
   observation_without_support: "\u89C0\u5BDF\u6C92\u6709\u4E8B\u5BE6\u6216\u8B49\u64DA\u652F\u6301",
   fact_purpose_mismatch: "\u6578\u503C\u7528\u9014\u8207\u6558\u8FF0\u4E0D\u7B26",
   evidence_mismatch: "\u8B49\u64DA\u5167\u5BB9\u8207\u7D50\u8AD6\u4E0D\u7B26",
+  level_without_threshold: "\u6C92\u6709\u5DF2\u89F8\u767C\u7684\u8B66\u6212\u7DDA\u537B\u5224\u5B9A\u504F\u9AD8",
   claim_not_verifiable: "\u8AAA\u6CD5\u4E0D\u5728\u53EF\u6838\u5BE6\u7684\u7BC4\u570D",
   model_timeout: "\u6A21\u578B\u56DE\u61C9\u903E\u6642",
   model_failed: "\u6A21\u578B\u672A\u80FD\u5B8C\u6210\u56DE\u61C9"
@@ -211,6 +212,13 @@ function buildPhase4Details(facts, tools) {
     ])
   ];
 }
+const trackedForSettings = (facts) => (facts?.actions?.items ?? []).map((entry) => ({
+  id: entry.id,
+  kind: entry.kind,
+  text: actionText(entry),
+  status: entry.status,
+  ...facts.risk?.rules.some((rule) => rule.conflict && entry.id === `rule:${rule.ruleId}`) ? { conflict: entry.blocker } : {}
+}));
 export {
   actionStatusLabels,
   actionText,
@@ -220,5 +228,6 @@ export {
   phase4ReasonLabels,
   researchBasisLabels,
   scenarioLabels,
-  scopeLabels
+  scopeLabels,
+  trackedForSettings
 };

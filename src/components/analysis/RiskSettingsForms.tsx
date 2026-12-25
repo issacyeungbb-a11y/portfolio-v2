@@ -189,6 +189,7 @@ function RuleForm({ view, busy, onChange }: FormProps) {
     <section data-settings="risk-rule">
       <h3>警戒線</h3>
       <p className="table-hint">門檻由你決定，系統不提供建議值。更改門檻會另立版本，月報同時列出舊值、新值及原因；生效日期不可早於今日，不會改寫過去的月報。</p>
+      {conflicts.map((entry) => <p key={entry.id} className="status-message status-message-warning" role="status" data-conflict={entry.id}><strong>門檻衝突，待你處理。</strong>月報現行有效：{entry.text}。{entry.conflict}。</p>)}
       <div className="flow-review-fields">
         <Select label="警戒線" value={form.ruleId} busy={busy} blank="新增一條" options={Object.fromEntries(latest.map((rule) => [rule.ruleId, describe(rule)]))} onChange={set('ruleId')} />
         {current ? null : <Select label="監察項目" value={form.kind} busy={busy} options={metricOptions} onChange={set('kind')} />}
@@ -204,7 +205,6 @@ function RuleForm({ view, busy, onChange }: FormProps) {
             comparator: form.comparator as RiskComparator, threshold: isRatio(kind, denominator) ? percentToRatio(form.threshold) : form.threshold, release: form.release, confirmed: form.confirmed === 'yes', ...base } })}>儲存警戒線</button>
         {current ? <button className="button button-secondary" type="button" disabled={busy || !form.effectiveFrom || !form.reason.trim()} onClick={() => onChange({ action: 'risk-rule-add', rule: { ruleId: current.ruleId, retired: true, ...base } })}>由生效日期起停用</button> : null}
       </div>
-      {conflicts.map((entry) => <p key={entry.id} role="status" data-conflict={entry.id}>月報現行有效：{entry.text}。{entry.conflict}。</p>)}
       {view.risk.rules.length ? <ul className="report-v2-limitations">{[...view.risk.rules].reverse().map((rule) => <li key={`${rule.ruleId}-${rule.version}`}>{describe(rule)}｜第 {rule.version} 版｜{rule.effectiveFrom} 起{rule.retired ? '停用' : `生效｜${rule.confirmed ? '已確認' : '示例'}`}｜理由：{rule.reason}</li>)}</ul> : null}
     </section>
   );
