@@ -15,6 +15,7 @@
     "ci": "npm run build",
     "preview": "vite preview",
     "build:report-v2-preview": "node scripts/build-shared-js.mjs && vite build --config vite.report-preview.config.ts",
+    "check:analysis-page": "node scripts/build-shared-js.mjs && vite build --config vite.analysis-page-check.config.ts --logLevel error && node scripts/analysisPageCheck.mjs",
     "diagnose:coingecko": "node scripts/checkCoinGeckoCrypto.mjs",
     "crypto-history:preview": "node scripts/import-crypto-history.mjs",
     "crypto-history:apply": "node scripts/import-crypto-history.mjs --apply",

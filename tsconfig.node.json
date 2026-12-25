@@ -13,6 +13,7 @@
   "include": [
     "vite.config.ts",
     "vite.report-preview.config.ts",
+    "vite.analysis-page-check.config.ts",
     "src/lib/api/mockFunctionResponses.ts",
     "src/lib/currency.ts",
     "src/lib/cryptoPlatforms.ts",

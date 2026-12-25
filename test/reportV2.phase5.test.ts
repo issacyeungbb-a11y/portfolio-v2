@@ -11,6 +11,7 @@ import { reportBody, validateNarrative } from '../src/lib/reportV2/narrative.js'
 import { buildAssetSections, buildCopyTextV2, buildReportSections, buildTrackingSections } from '../src/lib/reportV2/present.js';
 import { buildMonthlyFactsV2 } from '../src/lib/reportV2/buildFacts.js';
 import { previewChanges } from '../src/lib/reportV2/revisionDiff.js';
+import { canStartGeneration, regenerationGate, type RegenerationInput } from '../src/lib/reportV2/regeneration.js';
 import { trackedForSettings } from '../src/lib/reportV2/presentPhase4.js';
 import { buildMonthlyCopyText } from '../src/lib/portfolio/monthlyReportCopy.ts';
 import { buildMonthlyQuestionV2 } from '../server/monthlyReportV2Generate.js';
@@ -214,4 +215,31 @@ test('設定畫面：只有衝突的警戒線才附提示，內容沿用月報�
   assert.match(conflicted[0].conflict!, /門檻衝突/);
   assert.deepEqual(trackedForSettings(demos[0].facts).filter((entry) => entry.conflict), []);
   assert.deepEqual(trackedForSettings(null), []);
+});
+
+test('重新生成把關：未能確定舊版、讀取中、失敗、月份不符或資料不完整，一律不可生成；確認亦不能越過', () => {
+  const [demo] = phase4Demos();
+  const saved = { id: 'monthly-2026-11-r0001', facts: { ...demo.facts, revision: 1 } };
+  const view = { monthKey: '2026-11', facts: buildMonthlyFactsV2(demo.input) };
+  const base: RegenerationInput = { sessions: { status: 'ready', error: null }, saved, month: '2026-11', open: true, review: { view, busy: false, error: null } };
+  const blocked: Array<[string, Partial<RegenerationInput>]> = [
+    ['unknown', { sessions: { status: 'loading', error: null }, saved: null }],
+    ['unknown', { sessions: { status: 'error', error: '讀取失敗' }, saved: null }],
+    ['closed', { open: false }],
+    ['loading', { review: { view: null, busy: true, error: null } }],
+    ['loading', { review: { view, busy: true, error: null } }],
+    ['loading', { review: { view: { ...view, monthKey: '2026-10' }, busy: false, error: null } }],
+    ['failed', { review: { view: null, busy: false, error: '讀取失敗' } }],
+    ['failed', { review: { view, busy: false, error: '讀取失敗' } }],
+    ['failed', { review: { view: { monthKey: '2026-11', facts: {} as never }, busy: false, error: null } }],
+  ];
+  for (const [status, change] of blocked) {
+    const gate = regenerationGate({ ...base, ...change });
+    assert.equal(gate.status, status);
+    assert.deepEqual([canStartGeneration(gate, false), canStartGeneration(gate, true)], [false, false], status);
+  }
+  const ready = regenerationGate(base);
+  assert.deepEqual([ready.status, canStartGeneration(ready, false), canStartGeneration(ready, true)], ['ready', false, true]);
+  const first = regenerationGate({ ...base, saved: null });
+  assert.deepEqual([first.status, canStartGeneration(first, false)], ['first', true]);
 });

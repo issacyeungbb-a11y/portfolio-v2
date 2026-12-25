@@ -1,6 +1,7 @@
 node_modules/
 dist/
 dist-report-preview/
+dist-analysis-page-check/
 .env
 .env.local
 .env.*.local

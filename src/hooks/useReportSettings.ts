@@ -6,6 +6,7 @@ import type { ReportSettingsChange, ReportSettingsView } from '../types/reportV2
 export function useReportSettings(month: string, enabled: boolean) {
   const [view, setView] = useState<ReportSettingsView | null>(null);
   const [busy, setBusy] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async (isActive: () => boolean = () => true) => {
@@ -31,6 +32,7 @@ export function useReportSettings(month: string, enabled: boolean) {
 
   const change = useCallback(async (next: ReportSettingsChange) => {
     if (!view) return;
+    setSaving(true);
     setBusy(true);
     setError(null);
     try {
@@ -40,9 +42,10 @@ export function useReportSettings(month: string, enabled: boolean) {
     } catch (nextError) {
       setError(nextError instanceof Error ? nextError.message : '未能儲存設定。');
     } finally {
+      setSaving(false);
       setBusy(false);
     }
   }, [month, view]);
 
-  return { view, busy, error, reload: () => void load(), change: (next: ReportSettingsChange) => void change(next) };
+  return { view, busy, saving, error, reload: () => void load(), change: (next: ReportSettingsChange) => void change(next) };
 }

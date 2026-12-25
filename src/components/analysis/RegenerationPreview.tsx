@@ -8,15 +8,24 @@ interface RegenerationPreviewProps {
   busy: boolean;
   onConfirm: () => void;
   onCancel: () => void;
+  /** 重新讀取最新資料並再計算差異；不會觸發生成。 */
+  onRetry?: () => void;
 }
 
 /** 重新生成之前先列出數字差異；確認後另存新版本，舊版保留。 */
-export function RegenerationPreview({ label, changes, error, busy, onConfirm, onCancel }: RegenerationPreviewProps) {
+export function RegenerationPreview({ label, changes, error, busy, onConfirm, onCancel, onRetry }: RegenerationPreviewProps) {
+  // 必須已成功列出差異，才可確認。
+  const ready = !busy && !error && changes !== null;
   const total = changes ? changes.lines.length + changes.omitted : 0;
   return (
     <section className="card report-v2-regenerate" aria-labelledby="regenerate-title" data-testid="regeneration-preview">
       <h2 id="regenerate-title">重新生成{label}月報：差異預覽</h2>
-      {error ? <p className="status-message status-message-error" role="alert">{error}</p>
+      {error ? (
+        <div role="alert">
+          <p className="status-message status-message-error">未能列出差異：{error}</p>
+          <p className="table-hint">未能核對差異之前不可生成新版本。現有月報沒有改動。</p>
+        </div>
+      )
         : !changes ? <p className="status-message" role="status">正在按最新資料計算差異……</p> : (
           <>
             <p role="status">{total ? `按最新資料重算，與已保存的第 ${changes.previousRevision} 版有 ${total} 項差異。` : `按最新資料重算，與已保存的第 ${changes.previousRevision} 版沒有數字差異。`}原因：{changes.reasons.join('；')}。</p>
@@ -33,8 +42,9 @@ export function RegenerationPreview({ label, changes, error, busy, onConfirm, on
         )}
       <p className="table-hint">金額以港元列示。宏觀證據、研究、跟進項目及正文須在生成時才更新，不包括在上列比較。確認後會另存新版本，現有版本保留不變。</p>
       <div className="analysis-report-actions">
+        {error && onRetry ? <button className="button button-secondary" type="button" onClick={onRetry} disabled={busy}>重新讀取差異</button> : null}
         <button className="button button-secondary" type="button" onClick={onCancel}>取消</button>
-        <button className="button button-primary" type="button" onClick={onConfirm} disabled={busy || (!changes && !error)}>確認並另存新版本</button>
+        <button className="button button-primary" type="button" onClick={() => { if (ready) onConfirm(); }} disabled={!ready}>確認並另存新版本</button>
       </div>
     </section>
   );

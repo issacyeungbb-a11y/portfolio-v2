@@ -629,6 +629,27 @@ async function reading() {
   assert.equal(await page.locator('[data-tile="flow"] dd strong').innerText(), original);
   pass(`版本差異：先列差異（淨入金 ${original} → ${renewed}），取消不作改動；確認後另存第2版，第1版數字不變`);
 
+  // 差異讀取失敗：不可確認，重試後恢復。
+  await tab(page, '月報畫面');
+  await tab(page, '重新生成預覽');
+  const failure = page.getByRole('checkbox', { name: /模擬差異讀取失敗/ });
+  await failure.check();
+  await regenerate.click();
+  const confirm = preview.getByRole('button', { name: '確認並另存新版本' });
+  await preview.getByRole('alert').waitFor();
+  assert.deepEqual([await confirm.isDisabled(), await rows.count()], [true, 1]);
+  await preview.getByRole('button', { name: '重新讀取差異' }).click();
+  assert.equal(await confirm.isDisabled(), true, '仍然失敗時不可確認');
+  if (shots) await page.screenshot({ path: `${shots}/1440-regenerate-failed.png`, fullPage: true });
+  await failure.uncheck();
+  assert.equal(await confirm.isDisabled(), true, '未重新讀取前不可確認');
+  await preview.getByRole('button', { name: '重新讀取差異' }).click();
+  await preview.locator('tbody tr').first().waitFor();
+  assert.deepEqual([await confirm.isDisabled(), await preview.getByRole('alert').count(), await rows.count()], [false, 0, 1]);
+  await confirm.click();
+  assert.equal(await rows.count(), 2);
+  pass('差異讀取失敗：確認按鈕停用並提供重試；重試成功後才可另存新版本');
+
   // 季報。
   await tab(page, '季報幣別修正');
   const value = page.locator('.report-holdings-table tbody tr td:nth-child(5) strong');

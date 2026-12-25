@@ -8,7 +8,7 @@ import { ReportSettingsPanel } from '../../src/components/analysis/ReportSetting
 import { MonthlyReportPanel } from '../../src/components/analysis/MonthlyReportPanel';
 import { MonthlyReportV2Details, MonthlyReportV2Summary } from '../../src/components/analysis/MonthlyReportV2View';
 import { RegenerationPreview } from '../../src/components/analysis/RegenerationPreview';
-import { previewChanges } from '../../src/lib/reportV2/revisionDiff.js';
+import { canStartGeneration, regenerationGate } from '../../src/lib/reportV2/regeneration.js';
 import { QuarterlyReportPanel } from '../../src/components/analysis/QuarterlyReportPanel';
 import { CurrencyToggle } from '../../src/components/ui/CurrencyToggle';
 import type { FlowReviewChange } from '../../src/hooks/useMonthlyFlowReview';
@@ -99,11 +99,16 @@ function Reports({ currency }: { currency: DisplayCurrency }) {
 /** 重新生成示範：補錄遲到入金後，先列差異，確認後才另存第 2 版。 */
 function Regenerate({ currency }: { currency: DisplayCurrency }) {
   const [stage, setStage] = useState<'saved' | 'preview' | 'done'>('saved');
-  const { first, late, changes } = useMemo(() => {
+  const [simulateFailure, setSimulateFailure] = useState(false);
+  const [review, setReview] = useState<{ error: string | null }>({ error: null });
+  const { first, late, saved, current } = useMemo(() => {
     const [original, , , , revised] = phase4Demos();
     const session = (demo: typeof original, revision: number, text: string) => label(text)(v2Session(`regenerate-${revision}`, demo.input, revision, '', demo.facts));
-    return { first: session(original, 1, '原有版本'), late: session(revised, 2, '補錄入金後'), changes: previewChanges('regenerate-1', { ...original.facts, revision: 1 }, buildMonthlyFactsV2(revised.input)) };
+    return { first: session(original, 1, '原有版本'), late: session(revised, 2, '補錄入金後'), saved: { id: 'regenerate-1', facts: { ...original.facts, revision: 1 } }, current: buildMonthlyFactsV2(revised.input) };
   }, []);
+  const read = () => setReview({ error: simulateFailure ? '模擬：未能讀取最新資料。' : null });
+  // 與分析頁共用同一把關。
+  const gate = regenerationGate({ sessions: { status: 'ready', error: null }, saved, month: current.period.monthKey, open: stage === 'preview', review: { view: review.error ? null : { monthKey: current.period.monthKey, facts: current }, busy: false, error: review.error } });
   const sessions = stage === 'done' ? [late, first] : [first];
   const [selected, setSelected] = useState(first.id);
   return (
@@ -112,9 +117,11 @@ function Regenerate({ currency }: { currency: DisplayCurrency }) {
         <h2>重新生成月報</h2>
         <p className="table-hint">示範情況：第 1 版保存後，補錄了 11 月 25 日一筆 3,000 港元入金。</p>
         {stage === 'done' ? <p className="status-message" role="status">已另存第 2 版，第 1 版仍保留，可在歷史月報查閱。</p> : null}
-        <button className="button button-primary" type="button" disabled={stage !== 'saved'} onClick={() => setStage('preview')}>重新生成（先看差異）</button>
+        <button className="button button-primary" type="button" disabled={stage !== 'saved'} onClick={() => { read(); setStage('preview'); }}>重新生成（先看差異）</button>
+        <label><input type="checkbox" checked={simulateFailure} disabled={stage === 'done'} onChange={(event) => setSimulateFailure(event.target.checked)} /> 模擬差異讀取失敗（取消勾選後按「重新讀取差異」即恢復）</label>
       </section>
-      {stage === 'preview' ? <RegenerationPreview label={first.reportFactsPayload!.v2!.period.label} changes={changes} error={null} busy={false} onCancel={() => setStage('saved')} onConfirm={() => { setStage('done'); setSelected(late.id); }} /> : null}
+      {stage === 'preview' ? <RegenerationPreview label={first.reportFactsPayload!.v2!.period.label} changes={gate.status === 'ready' ? gate.changes : null} error={gate.status === 'failed' ? gate.error : null} busy={false}
+        onRetry={read} onCancel={() => setStage('saved')} onConfirm={() => { if (!canStartGeneration(gate, true)) return; setStage('done'); setSelected(late.id); }} /> : null}
       <MonthlyReportPanel reportV2Enabled monthlyAnalysisSessions={sessions} selectedMonthlyAnalysisId={selected} displayCurrency={currency} canGenerateCurrentMonthAnalysis deletingMonthlyAnalysisId={null}
         onDeleteMonthlyAnalysisReport={nothing} onSelectedMonthlyAnalysisIdChange={setSelected} onCopyReport={nothing} formatGeneratedAt={formatTime} getAnalysisModelLabel={(model) => model} />
     </>

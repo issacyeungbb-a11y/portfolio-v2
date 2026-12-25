@@ -22,6 +22,7 @@ export function useAnalysisSessions() {
     entries: [],
     error: null,
   });
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     setState((current) => ({
@@ -48,7 +49,7 @@ export function useAnalysisSessions() {
     );
 
     return unsubscribe;
-  }, []);
+  }, [attempt]);
 
   async function addAnalysisSession(
     entry: Omit<AnalysisSession, 'id' | 'updatedAt' | 'createdAt'>,
@@ -80,6 +81,8 @@ export function useAnalysisSessions() {
 
   return {
     ...state,
+    /** 讀取失敗後，監聽已被中止，須重新訂閱。 */
+    retry: () => setAttempt((current) => current + 1),
     addAnalysisSession,
     removeAnalysisSession,
   };

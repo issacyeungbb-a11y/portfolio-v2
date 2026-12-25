@@ -32,7 +32,7 @@ import { useReportSettings } from '../hooks/useReportSettings';
 import { ReportSettingsPanel } from '../components/analysis/ReportSettingsPanel';
 import { MonthlyFlowReviewPanel } from '../components/analysis/MonthlyFlowReviewPanel';
 import { RegenerationPreview } from '../components/analysis/RegenerationPreview';
-import { previewChanges } from '../lib/reportV2/revisionDiff.js';
+import { canStartGeneration, regenerationGate } from '../lib/reportV2/regeneration.js';
 import { buildMonthlyCopyText } from '../lib/portfolio/monthlyReportCopy';
 import { REPORT_V2_UI_ENABLED } from '../lib/reportV2Flag';
 import {
@@ -298,7 +298,9 @@ export function AnalysisPage() {
 
   const {
     entries: analysisSessions,
+    status: analysisSessionsStatus,
     error: analysisSessionsError,
+    retry: retryAnalysisSessions,
     removeAnalysisSession,
   } = useAnalysisSessions();
   const {
@@ -360,9 +362,15 @@ export function AnalysisPage() {
       .reduce<AnalysisSession | null>((latest, session) => (latest && (latest.reportFactsPayload!.v2!.revision ?? 0) >= (session.reportFactsPayload!.v2!.revision ?? 0) ? latest : session), null),
     [monthlyAnalysisSessions, selectedReportMonth],
   );
-  const regenerationChanges = useMemo(
-    () => (isRegenerationOpen && savedReport && flowReview.view?.monthKey === selectedReportMonth ? previewChanges(savedReport.id, savedReport.reportFactsPayload!.v2!, flowReview.view.facts) : null),
-    [isRegenerationOpen, savedReport, flowReview.view, selectedReportMonth],
+  /** 按鈕及生成入口共用同一把關結果。 */
+  const regeneration = useMemo(
+    () => regenerationGate({
+      sessions: { status: analysisSessionsStatus, error: analysisSessionsError },
+      saved: savedReport ? { id: savedReport.id, facts: savedReport.reportFactsPayload!.v2! } : null,
+      month: selectedReportMonth, open: isRegenerationOpen,
+      review: { view: flowReview.view, busy: flowReview.busy, error: flowReview.error },
+    }),
+    [analysisSessionsStatus, analysisSessionsError, savedReport, selectedReportMonth, isRegenerationOpen, flowReview.view, flowReview.busy, flowReview.error],
   );
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const reportSettings = useReportSettings(selectedReportMonth, REPORT_V2_UI_ENABLED && isSettingsOpen);
@@ -508,11 +516,15 @@ export function AnalysisPage() {
   }
 
   async function handleGenerateMonthlyAnalysisReport(confirmed = false) {
-    if (REPORT_V2_UI_ENABLED && savedReport && !confirmed) {
-      // 流水核對已開啟時重新讀取，確保設定改動亦反映於差異。
-      if (isFlowReviewOpen) flowReview.reload();
-      setIsRegenerationOpen(true);
-      return;
+    if (REPORT_V2_UI_ENABLED) {
+      if (generatingPeriodicReport !== null || reportSettings.saving || regeneration.status === 'unknown') return;
+      if (regeneration.status !== 'first' && !confirmed) {
+        // 流水核對或差異已開啟時重新讀取，確保設定改動亦反映於差異。
+        if (isFlowReviewOpen || isRegenerationOpen) flowReview.reload();
+        setIsRegenerationOpen(true);
+        return;
+      }
+      if (!canStartGeneration(regeneration, confirmed)) return;
     }
     setIsRegenerationOpen(false);
     setAnalysisError(null);
@@ -692,7 +704,7 @@ export function AnalysisPage() {
               className="button button-primary"
               type="button"
               onClick={() => void handleGenerateMonthlyAnalysisReport()}
-              disabled={generatingPeriodicReport !== null}
+              disabled={generatingPeriodicReport !== null || (REPORT_V2_UI_ENABLED && (regeneration.status === 'unknown' || reportSettings.saving))}
             >
               {generatingPeriodicReport === 'monthly'
                 ? '生成中...'
@@ -738,15 +750,23 @@ export function AnalysisPage() {
       ) : null}
       {isEmpty && isMonthlyTab ? <p className="status-message">尚未有可分析資產</p> : null}
 
+      {REPORT_V2_UI_ENABLED && isMonthlyTab && regeneration.status === 'unknown' ? (
+        <div className="report-v2-gate" role="status">
+          <p className="status-message">{regeneration.error ? '未能讀取已保存的月報，無法確定有沒有舊版，暫不可生成。' : '正在讀取已保存的月報……'}</p>
+          {regeneration.error ? <button className="button button-secondary" type="button" onClick={retryAnalysisSessions}>重新讀取已保存月報</button> : null}
+        </div>
+      ) : null}
       {REPORT_V2_UI_ENABLED && isMonthlyTab && isRegenerationOpen && savedReport ? (
-        <RegenerationPreview label={savedReport.reportFactsPayload!.v2!.period.label} changes={regenerationChanges} error={flowReview.error} busy={generatingPeriodicReport !== null || flowReview.busy}
-          onCancel={() => setIsRegenerationOpen(false)} onConfirm={() => void handleGenerateMonthlyAnalysisReport(true)} />
+        <RegenerationPreview label={savedReport.reportFactsPayload!.v2!.period.label} changes={regeneration.status === 'ready' ? regeneration.changes : null}
+          error={regeneration.status === 'failed' ? regeneration.error : null} busy={generatingPeriodicReport !== null || regeneration.status === 'loading' || reportSettings.saving}
+          onRetry={flowReview.reload} onCancel={() => setIsRegenerationOpen(false)} onConfirm={() => void handleGenerateMonthlyAnalysisReport(true)} />
       ) : null}
       {REPORT_V2_UI_ENABLED && isMonthlyTab && isFlowReviewOpen ? (
         <MonthlyFlowReviewPanel view={flowReview.view} busy={flowReview.busy} error={flowReview.error} onReload={flowReview.reload} onChange={flowReview.change} />
       ) : null}
       {REPORT_V2_UI_ENABLED && isMonthlyTab && isSettingsOpen ? (
-        <ReportSettingsPanel view={reportSettings.view} busy={reportSettings.busy} error={reportSettings.error} onReload={reportSettings.reload} onChange={reportSettings.change} />
+        <ReportSettingsPanel view={reportSettings.view} busy={reportSettings.busy} error={reportSettings.error} onReload={reportSettings.reload}
+          onChange={(next) => { setIsRegenerationOpen(false); reportSettings.change(next); }} />
       ) : null}
 
       <div id="stored-reports">

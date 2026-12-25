@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { callPortfolioFunction } from '../lib/api/vercelFunctions';
 import type { FlowAnnotation, MonthlyFlowReviewView } from '../types/reportV2';
 
@@ -13,7 +13,12 @@ export function useMonthlyFlowReview(month: string, enabled: boolean) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const load = useCallback(async (isActive: () => boolean = () => true) => {
+  /** 只採用最後一次要求的結果，較早的回應遲到亦不可覆蓋。 */
+  const latest = useRef(0);
+
+  const load = useCallback(async () => {
+    const request = ++latest.current;
+    const isActive = () => latest.current === request;
     setBusy(true);
     setError(null);
     try {
@@ -28,25 +33,28 @@ export function useMonthlyFlowReview(month: string, enabled: boolean) {
 
   useEffect(() => {
     setView(null);
+    setError(null);
+    setBusy(false);
     if (!enabled) return;
-    let active = true;
-    void load(() => active);
-    return () => { active = false; };
+    void load();
+    return () => { latest.current += 1; };
   }, [enabled, load]);
 
   const change = useCallback(async (next: FlowReviewChange) => {
     if (!view) return;
+    const request = ++latest.current;
+    const isActive = () => latest.current === request;
     setBusy(true);
     setError(null);
     try {
       const payload = await callPortfolioFunction('manual-monthly-analysis', {
         reportVersion: 2, month, expectedVersion: view.review.version, ...next,
       }) as { view: MonthlyFlowReviewView };
-      setView(payload.view);
+      if (isActive()) setView(payload.view);
     } catch (nextError) {
-      setError(nextError instanceof Error ? nextError.message : '未能儲存核對紀錄。');
+      if (isActive()) setError(nextError instanceof Error ? nextError.message : '未能儲存核對紀錄。');
     } finally {
-      setBusy(false);
+      if (isActive()) setBusy(false);
     }
   }, [month, view]);
 
