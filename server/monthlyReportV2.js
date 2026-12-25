@@ -8,7 +8,9 @@ import { buildMonthPeriod, DAY_MS, hongKongDate, hongKongMidnight, parseInstant,
 import { policyAnchorMs } from "../src/lib/reportV2/benchmarks.js";
 import { TRACKING_DAYS, TRACKING_LOOKBACK_DAYS } from "../src/lib/reportV2/decisions.js";
 import { readMarketData } from "./reportV2MarketData.js";
-import { readDecisionSettings, readPolicySettings, updateReportSettings } from "./reportV2Settings.js";
+import { classifyAiLayers, readAiOverrides, readDecisionSettings, readPolicySettings, readRiskSettings, updateReportSettings } from "./reportV2Settings.js";
+import { themeFinder } from "../src/lib/reportV2/exposure.js";
+import { riskInstruments, selectRiskSettings } from "../src/lib/reportV2/risk.js";
 import { instant, numeric, parseMonth, reportPortfolioRef, ReportV2Error, rows, text } from "./reportV2Shared.js";
 import { CRYPTO_CENTRE, cryptoEventId, cryptoRecords, FUNDING_PREFIX, toPositionCreated, toTradeInput } from "./reportV2Trades.js";
 const ENDPOINT_TOLERANCE_DAYS = 5;
@@ -151,13 +153,15 @@ async function loadMonthlyFactsInput(monthKey, dependencies = {}) {
   const from = shiftDate(period.startDate, -ENDPOINT_TOLERANCE_DAYS);
   const to = shiftDate(period.nextStartDate, ENDPOINT_TOLERANCE_DAYS);
   const tradesFrom = shiftDate(period.startDate, -TRACKING_LOOKBACK_DAYS);
-  const [snapshotQuery, ledgerQuery, movementQuery, tradeQuery, policySettings, decisionSettings, market, review, previousReview, nextReview] = await Promise.all([
+  const [snapshotQuery, ledgerQuery, movementQuery, tradeQuery, policySettings, decisionSettings, riskSettings, aiOverrides, market, review, previousReview, nextReview] = await Promise.all([
     portfolio.collection("portfolioSnapshots").where("date", ">=", from).where("date", "<=", to).get(),
     portfolio.collection("accountCashFlows").get(),
     portfolio.collection("cryptoMovements").where("date", ">=", tradesFrom).where("date", "<=", to).get(),
     portfolio.collection("assetTransactions").where("date", ">=", tradesFrom).where("date", "<=", to).get(),
     readPolicySettings(db),
     readDecisionSettings(db),
+    readRiskSettings(db),
+    readAiOverrides(db),
     readMarketData(monthKey, db),
     dependencies.review ? Promise.resolve(dependencies.review) : readMonthlyReview(monthKey, { db }),
     readMonthlyReview(shiftMonth(monthKey, -1), { db }),
@@ -216,6 +220,7 @@ async function loadMonthlyFactsInput(monthKey, dependencies = {}) {
     return held?.price ? [{ ticker: trade.ticker, assetType: "crypto", currency: "USD", date, price: held.price, asOf: held.priceAsOf ?? null, source: "\u7576\u65E5\u5FEB\u7167" }] : [];
   });
   const priceHistory = [...new Map(cryptoPrices.map((point) => [`${point.ticker}|${point.date}`, point])).values(), ...market.priceHistory ?? []];
+  const selectedRisk = selectRiskSettings(riskSettings, closingInput, closingMs, period.lastDate);
   const input = {
     monthKey,
     generatedAt: new Date(now).toISOString(),
@@ -234,6 +239,7 @@ async function loadMonthlyFactsInput(monthKey, dependencies = {}) {
     ...market.benchmarkSeries ? { benchmarkSeries: market.benchmarkSeries } : {},
     ...policySettings.policies.length ? { policies: policySettings.policies } : {},
     ...decisionSettings.switchLinks.length ? { switchLinks: decisionSettings.switchLinks } : {},
+    risk: { ...selectedRisk, aiLayers: classifyAiLayers(riskInstruments(selectedRisk, closingInput), aiOverrides) },
     ...decisionSettings.rationales.length ? { rationales: decisionSettings.rationales } : {}
   };
   const marketNeeds = openingMs === null || closingMs === null ? null : {
@@ -300,14 +306,21 @@ async function getMonthlyFlowReviewView(month, dependencies = {}) {
     reportOutdated: latest !== void 0 && latest.inputDigest !== facts.inputs.inputDigest
   };
 }
+const riskHoldings = (closing) => [...new Map((closing?.holdings ?? []).map((holding) => [
+  `${holding.assetType}|${holding.ticker}|${holding.currency}|${holding.assetType === "cash" ? holding.name : ""}`,
+  { ticker: holding.ticker, name: holding.name, assetType: holding.assetType, currency: holding.currency }
+])).values()];
 async function getReportSettingsView(month, dependencies = {}) {
   const db = dependencies.db ?? getFirebaseAdminDb();
   const monthKey = parseMonth(month, (dependencies.now ?? Date.now)());
-  const [{ input }, policy, decisions] = await Promise.all([loadMonthlyFactsInput(monthKey, dependencies), readPolicySettings(db), readDecisionSettings(db)]);
+  const [{ input }, policy, decisions, risk] = await Promise.all([loadMonthlyFactsInput(monthKey, dependencies), readPolicySettings(db), readDecisionSettings(db), readRiskSettings(db)]);
+  const themesOf = themeFinder(input.risk);
   return {
     monthKey,
     policy,
     decisions,
+    risk,
+    instruments: riskHoldings(input.closing).map((entry) => ({ ...entry, ...themesOf(entry) })),
     trades: input.trades.map(({ id, side, date, ticker, name, quantity, price, currency }) => ({ id, side, date, ticker, ...name ? { name } : {}, quantity, price, currency })).sort((left, right) => (right.date ?? "").localeCompare(left.date ?? "") || left.id.localeCompare(right.id))
   };
 }

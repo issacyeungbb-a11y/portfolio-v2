@@ -77,6 +77,7 @@
 
 - 全部關閉（現況）：`REPORT_V2_ENABLED`、`VITE_REPORT_V2`、`REPORT_V2_MARKET_DATA` 不設定。
 - 只停用市場數據：移除 `REPORT_V2_MARKET_DATA`。已保存的數據仍可重現舊月報。
+- 停用第三階段：見[第三階段說明](./phase-3.md)。
 - 完全回退至第一階段：還原至提交 `a447f5f`。第二階段新增的設定文件不影響舊程式。
 
 ## 測試命令

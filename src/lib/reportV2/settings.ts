@@ -2,18 +2,12 @@ import { policyProblem } from './benchmarks.js';
 import { parseDecimal, toText } from './decimal.js';
 import { hongKongDate, hongKongMidnight } from './period.js';
 import { describeReason } from './present.js';
+import { RISK_ACTIONS, type RiskSettingsChange } from './riskSettings.js';
+import { SettingsError } from './settingsError.js';
 import type { PolicyPortfolio, TradeInput, TradeRationale } from '../../types/reportV2Phase2';
 import type { DecisionSettings, PolicySettings } from '../../types/reportV2Settings';
 
-/** 使用者的設定內容不符規則；訊息可直接顯示。 */
-export class SettingsError extends Error {
-  status: number;
-  constructor(message: string, status = 400) {
-    super(message);
-    this.name = 'SettingsError';
-    this.status = status;
-  }
-}
+export { SettingsError };
 const list = <T>(value: unknown) => (Array.isArray(value) ? value as T[] : []);
 const sentence = (value: unknown, label: string, required: boolean): string | undefined => {
   if (value === undefined || value === null || value === '') { if (required) throw new SettingsError(`請填寫${label}。`); return undefined; }
@@ -50,8 +44,9 @@ export type SettingsChange =
   | { action: 'plan-add'; ticker: unknown; side: unknown; reason: unknown; invalidation?: unknown }
   | { action: 'rationale-set'; tradeId: unknown; planId?: unknown; reason?: unknown; invalidation?: unknown }
   | { action: 'switch-link'; sellTradeIds: unknown; buyTradeIds: unknown }
-  | { action: 'switch-unlink'; linkId: unknown };
-export const SETTINGS_ACTIONS = ['policy-add', 'plan-add', 'rationale-set', 'switch-link', 'switch-unlink'];
+  | { action: 'switch-unlink'; linkId: unknown }
+  | RiskSettingsChange;
+export const SETTINGS_ACTIONS = ['policy-add', 'plan-add', 'rationale-set', 'switch-link', 'switch-unlink', ...RISK_ACTIONS];
 
 export function addPolicy(current: PolicySettings, value: unknown, now: number): PolicySettings {
   return { version: current.version + 1, policies: [...current.policies, parsePolicy(value, (current.policies.at(-1)?.version ?? 0) + 1, now)] };

@@ -1,8 +1,12 @@
 import { getFirebaseAdminDb } from "./firebaseAdmin.js";
 import { numeric, reportPortfolioRef, ReportV2Error } from "./reportV2Shared.js";
+import { classifyAiHolding, sanitizeOverrides } from "./aiCycleCore.js";
+import { RISK_ACTIONS, changeRiskSettings } from "../src/lib/reportV2/riskSettings.js";
+import { EMPTY_RISK_SETTINGS } from "../src/lib/reportV2/risk.js";
 import { addPolicy, changeDecisions, SettingsError } from "../src/lib/reportV2/settings.js";
 const POLICY = "report-v2-policy";
 const DECISIONS = "report-v2-decisions";
+const RISK = "report-v2-risk";
 const settingsRef = (db, id) => reportPortfolioRef(db).collection("analysisSettings").doc(id);
 const list = (value) => Array.isArray(value) ? value : [];
 async function readPolicySettings(db) {
@@ -13,6 +17,18 @@ async function readDecisionSettings(db) {
   const data = (await settingsRef(db, DECISIONS).get()).data();
   return { version: numeric(data?.version) ?? 0, plans: list(data?.plans), switchLinks: list(data?.switchLinks), rationales: list(data?.rationales) };
 }
+async function readRiskSettings(db) {
+  const data = (await settingsRef(db, RISK).get()).data();
+  const stored = Object.fromEntries(Object.keys(EMPTY_RISK_SETTINGS).map((key) => [key, list(data?.[key])]));
+  return { ...stored, version: numeric(data?.version) ?? 0 };
+}
+async function readAiOverrides(db) {
+  return sanitizeOverrides((await reportPortfolioRef(db).collection("aiCycle").doc("settings").get()).data()?.overrides);
+}
+const classifyAiLayers = (instruments, overrides) => instruments.flatMap((entry) => {
+  const { layer, classifiedBy } = classifyAiHolding(entry.ticker, overrides, entry.currency, entry.assetType);
+  return classifiedBy === "unclassified" ? [] : [{ ...entry, layer, by: classifiedBy }];
+});
 async function save(db, id, expected, next, at, detail) {
   const ref = settingsRef(db, id);
   const saved = await db.runTransaction(async (transaction) => {
@@ -28,6 +44,12 @@ async function updateReportSettings(change, expectedVersion, trades, dependencie
   const now = (dependencies.now ?? Date.now)();
   const at = new Date(now).toISOString();
   try {
+    if (RISK_ACTIONS.includes(change.action)) {
+      const current2 = await readRiskSettings(db);
+      if (expectedVersion !== current2.version) throw new ReportV2Error("\u8A2D\u5B9A\u5DF2\u88AB\u66F4\u65B0\uFF0C\u8ACB\u91CD\u65B0\u6574\u7406\u5F8C\u518D\u8A66\u3002", 409);
+      await save(db, RISK, current2.version, changeRiskSettings(current2, change, now), at, { action: change.action });
+      return;
+    }
     const [id, current] = change.action === "policy-add" ? [POLICY, await readPolicySettings(db)] : [DECISIONS, await readDecisionSettings(db)];
     if (expectedVersion !== current.version) throw new ReportV2Error("\u8A2D\u5B9A\u5DF2\u88AB\u66F4\u65B0\uFF0C\u8ACB\u91CD\u65B0\u6574\u7406\u5F8C\u518D\u8A66\u3002", 409);
     const next = change.action === "policy-add" ? addPolicy(current, change.policy, now) : changeDecisions(current, change, trades, now);
@@ -37,7 +59,10 @@ async function updateReportSettings(change, expectedVersion, trades, dependencie
   }
 }
 export {
+  classifyAiLayers,
+  readAiOverrides,
   readDecisionSettings,
   readPolicySettings,
+  readRiskSettings,
   updateReportSettings
 };

@@ -24,6 +24,7 @@ import type { AnalysisSession, DisplayCurrency } from '../../src/types/portfolio
 import type { FlowAnnotation, FlowReviewHistoryEntry, MonthlyFactsInput, MonthlyFlowReview, ReportFactsV2 } from '../../src/types/reportV2';
 import { caseA, caseAMorning, caseAUnverified, caseB, incompleteScenario, listed, normalScenario, reviewScenario, transitScenario } from './scenarios';
 import { alignedDecisionScenario, attributionScenario, caseC, caseD, decisionScenario } from './phase2Scenarios';
+import { debtOnlyScenario, overlapScenario, riskScenario, stressScenario } from './phase3Scenarios';
 import { applySettingsChange, demoSettingsView } from './settingsDemo';
 import { demoTrades, demoTradesWithoutTime, midnightDemo } from './midnightScenario';
 import { legacySession, quarterlyReport, v2Session } from './sessions';
@@ -32,7 +33,7 @@ type Tab = 'reports' | 'review' | 'settings' | 'quarterly' | 'privacy' | 'midnig
 const tabs: Array<{ value: Tab; label: string }> = [
   { value: 'reports', label: '月報畫面' },
   { value: 'review', label: '流水核對示範' },
-  { value: 'settings', label: '基準及交易設定' },
+  { value: 'settings', label: '基準、交易及風險設定' },
   { value: 'quarterly', label: '季報幣別修正' },
   { value: 'privacy', label: '外部搜尋私隱' },
   { value: 'midnight', label: '零時估值模擬' },
@@ -55,6 +56,10 @@ const initialSessions: AnalysisSession[] = [
   label('歸因、基準及交易檢討')(v2Session('decisions', decisionScenario(), 1)),
   label('比較基準（收市日一致）')(v2Session('decisions-aligned', alignedDecisionScenario(), 2)),
   label('有歸因但缺基準數據')(v2Session('no-benchmark', attributionScenario(), 1)),
+  label('穿透風險綜合示範')(v2Session('risk', riskScenario(), 1)),
+  label('驗收16 主題重疊')(v2Session('case-16', overlapScenario(), 2)),
+  label('驗收17 壓力測試')(v2Session('case-17', stressScenario(), 3)),
+  label('驗收18 只有借款')(v2Session('case-18', debtOnlyScenario(), 4)),
   label('舊版月報')(legacySession('legacy', normalScenario())),
 ];
 
@@ -148,7 +153,7 @@ function Settings({ currency }: { currency: DisplayCurrency }) {
   const [view, setView] = useState(demoSettingsView);
   const [error, setError] = useState<string | null>(null);
   const facts = useMemo(() => buildMonthlyFactsV2({
-    ...decisionScenario(), policies: view.policy.policies, switchLinks: view.decisions.switchLinks, rationales: view.decisions.rationales,
+    ...decisionScenario(), policies: view.policy.policies, switchLinks: view.decisions.switchLinks, rationales: view.decisions.rationales, risk: { ...view.risk, aiLayers: [] },
   }), [view]);
   return (
     <>
@@ -157,7 +162,7 @@ function Settings({ currency }: { currency: DisplayCurrency }) {
         catch (reason) { setError(reason instanceof Error ? reason.message : '設定無效。'); }
       }} />
       <section className="card"><h2>模擬月報的即時結果</h2>
-        <p className="table-hint">新政策由今日或之後才生效，因此不會改變這份 2026 年 11 月的模擬月報。</p>
+        <p className="table-hint">新政策、警戒線及防守政策由今日或之後才生效，因此不會改變這份 2026 年 11 月的模擬月報；主題分類、基金成分及情境會即時反映。</p>
         <MonthlyReportV2Summary facts={facts} displayCurrency={currency} /><MonthlyReportV2Details facts={facts} displayCurrency={currency} />
       </section>
     </>
@@ -271,7 +276,7 @@ function Quarterly({ currency }: { currency: DisplayCurrency }) {
   );
 }
 
-const templates = { 個案丙: caseC, 個案丁: caseD, 交易檢討: decisionScenario, 個案甲: caseAUnverified, 個案乙: () => ({ ...caseB(), confirmations: [] }), 資料齊全: () => ({ ...normalScenario(), confirmations: [] }), 轉帳途中: transitScenario, 資料不全: incompleteScenario };
+const templates = { 風險綜合: riskScenario, 驗收16: overlapScenario, 驗收17: stressScenario, 驗收18: debtOnlyScenario, 個案丙: caseC, 個案丁: caseD, 交易檢討: decisionScenario, 個案甲: caseAUnverified, 個案乙: () => ({ ...caseB(), confirmations: [] }), 資料齊全: () => ({ ...normalScenario(), confirmations: [] }), 轉帳途中: transitScenario, 資料不全: incompleteScenario };
 
 function Custom({ currency }: { currency: DisplayCurrency }) {
   const [text, setText] = useState(() => JSON.stringify(caseAUnverified(), null, 2));
@@ -323,7 +328,7 @@ function App() {
     <main className="preview-shell">
       <header className="card">
         <h1>投資月報 2.0 模擬預覽</h1>
-        <p className="table-hint">第二階段驗收用（包含第一階段全部內容）。全部資料均為虛構；本頁沒有連接任何資料庫、排程、模型或外部服務。</p>
+        <p className="table-hint">第三階段驗收用（包含第一、二階段全部內容）。全部資料均為虛構；本頁沒有連接任何資料庫、排程、模型或外部服務。</p>
         <div className="preview-bar">
           <div className="preview-tabs" role="tablist" aria-label="預覽內容">
             {tabs.map((entry) => (

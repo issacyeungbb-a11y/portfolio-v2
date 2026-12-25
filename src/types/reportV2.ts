@@ -3,9 +3,10 @@
  * 金額、匯率及比率一律為十進位字串；null 代表未有資料，零只代表已知為零。
  */
 import type { MonthlyPhase2Input, ReportV2Attribution, ReportV2Benchmarks, ReportV2Decisions } from './reportV2Phase2';
+import type { MonthlyPhase3Input, ReportV2Risk, ReportV2Stress } from './reportV2Phase3';
 
 export type ReportV2Severity = 'blocking' | 'review' | 'info';
-export type ReportV2Area = 'period' | 'valuation' | 'fx' | 'flows' | 'performance' | 'attribution' | 'benchmark' | 'decision';
+export type ReportV2Area = 'period' | 'valuation' | 'fx' | 'flows' | 'performance' | 'attribution' | 'benchmark' | 'decision' | 'risk';
 
 export interface ReportV2Issue {
   code: string;
@@ -170,8 +171,8 @@ export interface FlowReviewHistoryEntry {
   invalidated: InvalidatedConfirmation[];
 }
 
-/** 第二階段的輸入全部選填；沒有提供買賣紀錄時，只作第一階段計算。 */
-export interface MonthlyFactsInput extends MonthlyPhase2Input {
+/** 第二及第三階段的輸入全部選填；沒有提供時，只作較早階段的計算。 */
+export interface MonthlyFactsInput extends MonthlyPhase2Input, MonthlyPhase3Input {
   monthKey: string;
   generatedAt: string;
   opening: SnapshotInput | null;
@@ -364,8 +365,10 @@ export interface ReportFactsV2 {
   attribution: ReportV2Attribution | null;
   benchmarks: ReportV2Benchmarks | null;
   decisions?: ReportV2Decisions | null;
-  /** 第三及第四階段使用；未啟用時固定為 null。 */
-  stress: null;
+  /** 第三階段；較早版本的報告沒有 risk 欄，stress 為 null。 */
+  risk?: ReportV2Risk | null;
+  stress: ReportV2Stress | null;
+  /** 第四階段使用；現時固定為 null。 */
   evidence: null;
   actions: null;
   quality: {

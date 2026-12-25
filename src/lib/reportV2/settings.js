@@ -2,14 +2,8 @@ import { policyProblem } from "./benchmarks.js";
 import { parseDecimal, toText } from "./decimal.js";
 import { hongKongDate, hongKongMidnight } from "./period.js";
 import { describeReason } from "./present.js";
-class SettingsError extends Error {
-  status;
-  constructor(message, status = 400) {
-    super(message);
-    this.name = "SettingsError";
-    this.status = status;
-  }
-}
+import { RISK_ACTIONS } from "./riskSettings.js";
+import { SettingsError } from "./settingsError.js";
 const list = (value) => Array.isArray(value) ? value : [];
 const sentence = (value, label, required) => {
   if (value === void 0 || value === null || value === "") {
@@ -45,7 +39,7 @@ function parsePolicy(value, version, now) {
   if (hongKongMidnight(policy.effectiveFrom) < hongKongMidnight(today)) throw new SettingsError("\u751F\u6548\u65E5\u671F\u4E0D\u53EF\u65E9\u65BC\u4ECA\u65E5\uFF0C\u653F\u7B56\u4E0D\u53EF\u8FFD\u6EAF\u5957\u7528\u3002");
   return policy;
 }
-const SETTINGS_ACTIONS = ["policy-add", "plan-add", "rationale-set", "switch-link", "switch-unlink"];
+const SETTINGS_ACTIONS = ["policy-add", "plan-add", "rationale-set", "switch-link", "switch-unlink", ...RISK_ACTIONS];
 function addPolicy(current, value, now) {
   return { version: current.version + 1, policies: [...current.policies, parsePolicy(value, (current.policies.at(-1)?.version ?? 0) + 1, now)] };
 }

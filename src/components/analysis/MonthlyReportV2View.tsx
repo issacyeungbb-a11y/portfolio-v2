@@ -4,6 +4,7 @@ import {
   accountLabel, buildAssetSections, buildLimitations, buildReportSections, buildTrackingSections, formatHongKongTime, formatRatio, NOT_AVAILABLE, presentHKD, presentHolding,
   type ReportV2Section,
 } from '../../lib/reportV2/present.js';
+import { StressTrial } from './StressTrial';
 import { ReportAllocationSummaryCard } from '../portfolio/ReportAllocationSummaryCard';
 
 interface MonthlyReportV2ViewProps {
@@ -79,6 +80,7 @@ export function MonthlyReportV2Details({ facts, displayCurrency }: MonthlyReport
   return (
     <div className="report-v2-summary">
       <LineSections sections={[...buildAssetSections(facts, displayCurrency), ...buildTrackingSections(facts, displayCurrency)]} />
+      <StressTrial facts={facts} displayCurrency={displayCurrency} />
       <section className="analysis-report-section-block" data-section="holdings">
         <h3>期末資產明細</h3>
         <p className="table-hint">

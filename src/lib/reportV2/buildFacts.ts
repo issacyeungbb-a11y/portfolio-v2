@@ -10,9 +10,10 @@ import { reconcileFlows, type ResolvedFlow } from './flows.js';
 import { buildMonthPeriod, DAY_MS, hongKongMidnight, parseInstant, toHongKongIso } from './period.js';
 import { describeOffset, formatHongKongTime } from './present.js';
 import { EXACT_VALUATION_GAP_MS, investmentResult, modifiedDietz, moneyWeighted, remainingWeight, timeWeighted, type ReturnResult } from './returns.js';
+import { buildRisk } from './risk.js';
 import { valueSnapshot, type ValuationResult } from './valuation.js';
 
-export const REPORT_V2_ALGORITHM_VERSION = '2026-12-phase2-2';
+export const REPORT_V2_ALGORITHM_VERSION = '2026-12-phase3-1';
 
 /** 快照日期與月份界線相差超過一日，便不足以代表該自然月。 */
 const MONTH_PROXY_MAX_OFFSET_MS = 1.5 * DAY_MS;
@@ -177,6 +178,8 @@ export function buildMonthlyFactsV2(input: MonthlyFactsInput): ReportFactsV2 {
     portfolio: snapshotPeriod, verified: result !== null, resultReasons, attributed,
   });
   const decisions = attributed && buildDecisions(input, attributed.trades, closingMs);
+  const phase3 = input.risk ? buildRisk(input.risk, closing, period.lastDate) : null;
+  if (phase3) issues.push(...phase3.issues);
   const alignment = !opening || !closing || openingMs === null || closingMs === null ? 'unknown'
     : opening.balance.aligned && closing.balance.aligned ? 'aligned' : 'deviated';
 
@@ -197,6 +200,8 @@ export function buildMonthlyFactsV2(input: MonthlyFactsInput): ReportFactsV2 {
       inputDigest: digestOf({
         ...input,
         generatedAt: undefined,
+        // 設定版本號會因無關本月的改動而增加；只有實際採用的內容列入摘要。
+        ...(input.risk ? { risk: { ...input.risk, version: undefined } } : {}),
         cashFlows: input.cashFlows.map((record) => ({ ...record, recordedAt: undefined })),
         confirmations: (input.confirmations ?? []).filter(({ accountSource }) => flows.requiredAccounts.includes(accountSource))
           .map(({ accountSource, digest }) => `${accountSource}|${flows.confirmedAccounts.includes(accountSource) ? digest : 'invalidated'}`).sort(),
@@ -217,7 +222,8 @@ export function buildMonthlyFactsV2(input: MonthlyFactsInput): ReportFactsV2 {
       investmentResultReasons: result === null ? resultReasons : [],
       snapshotPeriod, estimatedMonth, formalMonth, moneyWeighted: money, scenario,
     },
-    attribution: attributed?.attribution ?? null, benchmarks, decisions, stress: null, evidence: null, actions: null,
+    attribution: attributed?.attribution ?? null, benchmarks, decisions,
+    risk: phase3?.risk ?? null, stress: phase3?.stress ?? null, evidence: null, actions: null,
     quality: {
       valuation: !closing ? 'unavailable' : opening?.balance.complete && closing.balance.complete ? 'ok' : 'partial',
       alignment,

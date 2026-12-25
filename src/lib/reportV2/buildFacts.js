@@ -7,8 +7,9 @@ import { reconcileFlows } from "./flows.js";
 import { buildMonthPeriod, DAY_MS, hongKongMidnight, parseInstant, toHongKongIso } from "./period.js";
 import { describeOffset, formatHongKongTime } from "./present.js";
 import { EXACT_VALUATION_GAP_MS, investmentResult, modifiedDietz, moneyWeighted, remainingWeight, timeWeighted } from "./returns.js";
+import { buildRisk } from "./risk.js";
 import { valueSnapshot } from "./valuation.js";
-const REPORT_V2_ALGORITHM_VERSION = "2026-12-phase2-2";
+const REPORT_V2_ALGORITHM_VERSION = "2026-12-phase3-1";
 const MONTH_PROXY_MAX_OFFSET_MS = 1.5 * DAY_MS;
 const LARGE_FLOW_RATIO = decimal("0.1");
 const emptyReturn = (reasons) => ({
@@ -194,6 +195,8 @@ function buildMonthlyFactsV2(input) {
     attributed
   });
   const decisions = attributed && buildDecisions(input, attributed.trades, closingMs);
+  const phase3 = input.risk ? buildRisk(input.risk, closing, period.lastDate) : null;
+  if (phase3) issues.push(...phase3.issues);
   const alignment = !opening || !closing || openingMs === null || closingMs === null ? "unknown" : opening.balance.aligned && closing.balance.aligned ? "aligned" : "deviated";
   return {
     schemaVersion: 2,
@@ -212,6 +215,8 @@ function buildMonthlyFactsV2(input) {
       inputDigest: digestOf({
         ...input,
         generatedAt: void 0,
+        // 設定版本號會因無關本月的改動而增加；只有實際採用的內容列入摘要。
+        ...input.risk ? { risk: { ...input.risk, version: void 0 } } : {},
         cashFlows: input.cashFlows.map((record) => ({ ...record, recordedAt: void 0 })),
         confirmations: (input.confirmations ?? []).filter(({ accountSource }) => flows.requiredAccounts.includes(accountSource)).map(({ accountSource, digest }) => `${accountSource}|${flows.confirmedAccounts.includes(accountSource) ? digest : "invalidated"}`).sort(),
         algorithmVersion: REPORT_V2_ALGORITHM_VERSION,
@@ -238,7 +243,8 @@ function buildMonthlyFactsV2(input) {
     attribution: attributed?.attribution ?? null,
     benchmarks,
     decisions,
-    stress: null,
+    risk: phase3?.risk ?? null,
+    stress: phase3?.stress ?? null,
     evidence: null,
     actions: null,
     quality: {

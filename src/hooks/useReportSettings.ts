@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { callPortfolioFunction } from '../lib/api/vercelFunctions';
 import type { ReportSettingsChange, ReportSettingsView } from '../types/reportV2Settings';
 
-/** 政策組合、交易理由及換倉連結。只寫入獨立設定，不會改動成交、持倉或已保存的月報。 */
+/** 政策組合、交易理由、換倉連結及風險設定。只寫入獨立設定，不會改動成交、持倉或已保存的月報。 */
 export function useReportSettings(month: string, enabled: boolean) {
   const [view, setView] = useState<ReportSettingsView | null>(null);
   const [busy, setBusy] = useState(false);
@@ -34,7 +34,7 @@ export function useReportSettings(month: string, enabled: boolean) {
     setBusy(true);
     setError(null);
     try {
-      const expectedVersion = next.action === 'policy-add' ? view.policy.version : view.decisions.version;
+      const expectedVersion = next.action === 'policy-add' ? view.policy.version : next.action.startsWith('risk-') ? view.risk.version : view.decisions.version;
       const payload = await callPortfolioFunction('manual-monthly-analysis', { reportVersion: 2, month, expectedVersion, ...next }) as { settings: ReportSettingsView };
       setView(payload.settings);
     } catch (nextError) {

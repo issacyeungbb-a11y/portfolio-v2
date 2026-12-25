@@ -55,12 +55,12 @@ await Promise.all([[390, 844], [768, 1024], [1440, 900]].map(async ([width, heig
   const page = await open(width, height);
   const views = [
     ['normal', () => selectReport(page, '資料齊全')], ['incomplete', () => selectReport(page, '資料不全')], ['legacy', () => selectReport(page, '舊版月報')],
-    ['decisions', () => selectReport(page, '歸因、基準及交易檢討')], ['review', () => tab(page, '流水核對示範')], ['settings', () => tab(page, '基準及交易設定')], ['quarterly', () => tab(page, '季報幣別修正')], ['privacy', () => tab(page, '外部搜尋私隱')], ['midnight', () => tab(page, '零時估值模擬')], ['custom', () => tab(page, '自訂驗收個案')],
+    ['decisions', () => selectReport(page, '歸因、基準及交易檢討')], ['risk', () => selectReport(page, '穿透風險綜合示範')], ['review', () => tab(page, '流水核對示範')], ['settings', () => tab(page, '基準、交易及風險設定')], ['quarterly', () => tab(page, '季報幣別修正')], ['privacy', () => tab(page, '外部搜尋私隱')], ['midnight', () => tab(page, '零時估值模擬')], ['custom', () => tab(page, '自訂驗收個案')],
   ];
   for (const [name, go] of views) {
     await go();
     assert.equal(await noOverflow(page), true, `${width} 像素「${name}」出現整頁橫向溢出`);
-    if (shots) await page.screenshot({ path: `${shots}/${width}-${name}.png`, fullPage: true });
+    if (shots) await page.screenshot({ path: `${shots}/${width}-${name}.png`, fullPage: true, timeout: 40_000 });
   }
   await page.context().close();
   pass(`${width} 像素：${views.length} 個畫面均沒有整頁橫向溢出`);
@@ -125,7 +125,7 @@ for (const [name, expected, detail] of [
 }
 pass('個案丙：原有 −100、增持 +48、合計 −52；個案丁：清倉 +98，未分配為零，清倉資產仍在明細');
 await selectReport(page, '歸因、基準及交易檢討');
-if (shots) await page.screenshot({ path: `${shots}/1440-decisions.png`, fullPage: true });
+if (shots) await page.screenshot({ path: `${shots}/1440-decisions.png`, fullPage: true, timeout: 40_000 });
 const review2 = await page.locator('.analysis-report-main-card').innerText();
 for (const pattern of [/追蹤中/, /事後補記/, /基金代理/, /換倉追蹤/, /個百分點/]) assert.match(review2, pattern);
 for (const currency of ['HKD', 'USD', 'JPY']) {
@@ -152,7 +152,7 @@ assert.match(absent, /尚未設定政策組合權重/);
 assert.doesNotMatch(absent, /個百分點/);
 pass('缺少基準數據及政策權重：不提供基準回報，亦不顯示任何差距');
 
-await tab(page, '基準及交易設定');
+await tab(page, '基準、交易及風險設定');
 const policyForm = page.locator('[data-settings="policy"]');
 const savePolicy = policyForm.getByRole('button', { name: '確認並儲存新版本' });
 await policyForm.locator('input[type="number"]').first().fill('60');
@@ -170,6 +170,76 @@ await switches.locator('li', { hasText: '2026-08-20 買入 示範港股' }).loca
 await switches.getByRole('button', { name: /^連結為一組換倉/ }).click();
 assert.equal(await page.locator('[data-section="switchReviews"]').count(), 1);
 pass('設定：權重未滿 100% 不可儲存，新政策另立版本；取消連結即不作換倉比較，重新連結後恢復');
+
+// 第三階段：驗收16至18、可調整試算及風險設定。
+await tab(page, '月報畫面');
+const noteOf = (key) => page.locator(`[data-line="${key}"] dd span`).first().innerText();
+await selectReport(page, '驗收16 主題重疊');
+assert.deepEqual([await line(page, 'theme-ai'), await line(page, 'theme-semiconductor'), await line(page, 'overlap-ai-semiconductor')], [money('40.00'), money('35.00'), money('60.00')]);
+assert.match(await noteOf('overlap-ai-semiconductor'), /佔淨資產 60\.00%[\s\S]*重疊 HKD 15\.00/);
+assert.equal(await line(page, 'stress-demo-themes'), money('-6.00'));
+pass('驗收16：主題 40 及 35，交集 15，聯合曝險 60%；同步跌一成損失 6，交集只計一次');
+await selectReport(page, '驗收17 壓力測試');
+assert.equal(await line(page, 'stress-demo-two'), money('-110.00'));
+assert.match(await noteOf('stress-demo-two'), /壓力後淨資產 HKD 330\.00[\s\S]*未涵蓋 2 項/);
+const trial = page.locator('[data-section="stressTrial"]');
+await trial.getByLabel('示範甲股 跌幅%').fill('30');
+await trial.getByLabel('示範乙股 跌幅%').fill('40');
+assert.equal(await line(page, 'stress-trial'), money('-110.00'));
+await trial.getByLabel('示範乙股 跌幅%').fill('50');
+assert.equal(await line(page, 'stress-trial'), money('-130.00'));
+await trial.getByLabel('示範乙股 跌幅%').fill('120');
+assert.equal(await line(page, 'stress-trial'), '不提供');
+pass('驗收17：損失 110，壓力後淨資產 330，未涵蓋兩項另列；試算可即時調整，無效跌幅不計算');
+await selectReport(page, '驗收18 只有借款');
+assert.equal(await line(page, 'collateral-status'), '未能評估');
+const debtOnly = await page.locator('.analysis-report-main-card').innerText();
+assert.match(await noteOf('collateral-status'), /不提供清算價/);
+assert.doesNotMatch(debtOnly, /清算價(?:為|是|：|約)|(?<!並非)安全保證|借貸安全/);
+pass('驗收18：只有借款金額時顯示未能評估，沒有清算價或安全保證');
+await selectReport(page, '穿透風險綜合示範');
+for (const currency of ['HKD', 'USD', 'JPY']) {
+  await setCurrency(page, currency);
+  const [values, copy] = [await page.locator('.report-v2-lines > div:not([data-line="stress-trial"]) dd strong').allInnerTexts(), await copyText()];
+  for (const text of values) assert.ok(copy.includes(text), `複製內容缺少「${text}」`);
+}
+await setCurrency(page, 'HKD');
+assert.equal(await line(page, 'rule-demo-overlap'), '已觸發');
+assert.equal(await line(page, 'rule-demo-health'), '示例，未確認');
+assert.match(await page.locator('[data-section="riskPolicies"]').innerText(), /舊值（第 1 版）高於 40\.00%/);
+if (shots) await page.screenshot({ path: `${shots}/1440-risk.png`, fullPage: true, timeout: 40_000 });
+pass('綜合示範：警戒線列明舊值及新值，未確認者只作示例；三種貨幣下畫面與複製內容一致');
+
+await tab(page, '基準、交易及風險設定');
+const profileForm = page.locator('[data-settings="risk-profile"]');
+const option = await profileForm.locator('select').first().locator('option', { hasText: '示範港股' }).first().getAttribute('value');
+await profileForm.locator('select').first().selectOption(option);
+await profileForm.getByLabel('中國科技').selectOption('yes');
+await profileForm.getByRole('button', { name: '儲存分類' }).click();
+assert.notEqual(await line(page, 'theme-china_tech'), money('0.00'));
+const ruleForm = page.locator('[data-settings="risk-rule"]');
+await ruleForm.getByLabel('監察項目').selectOption('theme');
+await ruleForm.getByLabel('人工智能').check();
+await ruleForm.getByLabel('分母').selectOption('net_assets');
+await ruleForm.getByLabel('比較方式').selectOption('>');
+await ruleForm.getByLabel('門檻（%）').fill('25');
+await ruleForm.getByLabel('設定理由').fill('示範理由');
+await ruleForm.getByLabel('解除條件').fill('示範條件');
+await ruleForm.getByLabel('是否採用').selectOption('yes');
+const saveRule = ruleForm.getByRole('button', { name: '儲存警戒線' });
+assert.equal(await saveRule.isDisabled(), true, '沒有生效日期不可儲存');
+await ruleForm.getByLabel('警戒線生效日期').fill('2099-01-01');
+await saveRule.click();
+assert.match(await ruleForm.innerText(), /第 1 版｜2099-01-01 起生效｜已確認/);
+const fundForm = page.locator('[data-settings="risk-fund"]');
+for (const [name, value] of [['基金代號', 'DEMO-ETF'], ['基金幣別', 'USD'], ['成分日期', '2026-10-31'], ['公佈日期', '2026-11-10'], ['資料來源', '模擬來源'], ['成分（每行', 'AAA, 60\nBBB, 50']]) await fundForm.getByLabel(name).fill(value);
+await fundForm.getByRole('button', { name: '儲存成分' }).click();
+assert.match(await page.getByRole('alert').innerText(), /合計超過百分之一百/);
+await fundForm.getByLabel('成分（每行').fill('AAA, 60\nBBB, 30');
+await fundForm.getByRole('button', { name: '儲存成分' }).click();
+assert.match(await fundForm.innerText(), /DEMO-ETF｜截至 2026-10-31，2026-11-10 公佈｜2 項/);
+if (shots) await page.screenshot({ path: `${shots}/1440-risk-settings.png`, fullPage: true, timeout: 40_000 });
+pass('風險設定：改動分類即時反映；警戒線須有生效日期及理由；成分權重超過 100% 會被拒絕');
 
 await tab(page, '流水核對示範');
 assert.equal(await line(page, 'investmentResult'), '不提供');
@@ -199,7 +269,7 @@ assert.equal(await line(page, 'flowStatus'), '流水已核實');
 await page.locator('.flow-review-history summary').click();
 const reviewHistory = await page.locator('.flow-review-history').innerText();
 for (const text of ['的確認已失效', '匯率 7.783', '匯率 7.7']) assert.ok(reviewHistory.includes(text), `核對歷史缺少「${text}」`);
-if (shots) await page.screenshot({ path: `${shots}/1440-review-history.png`, fullPage: true });
+if (shots) await page.screenshot({ path: `${shots}/1440-review-history.png`, fullPage: true, timeout: 40_000 });
 pass('匯率更正：確認即時失效，改回原值仍須重新確認，舊確認的匯率及金額可在核對歷史查閱');
 
 await tab(page, '月報畫面');
@@ -225,7 +295,7 @@ await tab(page, '零時估值模擬');
 const midnight = async () => Object.fromEntries(await Promise.all(['morning-net', 'midnight-net', 'morning-formal', 'midnight-formal'].map(async (id) => [id, await page.getByTestId(id).innerText()])));
 assert.deepEqual(await midnight(), { 'morning-net': 'HKD 154,733.43', 'midnight-net': 'HKD 143,362.40', 'morning-formal': '留空', 'midnight-formal': '+4.1469%' });
 assert.match(await page.getByTestId('execution-result').innerText(), /保存為 2026-11-30T10:59:59-05:00/);
-if (shots) await page.screenshot({ path: `${shots}/1440-midnight.png`, fullPage: true });
+if (shots) await page.screenshot({ path: `${shots}/1440-midnight.png`, fullPage: true, timeout: 40_000 });
 const storedPositive = page.getByLabel('六時快照的融資以正數保存');
 await storedPositive.check();
 assert.deepEqual(await midnight(), { 'morning-net': 'HKD 154,733.43', 'midnight-net': 'HKD 143,362.40', 'morning-formal': '留空', 'midnight-formal': '+4.1469%' });

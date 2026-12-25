@@ -238,6 +238,18 @@ await check('第二階段：成交歸因、公開市場數據只存一次、政�
   await app.collection('assetTransactions').doc('p2-buy').delete();
   for (const date of ['2026-08-01', '2026-08-12', '2026-09-01']) await app.collection('portfolioSnapshots').doc(`daily-${date}`).delete();
 });
+await check('第三階段：同時儲存風險設定只有一個成功，歷史只增不改，不改動其他文件', async () => {
+  const { changeReportSettings, loadMonthlyFactsInput } = await import('../server/monthlyReportV2.js');
+  const before = await Promise.all(protectedPaths.map(read));
+  const fund = { ticker: 'DEMO-F', assetType: 'etf', currency: 'USD', asOf: '2026-06-30', publishedAt: '2026-07-10', source: '模擬來源', constituents: Array.from({ length: 500 }, (_, index) => ({ ticker: `D${index}`, assetType: 'stock', currency: 'USD', weight: '0.002' })) };
+  const results = await Promise.allSettled([1, 2].map(() => changeReportSettings('2026-11', { action: 'risk-fund-add', fund }, 0, { db, now })));
+  assert.equal(results.filter((entry) => entry.status === 'fulfilled').length, 1);
+  await changeReportSettings('2026-11', { action: 'risk-loan-add', loan: { name: '示範', currency: 'USD', principal: '1', dueDate: null, asOf: '2026-07-01' } }, 1, { db, now });
+  const ref = app.collection('analysisSettings').doc('report-v2-risk');
+  assert.deepEqual([(await ref.get()).data()!.version, (await ref.collection('history').get()).size, (await ref.get()).data()!.funds[0].constituents.length], [2, 2, 500]);
+  assert.equal((await loadMonthlyFactsInput('2026-11', { db, now })).input.risk!.loans.length, 1);
+  assert.deepEqual(await Promise.all(protectedPaths.map(read)), before);
+});
 await check('全程沒有改動原始流水、快照、加密紀錄、持倉及舊版月報', async () => {
   assert.deepEqual(await Promise.all(protectedPaths.map(read)), original);
   assert.equal(JSON.stringify((await app.collection('analysisSessions').doc('monthly-2026-11').get()).data()), legacyReport);

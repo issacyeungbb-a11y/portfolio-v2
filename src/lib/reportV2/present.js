@@ -1,5 +1,6 @@
 import { parseDecimal, toFixedText, toText, decimal, multiply, roundTo, sum } from "./decimal.js";
 import { buildAssetLines, buildDecisionSections, buildPhase2Sections, phase2ReasonLabels } from "./presentPhase2.js";
+import { buildPhase3Sections, buildRiskDetailSections, phase3ReasonLabels } from "./presentPhase3.js";
 import { convertStrict, normalizeFxRates } from "./valuation.js";
 const NOT_CONVERTIBLE = "\u7121\u6CD5\u63DB\u7B97";
 const NOT_AVAILABLE = "\u672A\u6709\u8CC7\u6599";
@@ -30,7 +31,8 @@ const reasonLabels = {
   irr_no_unique_solution: "\u8CC7\u91D1\u52A0\u6B0A\u56DE\u5831\u6C92\u6709\u552F\u4E00\u89E3",
   large_flows: "\u671F\u5167\u8CC7\u91D1\u9032\u51FA\u4F54\u671F\u521D\u6DE8\u8CC7\u7522\u4E00\u6210\u4EE5\u4E0A\uFF0C\u56DE\u5831\u5C0D\u5165\u5E33\u65E5\u671F\u654F\u611F",
   not_annualized: "\u53EA\u5217\u671F\u9593\u56DE\u5831\uFF0C\u4E0D\u4F5C\u5E74\u5316",
-  ...phase2ReasonLabels
+  ...phase2ReasonLabels,
+  ...phase3ReasonLabels
 };
 const methodLabels = {
   time_weighted: "\u6642\u9593\u52A0\u6B0A",
@@ -112,7 +114,7 @@ function toolsFor(facts, currency) {
   };
 }
 const buildAssetSections = (facts, currency) => buildAssetLines(facts, toolsFor(facts, currency));
-const buildTrackingSections = (facts, currency) => buildDecisionSections(facts, toolsFor(facts, currency));
+const buildTrackingSections = (facts, currency) => [...buildDecisionSections(facts, toolsFor(facts, currency)), ...buildRiskDetailSections(facts, toolsFor(facts, currency))];
 function buildReportSections(facts, currency) {
   const { opening, closing } = facts.balances;
   const { performance, flows, period } = facts;
@@ -186,7 +188,7 @@ function buildReportSections(facts, currency) {
       returnLine("moneyWeighted", "\u500B\u4EBA\u8CC7\u91D1\u52A0\u6B0A\u56DE\u5831", performance.moneyWeighted)
     ] }
   ];
-  sections.push(...buildPhase2Sections(facts, toolsFor(facts, currency)));
+  sections.push(...buildPhase2Sections(facts, toolsFor(facts, currency)), ...buildPhase3Sections(facts, toolsFor(facts, currency)));
   if (performance.scenario) {
     sections.push({ key: "scenario", title: "\u60C5\u5883\u4F30\u7B97\uFF08\u4E26\u975E\u6B63\u5F0F\u7D50\u679C\uFF09", lines: [
       { key: "scenarioAssumption", label: "\u5047\u8A2D", value: performance.scenario.assumption },
@@ -249,5 +251,6 @@ export {
   formatHongKongTime,
   formatRatio,
   presentHKD,
-  presentHolding
+  presentHolding,
+  toolsFor
 };

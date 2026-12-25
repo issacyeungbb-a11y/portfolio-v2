@@ -22,7 +22,7 @@ import type { AssetType, AccountSource, ReportFactsPayload } from '../src/types/
 import type { PortfolioAnalysisRequest, PortfolioAnalysisResponse } from '../src/types/portfolioAnalysis';
 import type { ReportFactsV2, SnapshotInput } from '../src/types/reportV2';
 
-export const REPORT_V2_PROMPT_VERSION = '2026-12-phase2-2';
+export const REPORT_V2_PROMPT_VERSION = '2026-12-phase3-1';
 /** 現有搜尋只能查「過去一個月」；月結後超過一星期便會混入其他月份的消息。 */
 const SEARCH_WINDOW_MS = 7 * DAY_MS;
 const MODEL_BUDGET_MS = 270_000;
@@ -60,6 +60,24 @@ function phase2Rules(facts: ReportFactsV2): string[] {
   ];
 }
 
+/** 風險、壓力測試、抵押及警戒線的寫法限制。 */
+function phase3Rules(facts: ReportFactsV2): string[] {
+  const { risk } = facts;
+  if (!risk) return ['警戒線、目標比重及再平衡規則尚未由使用者設定。任何界線只可稱為示例，不可稱為已觸發警告。'];
+  if (risk.status !== 'available') return ['本月未能計算穿透風險及壓力測試，不可估計主題曝險、壓力損失、防守能力或健康因子。'];
+  const applied = risk.rules.filter((rule) => rule.status === 'triggered' || rule.status === 'not_triggered');
+  return [
+    '【組合健康檢查】須交代重疊風險、可動用防守資金及壓力損失，並指出未涵蓋範圍。',
+    '主題曝險只可引用【經濟主題】所列數字；同一資產可屬多個主題，不可把各主題相加。相關企業的市值不可當作等額加密資產現貨。',
+    '壓力測試只屬假設情境，不可稱為預測、預期損失或發生機率；引用損失時須說明有未涵蓋的持倉（如有），不可自行推算其他跌幅。',
+    risk.collateral.status === 'assessed' ? '健康因子只反映所列時間的資料，不可稱為安全，亦不可推算清算價。'
+      : risk.collateral.status === 'no_borrowing' ? '' : '借貸的抵押資料不足。只可寫「未能評估」，不可估計健康因子或清算價，亦不可稱借貸安全或危險。',
+    risk.defence.policy.status === 'applied' ? '防守淨額按使用者已確認的政策計算，不可更改當中包括的項目。' : '防守淨額的計算政策尚未確認，不可自行計算防守淨額，亦不可把穩定幣或長債當作現金。',
+    applied.length ? '只有【警戒線】標示「已觸發」者才可稱為觸發；不可更改門檻，亦不可自行加入其他門檻。' : '沒有已確認並可判斷的警戒線，不可稱任何警告已觸發，亦不可自行訂立門檻。',
+    '目標比重及再平衡規則如未列出，只可稱為示例。使用者能承受個別股票大幅回落，不代表整個組合、借貸或槓桿亦可承受。',
+  ].filter(Boolean);
+}
+
 export function buildMonthlyQuestionV2(facts: ReportFactsV2, search: { summary: string; available: boolean }): string {
   const verified = facts.performance.investmentResultHKD !== null;
   const limitations = buildLimitations(facts);
@@ -81,7 +99,7 @@ export function buildMonthlyQuestionV2(facts: ReportFactsV2, search: { summary: 
       : '本月未能提供投資損益及回報率。不可寫出任何損益金額或回報率，不可稱本月盈利、虧損、跑贏或跑輸；情境估算亦不可寫入正文。',
     facts.performance.formalMonth.value === null ? '本月沒有正式自然月回報，不可宣稱有。' : '',
     ...phase2Rules(facts),
-    '警戒線、目標比重及再平衡規則尚未由使用者設定。任何界線只可稱為示例，不可稱為已觸發警告。',
+    ...phase3Rules(facts),
     '持倉的平均成本如為零，代表成本不詳，不可視為全數盈利。',
     search.available ? '宏觀內容只可引用下列外部背景，並與組合資料對照。' : '本月沒有可用的外部背景。不可作宏觀或市場歸因，只須說明資料未取得。',
     limitations.length ? '【下月行動建議】的「必須跟進」須包括修復下列資料限制。' : '',
@@ -106,7 +124,7 @@ export function buildDataOnlyReport(facts: ReportFactsV2): string {
   return [
     '【本月一句總結】', '分析模型未能及時回應，本報告只列出系統計算結果，不含判讀。', '',
     '【本月資產變化摘要】', ...section('balances'), ...section('performance'), ...section('attribution'), ...section('contributors'), ...section('benchmarks'), '',
-    '【組合健康檢查】', ...facts.allocation.map((slice) => `- ${typeLabels[slice.assetType] ?? slice.assetType}：佔正值資產 ${formatRatio(slice.share, {})}`), ...section('flows'), '',
+    '【組合健康檢查】', ...facts.allocation.map((slice) => `- ${typeLabels[slice.assetType] ?? slice.assetType}：佔正值資產 ${formatRatio(slice.share, {})}`), ...['riskThemes', 'stress', 'defence', 'collateral', 'riskRules', 'flows'].flatMap(section), '',
     '【三個重點觀察】', '（模型未完成，暫不提供。）', '',
     '【下月行動建議】', ...(limitations.length ? limitations.map((line) => `- 必須跟進：${line}`) : ['- 必須跟進：稍後重新生成完整報告。']),
   ].join('\n');
