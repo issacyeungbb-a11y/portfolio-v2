@@ -3,9 +3,10 @@ import { digestOf } from "./digest.js";
 import { defaultClassification, flowDate, resolveFlowRate } from "./flows.js";
 import { parseInstant } from "./period.js";
 function buildHoldingCaptureFields(holding) {
+  const notMarketQuote = holding.managedManualPrice === true || /^(?:manual$|AI price fallback)/.test(holding.priceSourceName ?? "");
   return {
     // 市場報價時間；原有 priceAsOf 欄保存的是抓取價格的時間。
-    quoteAsOf: holding.priceAsOf ?? null,
+    quoteAsOf: notMarketQuote ? null : holding.priceAsOf ?? null,
     isLiability: holding.managedCryptoLiability === true || holding.symbol === "CRYPTO-DEBT"
   };
 }

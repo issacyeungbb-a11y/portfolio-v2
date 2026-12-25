@@ -25,7 +25,7 @@ interface PriceUpdateReviewPanelProps {
 
 function getFailureCategoryLabel(category?: PendingPriceUpdateReview['failureCategory']) {
   if (category === 'ticker_format') return '代號格式問題';
-  if (category === 'quote_time') return 'Quote 時間過舊';
+  if (category === 'quote_time') return '報價時間不合要求';
   if (category === 'source_missing') return '來源不足';
   if (category === 'response_format') return '回覆格式問題';
   if (category === 'price_missing') return '未能取得價格';
@@ -220,6 +220,20 @@ export function PriceUpdateReviewPanel({
                   <p>{review.asOf || '未提供'}</p>
                 </div>
               </div>
+
+              {/* 後備估算與市場價格分開顯示，沒有採納按鈕 */}
+              {review.fallbackEstimate ? (
+                <div className="review-failure-block" data-tone="warning">
+                  <p className="review-failure-label"><span>後備估算（未核實，不會自動採納）</span></p>
+                  <p className="review-failure-reason">
+                    {`${formatCurrency(review.fallbackEstimate.price, review.fallbackEstimate.currency)}｜來源報價時間 ${review.fallbackEstimate.asOf}｜查詢時間 ${review.fallbackEstimate.retrievedAt}`}
+                  </p>
+                  <a className="text-link review-source-link" href={review.fallbackEstimate.sourceUrl} target="_blank" rel="noreferrer">
+                    {review.fallbackEstimate.sourceUrl}
+                  </a>
+                  <p className="review-failure-reason">如要採用，請先到來源網頁核對，再以「手動輸入價格」填寫。</p>
+                </div>
+              ) : null}
 
               {/* Manual price input form */}
               {isEditing ? (

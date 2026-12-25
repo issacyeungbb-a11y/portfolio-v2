@@ -20,7 +20,8 @@
     "crypto-history:apply": "node scripts/import-crypto-history.mjs --apply",
     "gen-freshness": "node scripts/gen-price-freshness.mjs",
     "check:server-runtime": "node scripts/check-server-runtime.mjs",
-    "check:report-v2-emulator": "node scripts/build-shared-js.mjs && node --experimental-strip-types scripts/reportV2EmulatorCheck.ts"
+    "check:report-v2-emulator": "node scripts/build-shared-js.mjs && node --experimental-strip-types scripts/reportV2EmulatorCheck.ts",
+    "check:price-fallback-emulator": "node scripts/build-shared-js.mjs && node --experimental-strip-types scripts/priceFallbackEmulatorCheck.ts"
   },
   "dependencies": {
     "@google/genai": "^1.46.0",

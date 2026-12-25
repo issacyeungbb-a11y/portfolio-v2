@@ -68,6 +68,17 @@ function sanitizeFailureCategory(value: unknown): PendingPriceUpdateReview['fail
   return undefined;
 }
 
+/** 後備估算只供顯示；資料不齊全或網址不是加密連線者不顯示。 */
+function sanitizeFallbackEstimate(value: unknown): PendingPriceUpdateReview['fallbackEstimate'] {
+  if (typeof value !== 'object' || value === null) return null;
+  const entry = value as Record<string, unknown>;
+  const price = sanitizeOptionalNumber(entry.price);
+  const [symbol, currency, asOf, sourceName, sourceUrl, retrievedAt] =
+    [entry.symbol, entry.currency, entry.asOf, entry.sourceName, entry.sourceUrl, entry.retrievedAt].map(sanitizeString);
+  if (price === undefined || price <= 0 || !symbol || !currency || !asOf || !sourceUrl.startsWith('https://')) return null;
+  return { symbol, price, currency, asOf, sourceName, sourceUrl, retrievedAt };
+}
+
 function hasValidSuggestedPrice(review: PendingPriceUpdateReview) {
   return review.price != null && review.price > 0 && !review.invalidReason;
 }
@@ -95,6 +106,7 @@ function normalizePendingReview(assetId: string, value: Record<string, unknown>)
     diffPct: sanitizeNumber(value.diffPct),
     failureCategory: sanitizeFailureCategory(value.failureCategory),
     invalidReason: sanitizeOptionalString(value.invalidReason),
+    fallbackEstimate: sanitizeFallbackEstimate(value.fallbackEstimate),
     status:
       value.status === 'confirmed' || value.status === 'dismissed'
         ? value.status
@@ -262,6 +274,7 @@ export async function manualOverridePriceReview(
     isValid: true,
     invalidReason: undefined,
     failureCategory: undefined,
+    fallbackEstimate: null,
     asOf: new Date().toISOString(),
     sourceName: 'manual',
     sourceUrl: '',

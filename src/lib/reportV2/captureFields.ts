@@ -5,10 +5,14 @@ import { defaultClassification, flowDate, resolveFlowRate } from './flows.js';
 import { parseInstant } from './period.js';
 
 /** 每日快照新增的持倉欄位；只增不改，舊欄位及其數值維持原狀。 */
-export function buildHoldingCaptureFields(holding: { symbol: string; priceAsOf?: string | null; managedCryptoLiability?: boolean }) {
+export function buildHoldingCaptureFields(holding: {
+  symbol: string; priceAsOf?: string | null; managedCryptoLiability?: boolean; managedManualPrice?: boolean; priceSourceName?: string;
+}) {
+  // 人手輸入的價格只有輸入時間；舊版曾自動採納的模型後備價格，其時間可能是查詢時間。兩者均不是市場報價時間。
+  const notMarketQuote = holding.managedManualPrice === true || /^(?:manual$|AI price fallback)/.test(holding.priceSourceName ?? '');
   return {
     // 市場報價時間；原有 priceAsOf 欄保存的是抓取價格的時間。
-    quoteAsOf: holding.priceAsOf ?? null,
+    quoteAsOf: notMarketQuote ? null : holding.priceAsOf ?? null,
     isLiability: holding.managedCryptoLiability === true || holding.symbol === 'CRYPTO-DEBT',
   };
 }

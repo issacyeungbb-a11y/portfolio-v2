@@ -12,6 +12,7 @@ import {
 } from './firebaseAdmin.js';
 import type {
   PendingPriceUpdateReview,
+  PriceFallbackEstimate,
   PriceUpdateRequest,
   PriceUpdateRequestAsset,
   PriceUpdateResponse,
@@ -23,7 +24,11 @@ import { getAnomalyThreshold } from './priceAnomalyDetection.js';
 import { detectHistoricalAnomaly } from './priceAnomalyDetection.js';
 import { QUOTE_FRESHNESS_WINDOW_MS } from './priceFreshness.js';
 import { toQuoteSymbol } from './publicListing.js';
+import { applyAiPriceFallbackForMissingYahooResults, normalizeAiPriceFallback } from './aiPriceFallback.js';
 import { withRetry } from './retry.js';
+
+/** 供獨立驗收測試直接核對後備回覆的驗證規則。 */
+export { normalizeAiPriceFallback };
 
 const UPDATE_PRICES_ROUTE = '/api/update-prices' as const;
 const DEFAULT_FX_RATES = {
@@ -40,19 +45,6 @@ const COINGECKO_SEARCH_MIN_INTERVAL_MS = 2100;
 const YAHOO_PRICE_TIMEOUT_MS = 12000;
 const YAHOO_SINGLE_PRICE_TIMEOUT_MS = 8000;
 const YAHOO_FX_TIMEOUT_MS = 12000;
-const AI_PRICE_FALLBACK_TIMEOUT_MS = 10000;
-const AI_PRICE_FALLBACK_MAX_ASSETS_ENV = Number.parseInt(
-  process.env.AI_PRICE_FALLBACK_MAX_ASSETS ?? '3',
-  10,
-);
-const AI_PRICE_FALLBACK_MAX_ASSETS = Math.max(
-  0,
-  Number.isFinite(AI_PRICE_FALLBACK_MAX_ASSETS_ENV) ? AI_PRICE_FALLBACK_MAX_ASSETS_ENV : 3,
-);
-const AI_PRICE_FALLBACK_MODEL =
-  process.env.AI_PRICE_FALLBACK_MODEL?.trim() ||
-  process.env.GROUNDED_GEMINI_MODEL?.trim() ||
-  'gemini-2.5-flash';
 const yahooFinanceClient = new YahooFinance();
 
 const LEGACY_COIN_GECKO_ID_OVERRIDES: Record<string, { coinId: string }> = {
@@ -99,6 +91,8 @@ interface MarketPriceResult {
   sourceUrl: string | null;
   marketState?: string | null;
   coinGeckoLookupStatus?: 'override' | 'cache' | 'search' | 'fallback_cache' | 'missing' | 'lookup_failed';
+  /** 後備途徑的未核實估算；price 仍為空白。 */
+  fallbackEstimate?: PriceFallbackEstimate;
 }
 
 function readStringValue(value: unknown) {
@@ -798,14 +792,25 @@ export function getQuoteFreshnessWindowMs(assetType: AssetType) {
 }
 
 export function isStaleQuote(asOf: string | null | undefined, assetType: AssetType) {
-  const parsed = parseAsOf(asOf);
-
-  if (!parsed) {
-    return true;
-  }
-
-  return Date.now() - parsed.getTime() > getQuoteFreshnessWindowMs(assetType);
+  return getQuoteTimeProblem(asOf, assetType) !== null;
 }
+
+/** 伺服器與報價來源的時鐘可有輕微差異；超出此範圍的未來時間一律不接受。 */
+const QUOTE_CLOCK_TOLERANCE_MS = 5 * 60 * 1000;
+
+function getQuoteTimeProblem(asOf: string | null | undefined, assetType: AssetType): 'missing' | 'future' | 'stale' | null {
+  const parsed = parseAsOf(asOf);
+  if (!parsed) return 'missing';
+  const age = Date.now() - parsed.getTime();
+  if (age < -QUOTE_CLOCK_TOLERANCE_MS) return 'future';
+  return age > getQuoteFreshnessWindowMs(assetType) ? 'stale' : null;
+}
+
+const QUOTE_TIME_REASONS = {
+  missing: '來源沒有提供報價時間，須人工核對',
+  future: '報價時間遲於現時，已拒絕使用',
+  stale: 'quote 時間過時，已拒絕使用',
+} as const;
 
 function buildInvalidReason(
   category: NonNullable<PendingPriceUpdateReview['failureCategory']>,
@@ -862,9 +867,8 @@ function buildCoinGeckoResultsForEntries(
       assetType: asset.assetType,
       price: entry.usd,
       currency: 'USD',
-      asOf: entry.last_updated_at
-        ? new Date(entry.last_updated_at * 1000).toISOString()
-        : new Date().toISOString(),
+      // 來源沒有提供報價時間即為不詳，不可用查詢時間代替。
+      asOf: entry.last_updated_at ? new Date(entry.last_updated_at * 1000).toISOString() : null,
       sourceName: COINGECKO_SOURCE_NAME,
       sourceUrl: `${COINGECKO_SOURCE_URL}/en/coins/${coinId}`,
       marketState: 'CRYPTO',
@@ -987,232 +991,6 @@ async function fillMissingYahooResults(
       return fetchYahooSummaryFallback(symbol, asset);
     }),
   );
-}
-
-function getGeminiApiKeyOptional() {
-  return process.env.GEMINI_API_KEY?.trim() || process.env.GOOGLE_API_KEY?.trim() || null;
-}
-
-function isAiPriceFallbackEnabled() {
-  return process.env.AI_PRICE_FALLBACK_ENABLED?.trim() !== '0' && AI_PRICE_FALLBACK_MAX_ASSETS > 0;
-}
-
-function extractJsonObject(raw: string) {
-  const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/);
-  if (fenced?.[1]) return fenced[1];
-  const objectMatch = raw.match(/(\{[\s\S]*\})/);
-  return objectMatch?.[1] ?? raw;
-}
-
-function getGeminiResponseText(response: unknown) {
-  if (typeof (response as { text?: unknown })?.text === 'string') {
-    return ((response as { text: string }).text).trim();
-  }
-
-  const candidates = (response as Record<string, unknown>)?.candidates;
-  if (!Array.isArray(candidates) || candidates.length === 0) return '';
-  const content = (candidates[0] as Record<string, unknown>)?.content as Record<string, unknown> | undefined;
-  const parts = content?.parts;
-  if (!Array.isArray(parts)) return '';
-
-  return parts
-    .map((part) => {
-      if (typeof part !== 'object' || part === null) return '';
-      const text = (part as Record<string, unknown>).text;
-      return typeof text === 'string' ? text : '';
-    })
-    .join('\n')
-    .trim();
-}
-
-function getFirstGroundingSourceUrl(response: unknown) {
-  const candidates = (response as Record<string, unknown>)?.candidates;
-  if (!Array.isArray(candidates) || candidates.length === 0) return null;
-  const meta = (candidates[0] as Record<string, unknown>)?.groundingMetadata as Record<string, unknown> | undefined;
-  const chunks = meta?.groundingChunks;
-  if (!Array.isArray(chunks)) return null;
-
-  for (const chunk of chunks) {
-    const web =
-      typeof chunk === 'object' && chunk !== null
-        ? (chunk as Record<string, unknown>).web as Record<string, unknown> | undefined
-        : undefined;
-    const uri = typeof web?.uri === 'string' ? web.uri.trim() : '';
-    if (/^https?:\/\//i.test(uri)) return uri;
-  }
-
-  return null;
-}
-
-async function generateGroundedGeminiJson(prompt: string, apiKey: string) {
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-    AI_PRICE_FALLBACK_MODEL,
-  )}:generateContent?key=${encodeURIComponent(apiKey)}`;
-  const response = await fetch(endpoint, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      contents: [{ role: 'user', parts: [{ text: prompt }] }],
-      generationConfig: {
-        responseMimeType: 'application/json',
-        maxOutputTokens: 1200,
-      },
-      tools: [{ googleSearch: {} }],
-    }),
-    signal: AbortSignal.timeout(AI_PRICE_FALLBACK_TIMEOUT_MS),
-  });
-
-  const payload = (await response.json().catch(() => null)) as unknown;
-  if (!response.ok) {
-    const message =
-      typeof payload === 'object' &&
-      payload !== null &&
-      'error' in payload &&
-      typeof (payload as { error?: { message?: unknown } }).error?.message === 'string'
-        ? (payload as { error: { message: string } }).error.message
-        : `Gemini price fallback failed with status ${response.status}`;
-    throw new Error(message);
-  }
-
-  return payload;
-}
-
-function buildAiPriceFallbackPrompt(asset: PriceUpdateRequestAsset, symbol: string) {
-  const retrievedAt = new Date().toISOString();
-  return [
-    'Use Google Search to find the latest reliable market price for this portfolio asset.',
-    'Do not guess. Use only a source that clearly identifies the same tradable security.',
-    'Prefer official exchange pages, issuer pages, Nasdaq/NYSE pages, Yahoo Finance, Google Finance, or other reputable market-data pages.',
-    'Return only valid JSON. Do not include markdown.',
-    `Retrieved at: ${retrievedAt}`,
-    `Asset name: ${asset.assetName}`,
-    `Ticker used by system: ${asset.ticker}`,
-    `Normalized market symbol: ${symbol}`,
-    `Asset type: ${asset.assetType}`,
-    `Expected currency: ${asset.currency}`,
-    `Account source: ${asset.accountSource ?? 'unknown'}`,
-    'The JSON shape must be:',
-    `{
-  "matched": true,
-  "symbol": "${symbol}",
-  "price": 0,
-  "currency": "${asset.currency}",
-  "asOf": "${retrievedAt}",
-  "sourceName": "source name",
-  "sourceUrl": "https://...",
-  "confidence": 0.0,
-  "reason": "short reason"
-}`,
-    'Rules: matched must be false if the source may refer to a different company, fund, exchange, share class, or currency.',
-    'confidence must be between 0 and 1. Use confidence below 0.75 if the source is ambiguous.',
-  ].join('\n');
-}
-
-function normalizeAiPriceFallback(
-  asset: PriceUpdateRequestAsset,
-  symbol: string,
-  payloadText: string,
-  groundingSourceUrl: string | null,
-): MarketPriceResult | null {
-  try {
-    const parsed = JSON.parse(extractJsonObject(payloadText).trim()) as Record<string, unknown>;
-    const matched = parsed.matched === true;
-    const price = readPositiveNumber(parsed.price);
-    const currency = normalizeCurrencyCode(readStringValue(parsed.currency) || asset.currency);
-    const confidence =
-      typeof parsed.confidence === 'number' && Number.isFinite(parsed.confidence)
-        ? parsed.confidence
-        : 0;
-    const sourceUrl = readStringValue(parsed.sourceUrl)?.trim() || groundingSourceUrl || '';
-    const sourceName = readStringValue(parsed.sourceName)?.trim() || 'Grounded AI price fallback';
-    const asOf = readDateValue(parsed.asOf) ?? new Date().toISOString();
-
-    if (
-      !matched ||
-      price == null ||
-      confidence < 0.75 ||
-      !currency ||
-      !/^https?:\/\//i.test(sourceUrl)
-    ) {
-      return null;
-    }
-
-    return {
-      assetId: asset.assetId,
-      assetName: asset.assetName,
-      ticker: asset.ticker,
-      assetType: asset.assetType,
-      price,
-      currency,
-      asOf,
-      sourceName: `AI price fallback (${sourceName})`,
-      sourceUrl,
-      marketState: `AI_FALLBACK:${symbol}`,
-    };
-  } catch (error) {
-    console.warn(`AI price fallback parse failed for ${asset.ticker}.`, error);
-    return null;
-  }
-}
-
-async function fetchAiPriceFallback(
-  asset: PriceUpdateRequestAsset,
-): Promise<MarketPriceResult | null> {
-  const apiKey = getGeminiApiKeyOptional();
-  if (!apiKey || !isAiPriceFallbackEnabled()) {
-    return null;
-  }
-
-  const symbol = toQuoteSymbol(asset);
-  try {
-    const response = await generateGroundedGeminiJson(
-      buildAiPriceFallbackPrompt(asset, symbol),
-      apiKey,
-    );
-    const rawText = getGeminiResponseText(response);
-    if (!rawText) {
-      return null;
-    }
-    return normalizeAiPriceFallback(asset, symbol, rawText, getFirstGroundingSourceUrl(response));
-  } catch (error) {
-    console.warn(`AI price fallback failed for ${asset.ticker}.`, error);
-    return null;
-  }
-}
-
-async function applyAiPriceFallbackForMissingYahooResults(
-  assets: PriceUpdateRequestAsset[],
-  results: MarketPriceResult[],
-): Promise<MarketPriceResult[]> {
-  if (!isAiPriceFallbackEnabled() || assets.length === 0 || results.length === 0) {
-    return results;
-  }
-
-  const assetById = new Map(assets.map((asset) => [asset.assetId, asset] as const));
-  const missingResults = results
-    .filter((result) => result.price == null || result.price <= 0)
-    .map((result) => assetById.get(result.assetId))
-    .filter((asset): asset is PriceUpdateRequestAsset => Boolean(asset))
-    .filter((asset) => asset.assetType === 'stock' || asset.assetType === 'etf' || asset.assetType === 'bond')
-    .slice(0, AI_PRICE_FALLBACK_MAX_ASSETS);
-
-  if (missingResults.length === 0) {
-    return results;
-  }
-
-  const fallbackByAssetId = new Map<string, MarketPriceResult>();
-  for (const asset of missingResults) {
-    const fallback = await fetchAiPriceFallback(asset);
-    if (fallback) {
-      fallbackByAssetId.set(asset.assetId, fallback);
-    }
-  }
-
-  if (fallbackByAssetId.size === 0) {
-    return results;
-  }
-
-  return results.map((result) => fallbackByAssetId.get(result.assetId) ?? result);
 }
 
 export interface FxRatesResult {
@@ -1561,7 +1339,7 @@ function detectFailureCategory(params: {
   return 'unknown';
 }
 
-async function buildReviewResults(
+export async function buildReviewResults(
   requestedAssets: PriceUpdateRequestAsset[],
   marketResults: MarketPriceResult[],
   fxRates: FxRates = DEFAULT_FX_RATES,
@@ -1578,9 +1356,9 @@ async function buildReviewResults(
       asset.currentPrice > 0 && comparisonCurrency
         ? convertForComparison(asset.currentPrice, assetCurrency, comparisonCurrency, fxRates)
         : asset.currentPrice;
-    const effectiveAsOf =
-      matched.asOf || (nextPrice != null && nextPrice > 0 ? new Date().toISOString() : null);
-    const staleQuote = isStaleQuote(effectiveAsOf, asset.assetType);
+    // 來源沒有提供報價時間即為不詳，不可用查詢時間代替，亦不可自動採納。
+    const timeProblem = getQuoteTimeProblem(matched.asOf, asset.assetType);
+    const staleQuote = timeProblem !== null;
     const diffPct =
       nextPrice != null && comparisonCurrentPrice > 0
         ? Math.abs(nextPrice - comparisonCurrentPrice) / comparisonCurrentPrice
@@ -1613,9 +1391,13 @@ async function buildReviewResults(
     const invalidReason =
       blocksOnHistoricalAnomaly && historicalAnomaly?.reason
         ? historicalAnomaly.reason
-        : failureCategory
-          ? buildInvalidReason(failureCategory)
-          : '';
+        : failureCategory === 'quote_time' && timeProblem
+          ? QUOTE_TIME_REASONS[timeProblem]
+          : failureCategory === 'price_missing' && matched.fallbackEstimate
+            ? '未取得市場價格，另有未核實估算'
+            : failureCategory
+              ? buildInvalidReason(failureCategory)
+              : '';
 
     const review: PendingPriceUpdateReview = {
       id: asset.assetId,
@@ -1632,7 +1414,7 @@ async function buildReviewResults(
       marketCurrency: matchedCurrency || undefined,
       currencyMismatch:
         Boolean(assetCurrency && matchedCurrency) && assetCurrency !== matchedCurrency,
-      asOf: effectiveAsOf || '',
+      asOf: matched.asOf || '',
       sourceName: matched.sourceName || '',
       sourceUrl: matched.sourceUrl || '',
       isValid,
@@ -1640,6 +1422,8 @@ async function buildReviewResults(
       diffPct,
       failureCategory,
       invalidReason,
+      // 沒有估算時明確寫入空值，以免合併寫入時殘留上一次的估算。
+      fallbackEstimate: matched.fallbackEstimate ?? null,
       status: isValid ? 'confirmed' : 'pending',
     };
 

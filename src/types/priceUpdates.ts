@@ -29,6 +29,22 @@ export interface PriceUpdateModelResult {
   isValid: boolean;
 }
 
+/**
+ * 模型後備查價所得的估算，未經核實。與 price 分開存放：
+ * 任何流程均不可自動採納，亦不可用作核實代號；使用者如要採用，須自行核對後手動輸入價格。
+ */
+export interface PriceFallbackEstimate {
+  symbol: string;
+  price: number;
+  currency: string;
+  /** 來源網頁列出的報價時間。 */
+  asOf: string;
+  sourceName: string;
+  sourceUrl: string;
+  /** 本系統查詢的時間，與報價時間不同。 */
+  retrievedAt: string;
+}
+
 export interface PriceUpdateResponse {
   ok: boolean;
   route: '/api/update-prices';
@@ -65,6 +81,7 @@ export interface PendingPriceUpdateReview extends PriceUpdateModelResult {
     | 'diff_too_large'
     | 'unknown';
   invalidReason?: string;
+  fallbackEstimate?: PriceFallbackEstimate | null;
   status: 'pending' | 'confirmed' | 'dismissed';
 }
 
