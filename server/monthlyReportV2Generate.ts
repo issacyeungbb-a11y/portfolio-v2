@@ -14,14 +14,14 @@ import { approveSearchTargets, selectSearchSecurities } from './searchPrivacy.js
 import { buildReportAllocationSummaryFromHoldings } from '../src/lib/portfolio/reportAllocationSummary.js';
 import { buildMonthlyFactsV2 } from '../src/lib/reportV2/buildFacts.js';
 import { DAY_MS, hongKongMidnight } from '../src/lib/reportV2/period.js';
-import { buildLimitations, buildReportSections, formatRatio, presentHKD } from '../src/lib/reportV2/present.js';
+import { buildAssetSections, buildLimitations, buildReportSections, formatRatio, presentHKD } from '../src/lib/reportV2/present.js';
 import { parseDecimal, toNumber, ZERO } from '../src/lib/reportV2/decimal.js';
 import { convertStrict, normalizeFxRates } from '../src/lib/reportV2/valuation.js';
 import type { AssetType, AccountSource, ReportFactsPayload } from '../src/types/portfolio';
 import type { PortfolioAnalysisRequest, PortfolioAnalysisResponse } from '../src/types/portfolioAnalysis';
 import type { ReportFactsV2, SnapshotInput } from '../src/types/reportV2';
 
-export const REPORT_V2_PROMPT_VERSION = '2026-12-phase1-3';
+export const REPORT_V2_PROMPT_VERSION = '2026-12-phase2-1';
 /** 現有搜尋只能查「過去一個月」；月結後超過一星期便會混入其他月份的消息。 */
 const SEARCH_WINDOW_MS = 7 * DAY_MS;
 const MODEL_BUDGET_MS = 270_000;
@@ -30,7 +30,8 @@ export const NO_RESULT_NOTICE = '（系統提示：本月投資損益未能核�
 const typeLabels: Record<string, string> = { stock: '股票', etf: '基金', bond: '債券', crypto: '加密貨幣', cash: '現金' };
 
 function factLines(facts: ReportFactsV2): string[] {
-  const sections = buildReportSections(facts, 'HKD').flatMap((section) => [
+  // 逐宗交易的理由屬私人內容，不列入模型輸入。
+  const sections = [...buildReportSections(facts, 'HKD'), ...buildAssetSections(facts, 'HKD')].flatMap((section) => [
     `【${section.title}】`, ...section.lines.map((line) => `- ${line.label}：${line.value}${line.note ? `（${line.note}）` : ''}`),
   ]);
   const allocation = facts.allocation.map((slice) =>
@@ -38,6 +39,24 @@ function factLines(facts: ReportFactsV2): string[] {
   const holdings = facts.holdings.slice(0, 12).map((holding) =>
     `- ${holding.ticker || holding.name}：${presentHKD(holding.valueHKD, 'HKD', {})}，佔淨資產 ${formatRatio(holding.shareOfNet, {})}`);
   return [...sections, '【資產類別】', ...allocation, '【主要持倉】', ...holdings];
+}
+
+/** 按實際可用的證據，限制正文可寫的歸因、基準及操作評語。 */
+function phase2Rules(facts: ReportFactsV2): string[] {
+  const { attribution, benchmarks } = facts;
+  if (!attribution || !benchmarks || attribution.status === 'not_reconciled') {
+    return ['單項資產的買賣、分派及貢獻未能核實。不可寫出個別資產的貢獻金額、最大貢獻或最大拖累；只可描述市值變化，並註明並非盈虧。', '不可稱組合跑贏或跑輸任何基準。'];
+  }
+  const compared = [...benchmarks.market, benchmarks.policy, benchmarks.hold].some((entry) => entry.difference !== null);
+  return [
+    '個別資產的貢獻只可引用【投資損益來源】、【主要貢獻及拖累】及【各項資產損益明細】所列數字。新買入或清倉金額並非盈虧，不可當作貢獻。',
+    '標示「不提供」的資產只可描述市值變化，不可推算盈虧。有未分配項時必須寫明金額，並說明不屬任何單一資產。',
+    compared
+      ? '只可就列有差距的基準比較表現，並以百分點表達；標示「不提供」或「未設定」的基準不可比較，亦不可估計。'
+      : '本月沒有可用的基準差距，不可稱組合跑贏或跑輸任何基準。',
+    '操作成績的差距包含持倉、時機及費用影響，不可歸因於單一決策；標示「追蹤中」的成交不可下結論。',
+    '系統沒有提供交易或換倉的動機。不可推測買賣或換倉的原因，亦不可把一宗賣出與另一宗買入自行連成換倉。',
+  ];
 }
 
 export function buildMonthlyQuestionV2(facts: ReportFactsV2, search: { summary: string; available: boolean }): string {
@@ -60,7 +79,7 @@ export function buildMonthlyQuestionV2(facts: ReportFactsV2, search: { summary: 
       ? '投資損益只可引用系統列出的數字；引用回報率時必須同時寫明口徑，例如「自然月估算回報」，不可稱為正式回報。'
       : '本月未能提供投資損益及回報率。不可寫出任何損益金額或回報率，不可稱本月盈利、虧損、跑贏或跑輸；情境估算亦不可寫入正文。',
     facts.performance.formalMonth.value === null ? '本月沒有正式自然月回報，不可宣稱有。' : '',
-    '單項資產的買賣、分派及貢獻計算尚未啟用。不可寫出個別資產的貢獻金額、最大貢獻或最大拖累。',
+    ...phase2Rules(facts),
     '警戒線、目標比重及再平衡規則尚未由使用者設定。任何界線只可稱為示例，不可稱為已觸發警告。',
     '持倉的平均成本如為零，代表成本不詳，不可視為全數盈利。',
     search.available ? '宏觀內容只可引用下列外部背景，並與組合資料對照。' : '本月沒有可用的外部背景。不可作宏觀或市場歸因，只須說明資料未取得。',
@@ -85,7 +104,7 @@ export function buildDataOnlyReport(facts: ReportFactsV2): string {
     .map((line) => `- ${line.label}：${line.value}${line.note ? `（${line.note}）` : ''}`) ?? [];
   return [
     '【本月一句總結】', '分析模型未能及時回應，本報告只列出系統計算結果，不含判讀。', '',
-    '【本月資產變化摘要】', ...section('balances'), ...section('performance'), '',
+    '【本月資產變化摘要】', ...section('balances'), ...section('performance'), ...section('attribution'), ...section('contributors'), ...section('benchmarks'), '',
     '【組合健康檢查】', ...facts.allocation.map((slice) => `- ${typeLabels[slice.assetType] ?? slice.assetType}：佔正值資產 ${formatRatio(slice.share, {})}`), ...section('flows'), '',
     '【三個重點觀察】', '（模型未完成，暫不提供。）', '',
     '【下月行動建議】', ...(limitations.length ? limitations.map((line) => `- 必須跟進：${line}`) : ['- 必須跟進：稍後重新生成完整報告。']),

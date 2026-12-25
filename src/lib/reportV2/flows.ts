@@ -32,6 +32,21 @@ export interface FlowResult {
   /** 指定估值時間仍在途中的內部轉帳；正數代表快照漏計，負數代表重複計入，無法判斷時為 null。 */
   transitAt: (valuationMs: number, includedEventIds?: string[]) => Decimal | null;
   excludedIds: string[];
+  /** 全部已去重的流水，供損益歸因使用；已剔除未能辨認者。 */
+  movements: FlowMovement[];
+}
+
+export interface FlowMovement {
+  record: CashFlowRecord;
+  date: string;
+  classification: FlowClassification;
+  currency: string;
+  /** 以原幣計，流入為正。 */
+  local: Decimal;
+  rate: Decimal;
+  amountHKD: Decimal;
+  /** 是否落在兩次估值之間；無法判斷時為 null。 */
+  inWindow: boolean | null;
 }
 
 /** 把補充註明套用到流水副本，原始紀錄不變。 */
@@ -43,6 +58,8 @@ export function applyFlowAnnotations(records: CashFlowRecord[], annotations: Rec
     if (annotation.classification) next.classification = annotation.classification;
     if (annotation.effectiveAt) next.effectiveAt = annotation.effectiveAt;
     if (annotation.transferGroupId) next.transferGroupId = annotation.transferGroupId;
+    if (annotation.incomeKind) next.incomeKind = annotation.incomeKind;
+    if (annotation.incomeTicker) next.incomeTicker = annotation.incomeTicker;
     if (annotation.fxRateToHKD) {
       next.fxRateToHKD = annotation.fxRateToHKD;
       next.fxRateSource = annotation.fxRateSource ?? null;
@@ -112,6 +129,8 @@ export function flowDigests(records: CashFlowRecord[], accounts: string[], rates
         ...signature(record), id: record.id, eventId: record.eventId, source: record.source,
         effectiveAt: parseInstant(record.effectiveAt), classification: record.classification ?? null,
         transferGroupId: record.transferGroupId ?? null, ...applied(record),
+        // 收益性質影響歸因；沒有註明時不列入，令第一階段的確認維持有效。
+        ...(record.incomeKind || record.incomeTicker ? { income: [record.incomeKind ?? null, record.incomeTicker ?? null] } : {}),
       }))
       .sort((left, right) => `${left.source}|${left.id}`.localeCompare(`${right.source}|${right.id}`)),
   )]));
@@ -474,5 +493,14 @@ export function reconcileFlows(params: {
     closingAdjustment,
     transitAt,
     excludedIds: [...excluded],
+    movements: working.filter((item) => item.hkd !== null && !excluded.has(item.record.id)).map((item) => {
+      const inOpening = reflectedIn(item, params.openingMs, includedInOpening);
+      const inClosing = reflectedIn(item, params.closingMs, includedInClosing);
+      return {
+        record: item.record, date: item.date, classification: item.entry.classification, currency: item.entry.currency,
+        local: item.signed, rate: parseDecimal(item.entry.fxRate)!, amountHKD: item.hkd!,
+        inWindow: inOpening === true || inClosing === false ? false : inOpening === null || inClosing === null ? null : true,
+      };
+    }),
   };
 }

@@ -111,7 +111,7 @@ function fxTimeProblem(asOf, boundaryMs) {
   return latestFxTime(boundaryMs) - time > CONTINUOUS_PRICE_MAX_AGE_MS ? "fx_time_off_boundary" : null;
 }
 const isListed = (assetType) => assetType === "stock" || assetType === "etf";
-const codeOf = (row) => (row.ticker || row.name).trim().toUpperCase();
+const codeOf = (row) => `${(row.ticker || row.name).trim().toUpperCase()}${row.instrumentId ? `#${row.instrumentId}` : ""}`;
 function isBorrowing(row) {
   return row.isLiability === true || row.assetId === "crypto_liabilities" || row.ticker === "CRYPTO-DEBT";
 }
@@ -318,7 +318,8 @@ function valueSnapshot(snapshot, boundaryMs, label) {
     issues,
     net,
     valuationMs,
-    rates
+    rates,
+    rows
   };
 }
 export {

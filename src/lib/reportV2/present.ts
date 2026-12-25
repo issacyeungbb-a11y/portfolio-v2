@@ -1,6 +1,7 @@
 import type { DisplayCurrency } from '../../types/portfolio';
 import type { ReportFactsV2, ReportV2Return, ReturnMethod } from '../../types/reportV2';
 import { parseDecimal, toFixedText, toText, decimal, multiply, roundTo, sum } from './decimal.js';
+import { buildAssetLines, buildDecisionSections, buildPhase2Sections, phase2ReasonLabels, type PresentTools } from './presentPhase2.js';
 import { convertStrict, normalizeFxRates } from './valuation.js';
 
 /** 顯示、複製及匯出共用同一套文字，確保金額一致。 */
@@ -34,6 +35,7 @@ const reasonLabels: Record<string, string> = {
   irr_no_unique_solution: '資金加權回報沒有唯一解',
   large_flows: '期內資金進出佔期初淨資產一成以上，回報對入帳日期敏感',
   not_annualized: '只列期間回報，不作年化',
+  ...phase2ReasonLabels,
 };
 const methodLabels: Record<ReturnMethod, string> = {
   time_weighted: '時間加權',
@@ -126,6 +128,19 @@ function returnLine(key: string, label: string, entry: ReportV2Return): ReportV2
   };
 }
 
+function toolsFor(facts: ReportFactsV2, currency: DisplayCurrency): PresentTools {
+  const rates = facts.balances.closing?.fxRates ?? facts.balances.opening?.fxRates ?? { HKD: '1' };
+  return {
+    money: (value, sign = false) => presentHKD(value, currency, rates, { sign }), ratio: (value) => formatRatio(value), reasons: describeReasons, account: accountLabel,
+    join: (...notes) => notes.filter(Boolean).join('｜') || undefined, residual: (total, parts) => roundingNote(total, parts, currency, rates),
+  };
+}
+
+/** 各項資產的完整歸因清單，包括已清倉資產。 */
+export const buildAssetSections = (facts: ReportFactsV2, currency: DisplayCurrency) => buildAssetLines(facts, toolsFor(facts, currency));
+/** 逐宗成交及換倉；內含使用者自行填寫的理由，不可送往模型或外部服務。 */
+export const buildTrackingSections = (facts: ReportFactsV2, currency: DisplayCurrency) => buildDecisionSections(facts, toolsFor(facts, currency));
+
 export function buildReportSections(facts: ReportFactsV2, currency: DisplayCurrency): ReportV2Section[] {
   const { opening, closing } = facts.balances;
   const { performance, flows, period } = facts;
@@ -180,6 +195,7 @@ export function buildReportSections(facts: ReportFactsV2, currency: DisplayCurre
       returnLine('moneyWeighted', '個人資金加權回報', performance.moneyWeighted),
     ] },
   ];
+  sections.push(...buildPhase2Sections(facts, toolsFor(facts, currency)));
   if (performance.scenario) {
     sections.push({ key: 'scenario', title: '情境估算（並非正式結果）', lines: [
       { key: 'scenarioAssumption', label: '假設', value: performance.scenario.assumption },
@@ -205,7 +221,7 @@ export function buildCopyTextV2(facts: ReportFactsV2, body: string, currency: Di
     `${facts.period.label}投資月報${facts.revision ? `（第 ${facts.revision} 版）` : ''}`,
     `生成時間：${facts.generatedAt}`,
     `顯示幣別：${currency}${rate}`,
-    ...buildReportSections(facts, currency).flatMap((section) => [
+    ...[...buildReportSections(facts, currency), ...buildAssetSections(facts, currency), ...buildTrackingSections(facts, currency)].flatMap((section) => [
       '', `【${section.title}】`,
       ...section.lines.map((line) => `${line.label}：${line.value}${line.note ? `（${line.note}）` : ''}`),
     ]),

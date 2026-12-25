@@ -133,14 +133,15 @@ function fxTimeProblem(asOf: string | null | undefined, boundaryMs: number): str
 
 /** 股票與基金同屬上市證券；同一代號在不同帳戶登記為不同類型時，仍是同一項資產。 */
 const isListed = (assetType: string) => assetType === 'stock' || assetType === 'etf';
-const codeOf = (row: SnapshotHoldingInput) => (row.ticker || row.name).trim().toUpperCase();
+/** 有註明合約或槓桿識別者，不可與同代號的其他項目合併。 */
+const codeOf = (row: SnapshotHoldingInput) => `${(row.ticker || row.name).trim().toUpperCase()}${row.instrumentId ? `#${row.instrumentId}` : ''}`;
 
 /** 借貸的唯一辨認規則；零時估值還原負債時亦須沿用，不可另立定義。 */
 export function isBorrowing(row: Pick<SnapshotHoldingInput, 'assetId' | 'ticker' | 'isLiability'>) {
   return row.isLiability === true || row.assetId === 'crypto_liabilities' || row.ticker === 'CRYPTO-DEBT';
 }
 
-interface ValuedRow {
+export interface ValuedRow {
   row: SnapshotHoldingInput;
   currency: string;
   quantity: Decimal;
@@ -159,6 +160,8 @@ export interface ValuationResult {
   net: Decimal | null;
   valuationMs: number | null;
   rates: FxTable;
+  /** 逐筆估值，供損益歸因按帳戶計算。 */
+  rows: ValuedRow[];
 }
 
 export function valueSnapshot(snapshot: SnapshotInput, boundaryMs: number, label: '期初' | '期末' | '期內'): ValuationResult {
@@ -384,5 +387,6 @@ export function valueSnapshot(snapshot: SnapshotInput, boundaryMs: number, label
     net,
     valuationMs,
     rates,
+    rows,
   };
 }

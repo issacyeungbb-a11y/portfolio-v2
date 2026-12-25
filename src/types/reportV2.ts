@@ -2,8 +2,10 @@
  * 投資月報 2.0 的事實資料。
  * 金額、匯率及比率一律為十進位字串；null 代表未有資料，零只代表已知為零。
  */
+import type { MonthlyPhase2Input, ReportV2Attribution, ReportV2Benchmarks, ReportV2Decisions } from './reportV2Phase2';
+
 export type ReportV2Severity = 'blocking' | 'review' | 'info';
-export type ReportV2Area = 'period' | 'valuation' | 'fx' | 'flows' | 'performance';
+export type ReportV2Area = 'period' | 'valuation' | 'fx' | 'flows' | 'performance' | 'attribution' | 'benchmark' | 'decision';
 
 export interface ReportV2Issue {
   code: string;
@@ -59,6 +61,8 @@ export interface SnapshotHoldingInput {
   priceAsOf?: string | null;
   priceEvidence?: PriceEvidence | null;
   isLiability?: boolean;
+  /** 合約、槓桿倍數等識別；代號相同而識別不同者不可合併。 */
+  instrumentId?: string | null;
 }
 
 export interface SnapshotInput {
@@ -105,7 +109,13 @@ export interface CashFlowRecord {
   /** 入帳匯率的憑證來源及報價日期。 */
   fxRateSource?: string | null;
   fxRateDate?: string | null;
+  /** 收益屬股息或利息；沒有註明即列為未分類。 */
+  incomeKind?: IncomeKind | null;
+  /** 派息所屬資產的代號。 */
+  incomeTicker?: string | null;
 }
+
+export type IncomeKind = 'dividend' | 'interest';
 
 export interface SnapshotFlowRecord {
   date: string;
@@ -160,7 +170,8 @@ export interface FlowReviewHistoryEntry {
   invalidated: InvalidatedConfirmation[];
 }
 
-export interface MonthlyFactsInput {
+/** 第二階段的輸入全部選填；沒有提供買賣紀錄時，只作第一階段計算。 */
+export interface MonthlyFactsInput extends MonthlyPhase2Input {
   monthKey: string;
   generatedAt: string;
   opening: SnapshotInput | null;
@@ -340,6 +351,7 @@ export interface ReportFactsV2 {
     closingSnapshotId: string | null;
     valuationSnapshotIds: string[];
     flowRecordIds: string[];
+    tradeIds?: string[];
     inputDigest: string;
   };
   balances: { opening: ReportV2Balance | null; closing: ReportV2Balance | null };
@@ -348,9 +360,11 @@ export interface ReportFactsV2 {
   allocation: ReportV2Allocation[];
   flows: ReportV2Flows;
   performance: ReportV2Performance;
-  /** 第二至四階段使用；未啟用時固定為 null。 */
-  attribution: null;
-  benchmarks: null;
+  /** 第二階段；沒有提供買賣紀錄時為 null。舊版報告沒有 decisions 欄。 */
+  attribution: ReportV2Attribution | null;
+  benchmarks: ReportV2Benchmarks | null;
+  decisions?: ReportV2Decisions | null;
+  /** 第三及第四階段使用；未啟用時固定為 null。 */
   stress: null;
   evidence: null;
   actions: null;
@@ -374,6 +388,8 @@ export interface FlowAnnotation {
   fxRateDate?: string | null;
   /** 只供原始紀錄沒有金額時補充（例如實物轉入轉出當時的港元價值）。 */
   amountHKD?: string | null;
+  incomeKind?: IncomeKind | null;
+  incomeTicker?: string | null;
 }
 
 export interface MonthlyFlowReview {

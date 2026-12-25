@@ -11,6 +11,8 @@ function applyFlowAnnotations(records, annotations = {}) {
     if (annotation.classification) next.classification = annotation.classification;
     if (annotation.effectiveAt) next.effectiveAt = annotation.effectiveAt;
     if (annotation.transferGroupId) next.transferGroupId = annotation.transferGroupId;
+    if (annotation.incomeKind) next.incomeKind = annotation.incomeKind;
+    if (annotation.incomeTicker) next.incomeTicker = annotation.incomeTicker;
     if (annotation.fxRateToHKD) {
       next.fxRateToHKD = annotation.fxRateToHKD;
       next.fxRateSource = annotation.fxRateSource ?? null;
@@ -73,7 +75,9 @@ function flowDigests(records, accounts, ratesByDate) {
       effectiveAt: parseInstant(record.effectiveAt),
       classification: record.classification ?? null,
       transferGroupId: record.transferGroupId ?? null,
-      ...applied(record)
+      ...applied(record),
+      // 收益性質影響歸因；沒有註明時不列入，令第一階段的確認維持有效。
+      ...record.incomeKind || record.incomeTicker ? { income: [record.incomeKind ?? null, record.incomeTicker ?? null] } : {}
     })).sort((left, right) => `${left.source}|${left.id}`.localeCompare(`${right.source}|${right.id}`))
   )]));
 }
@@ -407,7 +411,21 @@ function reconcileFlows(params) {
     openingAdjustment,
     closingAdjustment,
     transitAt,
-    excludedIds: [...excluded]
+    excludedIds: [...excluded],
+    movements: working.filter((item) => item.hkd !== null && !excluded.has(item.record.id)).map((item) => {
+      const inOpening = reflectedIn(item, params.openingMs, includedInOpening);
+      const inClosing = reflectedIn(item, params.closingMs, includedInClosing);
+      return {
+        record: item.record,
+        date: item.date,
+        classification: item.entry.classification,
+        currency: item.entry.currency,
+        local: item.signed,
+        rate: parseDecimal(item.entry.fxRate),
+        amountHKD: item.hkd,
+        inWindow: inOpening === true || inClosing === false ? false : inOpening === null || inClosing === null ? null : true
+      };
+    })
   };
 }
 export {

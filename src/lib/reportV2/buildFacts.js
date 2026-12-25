@@ -1,11 +1,14 @@
+import { buildAttribution } from "./attribution.js";
 import { absolute, decimal, divide, multiply, sum, toText, ZERO } from "./decimal.js";
+import { buildBenchmarks } from "./benchmarks.js";
+import { buildDecisions } from "./decisions.js";
 import { digestOf } from "./digest.js";
 import { reconcileFlows } from "./flows.js";
 import { buildMonthPeriod, DAY_MS, hongKongMidnight, parseInstant, toHongKongIso } from "./period.js";
 import { describeOffset, formatHongKongTime } from "./present.js";
 import { EXACT_VALUATION_GAP_MS, investmentResult, modifiedDietz, moneyWeighted, remainingWeight, timeWeighted } from "./returns.js";
 import { valueSnapshot } from "./valuation.js";
-const REPORT_V2_ALGORITHM_VERSION = "2026-12-phase1-3";
+const REPORT_V2_ALGORITHM_VERSION = "2026-12-phase2-1";
 const MONTH_PROXY_MAX_OFFSET_MS = 1.5 * DAY_MS;
 const LARGE_FLOW_RATIO = decimal("0.1");
 const emptyReturn = (reasons) => ({
@@ -162,11 +165,40 @@ function buildMonthlyFactsV2(input) {
   }
   const changeReasons = valuationReasons.filter((reason) => reason !== "valuation_time_unknown");
   const change = bookBegin !== null && bookEnd !== null ? bookEnd - bookBegin : null;
+  const attributed = input.trades === void 0 ? null : buildAttribution({
+    input,
+    opening,
+    closing,
+    openingMs,
+    closingMs,
+    movements: reconciled.movements,
+    transitDelta: begin === null || end === null || bookBegin === null || bookEnd === null ? ZERO : end - bookEnd - (begin - bookBegin),
+    total: result,
+    totalReasons: resultReasons
+  });
+  if (attributed) issues.push(...attributed.issues);
+  const benchmarks = attributed && buildBenchmarks({
+    input,
+    period,
+    opening,
+    closing,
+    openingMs,
+    closingMs,
+    begin,
+    end,
+    window: reconciled.window,
+    movements: reconciled.movements,
+    portfolio: snapshotPeriod,
+    verified: result !== null,
+    resultReasons,
+    attributed
+  });
+  const decisions = attributed && buildDecisions(input, attributed.trades, closingMs);
   const alignment = !opening || !closing || openingMs === null || closingMs === null ? "unknown" : opening.balance.aligned && closing.balance.aligned ? "aligned" : "deviated";
   return {
     schemaVersion: 2,
     algorithmVersion: REPORT_V2_ALGORITHM_VERSION,
-    policyVersion: null,
+    policyVersion: benchmarks?.policy.version == null ? null : `v${benchmarks.policy.version}`,
     revision: null,
     generatedAt: input.generatedAt,
     period,
@@ -175,6 +207,7 @@ function buildMonthlyFactsV2(input) {
       closingSnapshotId: input.closing?.id ?? null,
       valuationSnapshotIds: (input.valuations ?? []).map((snapshot) => snapshot.id),
       flowRecordIds: flows.entries.map((entry) => entry.id),
+      ...input.trades === void 0 ? {} : { tradeIds: input.trades.map((trade) => trade.id) },
       // 生成時間、登記時間、確認時間及確認證據不影響結果，不列入摘要；失效的確認一律只記為失效。
       inputDigest: digestOf({
         ...input,
@@ -202,8 +235,9 @@ function buildMonthlyFactsV2(input) {
       moneyWeighted: money,
       scenario
     },
-    attribution: null,
-    benchmarks: null,
+    attribution: attributed?.attribution ?? null,
+    benchmarks,
+    decisions,
     stress: null,
     evidence: null,
     actions: null,

@@ -1,7 +1,10 @@
 import type {
   MonthlyFactsInput, ReportFactsV2, ReportV2Issue, ReportV2Return, ReturnMethod,
 } from '../../types/reportV2';
+import { buildAttribution } from './attribution.js';
 import { absolute, decimal, divide, multiply, sum, toText, ZERO, type Decimal } from './decimal.js';
+import { buildBenchmarks } from './benchmarks.js';
+import { buildDecisions } from './decisions.js';
 import { digestOf } from './digest.js';
 import { reconcileFlows, type ResolvedFlow } from './flows.js';
 import { buildMonthPeriod, DAY_MS, hongKongMidnight, parseInstant, toHongKongIso } from './period.js';
@@ -9,7 +12,7 @@ import { describeOffset, formatHongKongTime } from './present.js';
 import { EXACT_VALUATION_GAP_MS, investmentResult, modifiedDietz, moneyWeighted, remainingWeight, timeWeighted, type ReturnResult } from './returns.js';
 import { valueSnapshot, type ValuationResult } from './valuation.js';
 
-export const REPORT_V2_ALGORITHM_VERSION = '2026-12-phase1-3';
+export const REPORT_V2_ALGORITHM_VERSION = '2026-12-phase2-1';
 
 /** 快照日期與月份界線相差超過一日，便不足以代表該自然月。 */
 const MONTH_PROXY_MAX_OFFSET_MS = 1.5 * DAY_MS;
@@ -162,13 +165,25 @@ export function buildMonthlyFactsV2(input: MonthlyFactsInput): ReportFactsV2 {
 
   const changeReasons = valuationReasons.filter((reason) => reason !== 'valuation_time_unknown');
   const change = bookBegin !== null && bookEnd !== null ? bookEnd - bookBegin : null;
+  // 沒有提供買賣紀錄時不作歸因；提供空白清單則代表已知期內沒有成交。
+  const attributed = input.trades === undefined ? null : buildAttribution({
+    input, opening, closing, openingMs, closingMs, movements: reconciled.movements,
+    transitDelta: begin === null || end === null || bookBegin === null || bookEnd === null ? ZERO : (end - bookEnd) - (begin - bookBegin),
+    total: result, totalReasons: resultReasons,
+  });
+  if (attributed) issues.push(...attributed.issues);
+  const benchmarks = attributed && buildBenchmarks({
+    input, period, opening, closing, openingMs, closingMs, begin, end, window: reconciled.window, movements: reconciled.movements,
+    portfolio: snapshotPeriod, verified: result !== null, resultReasons, attributed,
+  });
+  const decisions = attributed && buildDecisions(input, attributed.trades, closingMs);
   const alignment = !opening || !closing || openingMs === null || closingMs === null ? 'unknown'
     : opening.balance.aligned && closing.balance.aligned ? 'aligned' : 'deviated';
 
   return {
     schemaVersion: 2,
     algorithmVersion: REPORT_V2_ALGORITHM_VERSION,
-    policyVersion: null,
+    policyVersion: benchmarks?.policy.version == null ? null : `v${benchmarks.policy.version}`,
     revision: null,
     generatedAt: input.generatedAt,
     period,
@@ -177,6 +192,7 @@ export function buildMonthlyFactsV2(input: MonthlyFactsInput): ReportFactsV2 {
       closingSnapshotId: input.closing?.id ?? null,
       valuationSnapshotIds: (input.valuations ?? []).map((snapshot) => snapshot.id),
       flowRecordIds: flows.entries.map((entry) => entry.id),
+      ...(input.trades === undefined ? {} : { tradeIds: input.trades.map((trade) => trade.id) }),
       // 生成時間、登記時間、確認時間及確認證據不影響結果，不列入摘要；失效的確認一律只記為失效。
       inputDigest: digestOf({
         ...input,
@@ -201,7 +217,7 @@ export function buildMonthlyFactsV2(input: MonthlyFactsInput): ReportFactsV2 {
       investmentResultReasons: result === null ? resultReasons : [],
       snapshotPeriod, estimatedMonth, formalMonth, moneyWeighted: money, scenario,
     },
-    attribution: null, benchmarks: null, stress: null, evidence: null, actions: null,
+    attribution: attributed?.attribution ?? null, benchmarks, decisions, stress: null, evidence: null, actions: null,
     quality: {
       valuation: !closing ? 'unavailable' : opening?.balance.complete && closing.balance.complete ? 'ok' : 'partial',
       alignment,
