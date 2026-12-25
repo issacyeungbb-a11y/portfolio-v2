@@ -41,6 +41,8 @@ export interface PriceEvidence {
   coversUntil?: string | null;
   /** 來源證實截至界線為止，該市場最近一個有交易的當地日期。 */
   lastSessionDate?: string | null;
+  /** 收市價如取自個別發佈的報價（而非按日期列出的日線紀錄），記錄來源原本的發佈時間。 */
+  publishedAt?: string | null;
 }
 
 export interface SnapshotHoldingInput {

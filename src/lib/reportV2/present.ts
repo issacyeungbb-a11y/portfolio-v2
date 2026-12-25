@@ -17,6 +17,7 @@ const reasonLabels: Record<string, string> = {
   price_time_unknown: '部分資產沒有報價時間',
   price_time_off_boundary: '部分報價過舊，不足以代表月份界線當刻',
   price_after_boundary: '部分報價在月份界線之後，不可採用',
+  close_not_proven: '部分報價在收市後才發佈，來源沒有列明是正式收市價',
   market_hours_unknown: '部分市場的交易時段不詳',
   fx_time_unknown: '匯率沒有保存報價時間',
   fx_time_off_boundary: '匯率報價過舊',

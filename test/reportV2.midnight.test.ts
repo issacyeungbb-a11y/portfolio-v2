@@ -103,10 +103,17 @@ test('零時價格：休市採用最近收市；停牌或缺資料不會當作�
     { date: '2026-11-27', openAt: ms('2026-11-27T09:30:00-05:00'), closeAt: ms('2026-11-27T13:00:00-05:00') },
   ], ms('2026-11-27T00:00:00+08:00'));
   assert.deepEqual(holiday.ok && [holiday.price, holiday.evidence.basis], ['70', 'last_close']);
-  // 日線漏列收市價時，只可用收市後而在截止前的最近報價補上。
-  const missingClose = (price: number, at: string) => selectListedPrice({ ...series([{ date: '2026-10-30', close: null }]), latestQuote: { price, at: ms(at) } }, demoSessions.USD, sunday);
-  const filled = missingClose(48.5, '2026-10-30T16:00:01-04:00');
-  assert.deepEqual(filled.ok && [filled.price, filled.evidence.basis], ['48.5', 'last_close']);
+  // 日線漏列收市價時，只接受來源列明是該日收市價、並在截止前發佈的報價；原價及原發佈時間照樣保存。
+  const missingClose = (price: number, at: string, officialCloseDate: string | null = '2026-10-30') =>
+    selectListedPrice({ ...series([{ date: '2026-10-30', close: null }]), latestQuote: { price, at: ms(at), officialCloseDate } }, demoSessions.USD, sunday);
+  assert.deepEqual(missingClose(48.5, '2026-10-30T16:00:01-04:00'), {
+    ok: true, price: '48.5', currency: 'USD', priceAsOf: '2026-10-31T04:00:01+08:00',
+    evidence: { source: '模擬', basis: 'last_close', coversUntil: '2026-10-31T04:00:00+08:00', lastSessionDate: '2026-10-30', publishedAt: '2026-10-31T04:00:01+08:00' },
+  });
+  // 同一報價如沒有證明，或列明屬另一交易日，即使只遲一秒亦只可另列參考。
+  for (const proof of [null, '2026-10-29']) assert.deepEqual(missingClose(48.5, '2026-10-30T16:00:01-04:00', proof), {
+    ok: false, reason: 'close_not_proven', estimate: { price: '48.5', currency: 'USD', quotedAt: '2026-10-31T04:00:01+08:00', source: '模擬' },
+  });
   for (const at of ['2026-10-30T15:59:59-04:00', '2026-11-01T00:00:01+08:00']) assert.deepEqual(missingClose(48.5, at), { ok: false, reason: 'no_close_for_session' }, at);
   assert.deepEqual(selectContinuousPrice({ source: '模擬', currency: 'USD', closes: [], bars: [bar(0, 5)] }, CUTOFF), { ok: false, reason: 'no_price_before_cutoff' });
 });

@@ -149,7 +149,7 @@ test('補測06：期初或期末日期矛盾即停算損益及各項回報，資
 const CLOSE = Date.parse(MONTH_END);
 const at = (offsetSeconds: number) => new Date(CLOSE + offsetSeconds * 1000).toISOString();
 const formal = (holding: Partial<SnapshotHoldingInput>, options: Parameters<typeof snapshot>[2] = {}, end = MONTH_END, start = MONTH_START) => build(confirmAll(monthInput({
-  opening: snapshot(start, [stock(1, 100, { assetType: holding.assetType ?? 'stock', currency: holding.currency ?? 'HKD', priceAsOf: start })], holding.currency === 'USD' ? { fxAsOf: { USD: '2026-10-31T04:59:00+08:00' } } : {}),
+  opening: snapshot(start, [stock(1, 100, { assetType: holding.assetType ?? 'stock', currency: holding.currency ?? 'HKD' })], holding.currency === 'USD' ? { fxAsOf: { USD: '2026-10-31T04:59:00+08:00' } } : {}),
   closing: snapshot(end, [stock(1, 110, holding)], options),
 }))).performance.formalMonth;
 

@@ -10,6 +10,7 @@ import { normalizeCurrencyCode } from '../currency.js';
 import { SETTLEMENT_CURRENCY, calculateSettlementCashDelta } from '../portfolio/tradeSettlement.js';
 import { multiply, ONE, parseDecimal, toText, ZERO, type Decimal } from './decimal.js';
 import { DAY_MS, hongKongDate, hongKongMidnight, MINUTE_MS, parseInstant, toHongKongIso } from './period.js';
+import { isBorrowing } from './valuation.js';
 
 type Numeric = number | string;
 
@@ -17,20 +18,29 @@ type Numeric = number | string;
 
 export interface PriceBar { startAt: number; endAt: number; close: Numeric | null; volume?: number | null }
 export interface MarketSession { date: string; openAt: number; closeAt: number }
+export interface LatestQuote {
+  price: Numeric;
+  /** 來源原本的報價或發佈時間。 */
+  at: number;
+  /** 來源明文列為某交易日正式收市價時，該交易日的當地日期；沒有明文即不可填寫，不得按時間推斷。 */
+  officialCloseDate?: string | null;
+}
 export interface PriceSeries {
   source: string;
   currency: string;
   bars: PriceBar[];
   /** 每個當地交易日的正式收市價。 */
   closes: Array<{ date: string; close: Numeric | null }>;
-  /** 來源的最近報價。只在日線漏列收市價時，用收市後、截止前的報價補上。 */
-  latestQuote?: { price: Numeric; at: number } | null;
+  /** 來源的最近報價。單憑時間在收市之後，不足以證明是收市價。 */
+  latestQuote?: LatestQuote | null;
   /** 股份拆細或合併的生效時間；截止後才生效者會令歷史價格與當時數量不符。 */
   splitTimes?: number[];
 }
 export type MidnightPrice =
   | { ok: true; price: string; currency: string; priceAsOf: string; evidence: PriceEvidence }
-  | { ok: false; reason: string };
+  | { ok: false; reason: string; estimate?: QuoteEstimate };
+/** 未能證明是收市價的報價：保留原價及原時間供人手參考，不會用於估值。 */
+export interface QuoteEstimate { price: string; currency: string; quotedAt: string; source: string }
 
 const positive = (value: Numeric | null | undefined) => {
   const parsed = parseDecimal(value ?? null);
@@ -76,20 +86,27 @@ export function selectListedPrice(series: PriceSeries, sessions: MarketSession[]
       evidence: { source: series.source, basis: 'last_trade', coversUntil: toHongKongIso(bar.endAt), lastSessionDate: session.date },
     };
   }
-  const latest = series.latestQuote;
-  const close = positive(series.closes.find((entry) => entry.date === session.date)?.close) ??
-    (latest && latest.at >= session.closeAt && latest.at <= cutoffMs ? positive(latest.price) : null);
-  return close === null ? { ok: false, reason: 'no_close_for_session' } : {
-    ok: true, price: close, currency, priceAsOf: toHongKongIso(session.closeAt),
+  const recorded = positive(series.closes.find((entry) => entry.date === session.date)?.close);
+  if (recorded !== null) return {
+    ok: true, price: recorded, currency, priceAsOf: toHongKongIso(session.closeAt),
     evidence: { source: series.source, basis: 'last_close', coversUntil: toHongKongIso(session.closeAt), lastSessionDate: session.date },
   };
+  // 日線漏列收市價：只接受來源明文列為該日收市價的報價，並保留其原本的發佈時間。
+  const latest = series.latestQuote;
+  const price = latest && latest.at >= session.closeAt && latest.at <= cutoffMs ? positive(latest.price) : null;
+  if (!latest || price === null) return { ok: false, reason: 'no_close_for_session' };
+  const quotedAt = toHongKongIso(latest.at);
+  return latest.officialCloseDate === session.date ? {
+    ok: true, price, currency, priceAsOf: quotedAt,
+    evidence: { source: series.source, basis: 'last_close', coversUntil: toHongKongIso(session.closeAt), lastSessionDate: session.date, publishedAt: quotedAt },
+  } : { ok: false, reason: 'close_not_proven', estimate: { price, currency, quotedAt, source: series.source } };
 }
 
 /* ---------- 二、零時當刻的持倉、現金及負債 ---------- */
 
 export type HoldingIdentity = Pick<SnapshotHoldingInput, 'assetId' | 'ticker' | 'name' | 'assetType' | 'accountSource' | 'currency' | 'isLiability'>;
-/** 事件對一項持倉數量，或一個現金、負債帳戶餘額的影響。row 為 null 代表未能確定是哪一項。 */
-export interface StateLeg { row: HoldingIdentity | null; field: 'quantity' | 'balance'; delta: Numeric }
+/** 事件對一項持倉數量，或一個現金、負債帳戶餘額的影響。row 為 null 代表未能確定是哪一項；delta 為 null 代表方向或金額不明。 */
+export interface StateLeg { row: HoldingIdentity | null; field: 'quantity' | 'balance'; delta: Numeric | null }
 export interface StateEvent {
   id: string;
   kind: 'trade' | 'cash_flow' | 'borrowing';
@@ -113,6 +130,7 @@ export const midnightReasonText: Record<string, string> = {
   cutoff_inside_bar: '價格區間跨越截止時間，未能分辨截止前最後成交',
   no_trade_before_cutoff: '市場正在交易，但截止前沒有成交紀錄',
   no_close_for_session: '最近一個交易日沒有收市價',
+  close_not_proven: '只有收市後的報價，來源沒有列明是該日收市價',
   market_session_unknown: '未能證實市場最近的交易日',
   split_after_cutoff: '截止後有股份拆細或合併，歷史價格與當時數量不符',
   price_not_supplied: '沒有取得價格',
@@ -122,7 +140,10 @@ export const midnightReasonText: Record<string, string> = {
   event_time_unknown: '只有日期，不能判斷在零時之前或之後，須補充成交時間',
   snapshot_inclusion_unknown: '未能證實早上六時快照已否包含此項',
   event_changed_after_snapshot: '紀錄在快照後曾改動，不能用來倒推',
-  account_not_identified: '未能確定對應的現金帳戶',
+  direction_unknown: '未能確定增減方向或金額',
+  account_not_identified: '未能確定對應的現金或負債帳戶',
+  liability_over_reversed: '還原後負債變成正數，紀錄與快照互相矛盾',
+  quantity_over_reversed: '還原後持倉變成負數，紀錄與快照互相矛盾',
 };
 
 /** 日期在某時區內由何時開始；用於只有日期的紀錄，只排除不可能的情況，不推定時間。 */
@@ -152,13 +173,16 @@ export function occurredBefore(event: Pick<StateEvent, 'at' | 'date' | 'dateZone
 const decide = (before: boolean | null, reflected: boolean | null): StateAction =>
   before === null || reflected === null ? 'unresolved' : before ? (reflected ? 'kept' : 'added') : reflected ? 'reversed' : 'ignored';
 
-const isBalanceRow = (row: Pick<SnapshotHoldingInput, 'assetType' | 'isLiability'>) => row.assetType === 'cash' || row.isLiability === true;
+const isBalanceRow = (row: Pick<SnapshotHoldingInput, 'assetId' | 'ticker' | 'assetType' | 'isLiability'>) => row.assetType === 'cash' || isBorrowing(row);
 const rowKey = (row: HoldingIdentity) => row.assetId || [row.assetType, row.ticker, row.accountSource, row.currency].join('|');
 
 export function rebuildState(holdings: SnapshotHoldingInput[], events: StateEvent[], cutoffMs: number) {
   const rows = new Map(holdings.map((row) => {
     const [quantity, price] = [parseDecimal(row.quantity), parseDecimal(row.price)];
-    return [rowKey(row), { row, quantity, balance: quantity === null || price === null ? null : multiply(quantity, price) }];
+    const stored = quantity === null || price === null ? null : multiply(quantity, price);
+    // 負債可能以正數或負數保存，須先統一為負數才可加減事件；一般現金保持原有正負號。
+    const balance = stored !== null && stored > ZERO && isBorrowing(row) ? -stored : stored;
+    return [rowKey(row), { row, quantity, balance }];
   }));
   const broken = new Set<string>();
   const trace: StateTrace[] = [];
@@ -173,32 +197,39 @@ export function rebuildState(holdings: SnapshotHoldingInput[], events: StateEven
       : action !== 'unresolved' ? null : before === null ? 'event_time_unknown' : 'snapshot_inclusion_unknown';
     if (action !== 'kept' && action !== 'ignored') {
       for (const leg of event.legs) {
-        const delta = parseDecimal(leg.delta);
-        if (leg.row === null || delta === null) {
+        if (leg.row === null) {
           unidentified += 1;
           reason ??= 'account_not_identified';
           continue;
         }
+        const delta = parseDecimal(leg.delta);
+        if (delta === null) reason ??= 'direction_unknown';
         const key = rowKey(leg.row);
         const current = rows.get(key) ?? { row: { ...leg.row, quantity: 0, price: 0 }, quantity: leg.field === 'balance' ? ONE : ZERO, balance: ZERO };
         rows.set(key, current);
-        if (reason !== null || current[leg.field] === null) broken.add(key);
+        if (reason !== null || delta === null || current[leg.field] === null) broken.add(key);
         else current[leg.field] = (current[leg.field] as Decimal) + (action === 'added' ? delta : -delta);
       }
     }
     trace.push({ id: event.id, label: event.label, action: reason === null ? action : 'unresolved', reason });
   }
   const result: SnapshotHoldingInput[] = [];
+  const conflicts: Array<{ item: string; reason: string }> = [];
   for (const [key, { row, quantity, balance }] of rows) {
     const { marketValueHKD: _stored, priceAsOf: _time, priceEvidence: _evidence, ...identity } = row;
     const isBalance = isBalanceRow(row);
-    // 還原後出現負數持倉，即買賣紀錄與快照互相矛盾。
-    if (!isBalance && quantity !== null && quantity < ZERO) broken.add(key);
+    // 還原後持倉變成負數，或負債變成別人欠自己，即紀錄與快照互相矛盾。
+    const conflict = broken.has(key) ? null : !isBalance && quantity !== null && quantity < ZERO ? 'quantity_over_reversed'
+      : isBorrowing(row) && balance !== null && balance > ZERO ? 'liability_over_reversed' : null;
+    if (conflict !== null) {
+      broken.add(key);
+      conflicts.push({ item: row.name || row.ticker, reason: conflict });
+    }
     if (broken.has(key)) result.push({ ...identity, quantity: null, price: null });
     else if (isBalance) result.push({ ...identity, quantity: 1, price: balance === null ? null : toText(balance) });
     else if (quantity === null || quantity > ZERO) result.push({ ...identity, quantity: quantity === null ? null : toText(quantity), price: null });
   }
-  return { holdings: result, trace, unidentified };
+  return { holdings: result, trace, unidentified, conflicts };
 }
 
 /* ---------- 三、由現有紀錄建立事件 ---------- */
@@ -219,7 +250,7 @@ const zonesOf = (trade: Pick<AssetTransactionEntry, 'assetType' | 'currency'>) =
 };
 
 function cashRow(holdings: SnapshotHoldingInput[], accountSource: string, currency: string): HoldingIdentity | null {
-  const matches = holdings.filter((row) => row.assetType === 'cash' && row.isLiability !== true && row.assetId !== 'crypto_liabilities' &&
+  const matches = holdings.filter((row) => row.assetType === 'cash' && !isBorrowing(row) &&
     row.accountSource === accountSource && normalizeCurrencyCode(row.currency) === currency);
   return matches.length === 1 ? matches[0] : null;
 }
@@ -248,33 +279,52 @@ export function tradeEvent(trade: AssetTransactionEntry, snapshot: SnapshotInput
  * 截止日前一日或更早的流水沿用現有規則視為已反映；其餘須由快照的已包含事件清單證實。
  */
 export function cashFlowEvent(flow: MonthlyFactsInput['cashFlows'][number], snapshot: SnapshotInput, cutoffMs: number): StateEvent | null {
+  if (flow.classification === 'valuation_adjustment') return null;
   const amount = parseDecimal(flow.amount);
   const at = parseInstant(flow.effectiveAt);
   const date = at === null ? flow.date : hongKongDate(at);
-  if (date === null || amount === null || flow.classification === 'valuation_adjustment') return null;
+  const midnight = date === null ? null : hongKongMidnight(date);
   const capturedMs = parseInstant(snapshot.valuationAt) ?? Number.NaN;
   const reflected = snapshot.includedFlowEventIds?.includes(flow.eventId) ? true
-    : at !== null && at > capturedMs || hongKongMidnight(date)! > capturedMs ? false
-    : date < hongKongDate(cutoffMs - 1) ? true : null;
+    : at !== null && at > capturedMs || midnight !== null && midnight > capturedMs ? false
+    : midnight !== null && date! < hongKongDate(cutoffMs - 1) ? true : null;
+  // 與資金核對採用同一套規則：只有「調整」可為負數，類型不明或金額無效者不可猜測增減方向。
+  const known = amount !== null && amount !== ZERO && ['deposit', 'withdrawal', 'adjustment'].includes(flow.type) &&
+    (flow.type === 'adjustment' ? Boolean(flow.classification) : amount > ZERO);
+  const label = !known ? '方向不明的資金紀錄' : flow.type === 'adjustment' ? '調整' : flow.type === 'withdrawal' ? '提款' : '入金';
+  const legs: StateLeg[] = [{ row: cashRow(snapshot.holdings, flow.accountSource, normalizeCurrencyCode(flow.currency)), field: 'balance',
+    delta: !known ? null : toText(flow.type === 'withdrawal' ? -amount : amount) }];
+  // 借還款的流水只記錄現金一方；對應哪一筆負債不明，不可只還原現金。
+  if (flow.classification === 'borrowing') legs.push({ row: null, field: 'balance', delta: null });
   return {
-    id: flow.eventId, kind: 'cash_flow', label: `${flow.type === 'withdrawal' ? '提款' : '入金'} ${flow.currency}`,
-    at: at === null ? null : toHongKongIso(at), date, dateZones: ['Asia/Hong_Kong'], reflected,
-    legs: [{ row: cashRow(snapshot.holdings, flow.accountSource, normalizeCurrencyCode(flow.currency)), field: 'balance', delta: toText(flow.type === 'withdrawal' ? -amount : amount) }],
+    id: flow.eventId, kind: 'cash_flow', label: `${label} ${flow.currency}`,
+    at: at === null ? null : toHongKongIso(at), date: date ?? '', dateZones: ['Asia/Hong_Kong'], reflected, legs,
   };
 }
 
-export interface BorrowingRecord { id: string; at: string | null; date: string; liability: HoldingIdentity; amount: Numeric; reflected: boolean | null }
+export interface BorrowingRecord {
+  id: string; at: string | null; date: string; liability: HoldingIdentity;
+  /** 借入令欠款增加，還款令欠款減少；來源沒有列明即為 null，不可按金額正負推斷。 */
+  direction: 'borrow' | 'repay' | null;
+  /** 一律為正數。 */
+  amount: Numeric | null;
+  reflected: boolean | null;
+}
 
-/** 借入為正數，還款為負數；負債及同帳戶同幣別的現金同時變動。 */
+/** 借入或還款時，負債及同帳戶同幣別的現金同時變動。負債一律以負數計算，與快照以正數或負數保存無關。 */
 export function borrowingEvent(record: BorrowingRecord, snapshot: SnapshotInput): StateEvent {
   const amount = parseDecimal(record.amount);
-  const signed = amount === null ? '' : toText(amount);
+  const known = record.direction !== null && amount !== null && amount > ZERO;
+  const cash = !known ? null : record.direction === 'borrow' ? amount : -amount;
+  // 紀錄稱為負債，但快照沒有標明，即兩者性質不一致，未能確定餘額正負號的意思。
+  const stored = snapshot.holdings.find((row) => rowKey(row) === rowKey(record.liability));
+  const liability = isBorrowing(record.liability) && (stored === undefined || isBorrowing(stored)) ? record.liability : null;
   return {
-    id: record.id, kind: 'borrowing', label: amount !== null && amount < ZERO ? '還款' : '借入', at: record.at, date: record.date,
+    id: record.id, kind: 'borrowing', label: !known ? '方向不明的借還款' : record.direction === 'borrow' ? '借入' : '還款', at: record.at, date: record.date,
     dateZones: ['Asia/Hong_Kong'], reflected: record.reflected,
     legs: [
-      { row: record.liability, field: 'balance', delta: amount === null ? '' : toText(-amount) },
-      { row: cashRow(snapshot.holdings, record.liability.accountSource, normalizeCurrencyCode(record.liability.currency)), field: 'balance', delta: signed },
+      { row: liability, field: 'balance', delta: cash === null ? null : toText(-cash) },
+      { row: cashRow(snapshot.holdings, record.liability.accountSource, normalizeCurrencyCode(record.liability.currency)), field: 'balance', delta: cash === null ? null : toText(cash) },
     ],
   };
 }
@@ -287,8 +337,8 @@ export interface MidnightValuation {
   snapshot: SnapshotInput;
   complete: boolean;
   trace: StateTrace[];
-  /** 未能取得價格或匯率的項目及原因。 */
-  missing: Array<{ item: string; reason: string }>;
+  /** 未能取得價格、匯率，或還原後互相矛盾的項目及原因；estimate 只供參考，沒有計入估值。 */
+  missing: Array<{ item: string; reason: string; estimate?: QuoteEstimate }>;
 }
 
 export function buildMidnightValuation(params: {
@@ -301,7 +351,7 @@ export function buildMidnightValuation(params: {
     throw new Error('零時估值只可由截止當日的快照重建。');
   }
   const state = rebuildState(params.morning.holdings, params.events, cutoffMs);
-  const missing: MidnightValuation['missing'] = [];
+  const missing: MidnightValuation['missing'] = [...state.conflicts];
   const unusable = (result: MidnightPrice | undefined, currency: string) => {
     if (!result) return 'price_not_supplied';
     if (result.ok === false) return result.reason;
@@ -315,7 +365,7 @@ export function buildMidnightValuation(params: {
     const quote = params.quotes[quoteKey(row)];
     const problem = unusable(quote, normalizeCurrencyCode(row.currency));
     if (problem !== null || !quote?.ok) {
-      missing.push({ item: row.ticker, reason: problem ?? 'price_not_supplied' });
+      missing.push({ item: row.ticker, reason: problem ?? 'price_not_supplied', ...(quote?.ok === false && quote.estimate ? { estimate: quote.estimate } : {}) });
       return row;
     }
     return { ...row, price: quote.price, priceAsOf: quote.priceAsOf, priceEvidence: quote.evidence };

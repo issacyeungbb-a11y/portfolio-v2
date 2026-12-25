@@ -94,7 +94,7 @@ export const demoFlows = [
   flow('m-deposit-late', 'deposit', 10_000, '2026-12-01', { effectiveAt: '2026-12-01T01:30:00+08:00' }),
 ];
 /** 凌晨三時借入 500 美元：須同時扣減負債及現金。 */
-export const demoBorrowing = { id: 'm-borrow-late', at: '2026-12-01T03:00:00+08:00', date: '2026-12-01', liability: debtIdentity, amount: 500, reflected: true };
+export const demoBorrowing = { id: 'm-borrow-late', at: '2026-12-01T03:00:00+08:00', date: '2026-12-01', liability: debtIdentity, direction: 'borrow' as const, amount: 500, reflected: true };
 
 export function closingEvents(morning = demoMorning.closing(), trades = demoTrades()): StateEvent[] {
   return [
@@ -104,8 +104,10 @@ export function closingEvents(morning = demoMorning.closing(), trades = demoTrad
   ].filter((event): event is StateEvent => event !== null);
 }
 
-export function midnightDemo(options: { trades?: AssetTransactionEntry[]; quotes?: ReturnType<typeof demoQuotes> } = {}) {
+export function midnightDemo(options: { trades?: AssetTransactionEntry[]; quotes?: ReturnType<typeof demoQuotes>; debtStoredPositive?: boolean } = {}) {
   const morning = demoMorning.closing();
+  // 對照：同一筆負債改以正數保存，結果必須相同。
+  if (options.debtStoredPositive) morning.holdings = morning.holdings.map((row) => (row.assetId === debtIdentity.assetId ? { ...row, price: 1_500 } : row));
   const opening = buildMidnightValuation({ morning: demoMorning.opening(), cutoffDate: '2026-11-01', events: [], ...demoQuotes('opening') });
   const closing = buildMidnightValuation({ morning, cutoffDate: '2026-12-01', events: closingEvents(morning, options.trades), ...(options.quotes ?? demoQuotes('closing')) });
   const before: MonthlyFactsInput = confirmAll(monthInput({ opening: demoMorning.opening(), closing: morning, cashFlows: demoFlows }));

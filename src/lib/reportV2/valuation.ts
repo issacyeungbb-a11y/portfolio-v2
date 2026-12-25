@@ -12,6 +12,8 @@ import { DAY_MS, hongKongDate, MINUTE_MS, parseInstant, toHongKongIso } from './
 export const ALIGNMENT_TOLERANCE_MS = 5 * MINUTE_MS;
 /** 全天候資產、外匯，以及估值時正在交易的市場，最後報價不得早於界線一小時以上；界線之後的一律不用。 */
 const CONTINUOUS_PRICE_MAX_AGE_MS = 60 * MINUTE_MS;
+/** 收市競價及最後報價發佈所需時間；各市場正式收市價均在此時間內產生。 */
+const CLOSING_AUCTION_MINUTES = 30;
 /** 即使來源證實市場休市，收市價亦不得早於界線十日以上。 */
 const LAST_CLOSE_MAX_AGE_MS = 10 * DAY_MS;
 const MONEY_TOLERANCE = decimal('0.01');
@@ -114,11 +116,12 @@ function priceTimeProblem(row: SnapshotHoldingInput, market: string, boundaryMs:
   const quoted = localTime(session.zone, time);
   if (quoted.date < sessionDate || age > LAST_CLOSE_MAX_AGE_MS) return 'price_time_off_boundary';
   const open = expected.open && sessionDate === expected.date;
-  // 成交疏落或半日市時，須有來源證明那是截止前最後一宗成交或當日收市價；否則開市時只接受一小時內的報價，休市時只接受收市前一小時或之後的報價。
-  if (evidence && proven === sessionDate && (!open || evidence.basis === 'last_trade')) return null;
-  const recent = open ? age <= CONTINUOUS_PRICE_MAX_AGE_MS
-    : quoted.date > sessionDate || (quoted.minutes + 60) >= session.close;
-  return recent ? null : 'price_time_off_boundary';
+  // 成交疏落、半日市或收市後才發佈的價格，須有來源證明：開市時證明是截止前最後一宗成交，休市時證明是該日收市價。
+  if (evidence && proven === sessionDate && evidence.basis === (open ? 'last_trade' : 'last_close')) return null;
+  if (open) return age <= CONTINUOUS_PRICE_MAX_AGE_MS ? null : 'price_time_off_boundary';
+  // 沒有證明時，只接受收市前一小時至收市後半小時（包括收市競價）的報價；其後的可能是盤後價，不可當作收市價。
+  if (quoted.date > sessionDate || quoted.minutes > session.close + CLOSING_AUCTION_MINUTES) return 'close_not_proven';
+  return quoted.minutes + 60 >= session.close ? null : 'price_time_off_boundary';
 }
 
 function fxTimeProblem(asOf: string | null | undefined, boundaryMs: number): string | null {
@@ -132,7 +135,8 @@ function fxTimeProblem(asOf: string | null | undefined, boundaryMs: number): str
 const isListed = (assetType: string) => assetType === 'stock' || assetType === 'etf';
 const codeOf = (row: SnapshotHoldingInput) => (row.ticker || row.name).trim().toUpperCase();
 
-function isBorrowing(row: SnapshotHoldingInput) {
+/** 借貸的唯一辨認規則；零時估值還原負債時亦須沿用，不可另立定義。 */
+export function isBorrowing(row: Pick<SnapshotHoldingInput, 'assetId' | 'ticker' | 'isLiability'>) {
   return row.isLiability === true || row.assetId === 'crypto_liabilities' || row.ticker === 'CRYPTO-DEBT';
 }
 

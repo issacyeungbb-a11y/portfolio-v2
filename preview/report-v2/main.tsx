@@ -187,7 +187,8 @@ function ExecutionDemo() {
 
 function Midnight() {
   const [timed, setTimed] = useState(true);
-  const demo = useMemo(() => midnightDemo({ trades: timed ? demoTrades() : demoTradesWithoutTime() }), [timed]);
+  const [positive, setPositive] = useState(false);
+  const demo = useMemo(() => midnightDemo({ trades: timed ? demoTrades() : demoTradesWithoutTime(), debtStoredPositive: positive }), [timed, positive]);
   const [morning, rebuilt] = useMemo(() => [buildMonthlyFactsV2(demo.before), buildMonthlyFactsV2(demo.after)], [demo]);
   const before = new Map(demo.before.closing!.holdings.map((row) => [row.assetId, row]));
   const cell = (row: { assetType: string; quantity: unknown; price: unknown } | undefined) =>
@@ -197,6 +198,7 @@ function Midnight() {
       <h2>零時估值隔離模擬</h2>
       <p className="table-hint">由早上六時快照及事件紀錄，還原 2026 年 12 月 1 日零時的數量、現金、負債、價格及匯率。全部資料均為虛構；此功能未接入排程、資料庫或正式報告。</p>
       <label><input type="checkbox" checked={timed} onChange={(event) => setTimed(event.target.checked)} /> 凌晨買入已填寫成交時間</label>
+      <label><input type="checkbox" checked={positive} onChange={(event) => setPositive(event.target.checked)} /> 六時快照的融資以正數保存（標明為負債）</label>
       <h3>期末結果</h3>
       <ul className="report-v2-limitations">
         <li>六時快照淨資產：<strong data-testid="morning-net">{hkd(morning.balances.closing?.netAssetsHKD)}</strong></li>

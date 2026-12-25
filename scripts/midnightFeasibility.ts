@@ -72,6 +72,7 @@ async function series(code: string, interval: string, cutoff: number): Promise<P
   const daily = await chart(code, '1d', cutoff - 12 * DAY, cutoff + 2 * DAY);
   if ('error' in daily) return daily;
   return {
+    // 來源的最近報價沒有列明是哪一日的正式收市價，因此不填 officialCloseDate，只會另列參考。
     source: `Yahoo Finance ${interval}`, currency: bars.currency, splitTimes: daily.splits, latestQuote: daily.latest,
     bars: bars.rows.map(({ at, close, volume }) => ({ startAt: at, endAt: at + minutes[interval] * 60_000, close, volume })),
     closes: daily.rows.map(({ at, close }) => ({ date: localClock(at, daily.zone).slice(0, 10), close })),
@@ -83,6 +84,7 @@ const outcomes: Outcome[] = (await Promise.all(CUTOFFS.flatMap(({ date, note }) 
   return [...LISTED, ...CONTINUOUS].map(async (item): Promise<Outcome> => {
     const failures: string[] = [];
     let chosen: { interval: string; result: MidnightPrice; data: PriceSeries } | null = null;
+    let rejected: MidnightPrice | null = null;
     for (const interval of ['1m', '5m', '60m']) {
       const data = await series(item.code, interval, cutoff);
       if ('error' in data) { failures.push(`${interval}：${data.error}`); continue; }
@@ -93,11 +95,15 @@ const outcomes: Outcome[] = (await Promise.all(CUTOFFS.flatMap(({ date, note }) 
         if ('error' in index) { failures.push(`${interval}：大市指數 ${index.error}`); continue; }
         result = selectListedPrice(data, index.sessions, cutoff);
       } else result = selectContinuousPrice(data, cutoff);
-      if (result.ok === false) { failures.push(`${interval}：${result.reason}`); continue; }
+      if (result.ok === false) {
+        rejected = result;
+        failures.push(`${interval}：${result.reason}${result.estimate ? `（參考報價 ${result.estimate.price}，${result.estimate.quotedAt}，沒有採用）` : ''}`);
+        continue;
+      }
       chosen = { interval, result, data };
       break;
     }
-    const result: MidnightPrice = chosen?.result ?? { ok: false, reason: 'no_price_before_cutoff' };
+    const result: MidnightPrice = chosen?.result ?? rejected ?? { ok: false, reason: 'no_price_before_cutoff' };
     let crossCheck: number | null = null;
     if (result.ok) {
       // 自動核對：採用的價格及其涵蓋區間均不得遲於截止時間。

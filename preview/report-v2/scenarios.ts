@@ -2,6 +2,7 @@
  * 投資月報 2.0 的模擬個案。全部資料均為虛構，供驗收測試及獨立預覽共用。
  */
 import { buildMonthlyFactsV2 } from '../../src/lib/reportV2/buildFacts.js';
+import { latestSession } from '../../src/lib/reportV2/valuation.js';
 import type {
   CashFlowRecord, MonthlyFactsInput, SnapshotHoldingInput, SnapshotInput,
 } from '../../src/types/reportV2';
@@ -20,12 +21,18 @@ export function stock(quantity: number, price: number, options: Partial<Snapshot
   return { assetId: 'demo-stock', ticker: 'DEMO-A', name: '示範股票甲', assetType: 'stock', accountSource: 'Futu', currency: 'HKD', quantity, price, ...options };
 }
 
+function closeEvidence(holding: SnapshotHoldingInput, at: string): Pick<SnapshotHoldingInput, 'priceEvidence'> {
+  const market = ({ HKD: '香港市場', USD: '美國市場', JPY: '日本市場' } as Record<string, string>)[holding.currency];
+  const session = ['stock', 'etf'].includes(holding.assetType) && market ? latestSession(market, Date.parse(at)) : null;
+  return session && !session.open ? { priceEvidence: { source: '模擬報價來源', basis: 'last_close', lastSessionDate: session.date, publishedAt: at } } : {};
+}
+
 export function snapshot(at: string, holdings: SnapshotHoldingInput[], options: Partial<SnapshotInput> = {}): SnapshotInput {
   const date = at.slice(0, 10);
   return {
     id: `daily-${date}`, date, valuationAt: at, fxRates: RATES, fxSource: 'live', missingAssetCount: 0, fallbackAssetCount: 0,
-    // 模擬個案的報價時間一律等於估值時間，除非另行指定。
-    holdings: holdings.map((holding) => ({ priceAsOf: holding.assetType === 'cash' ? null : at, ...holding })),
+    // 模擬個案的報價時間一律等於估值時間，除非另行指定；當時休市的上市證券附有來源列明的收市證據。
+    holdings: holdings.map((holding) => ({ priceAsOf: holding.assetType === 'cash' ? null : at, ...(holding.priceAsOf === undefined ? closeEvidence(holding, at) : {}), ...holding })),
     ...options,
   };
 }

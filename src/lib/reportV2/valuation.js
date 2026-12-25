@@ -13,6 +13,7 @@ import {
 import { DAY_MS, hongKongDate, MINUTE_MS, parseInstant, toHongKongIso } from "./period.js";
 const ALIGNMENT_TOLERANCE_MS = 5 * MINUTE_MS;
 const CONTINUOUS_PRICE_MAX_AGE_MS = 60 * MINUTE_MS;
+const CLOSING_AUCTION_MINUTES = 30;
 const LAST_CLOSE_MAX_AGE_MS = 10 * DAY_MS;
 const MONEY_TOLERANCE = decimal("0.01");
 function normalizeFxRates(rates) {
@@ -98,9 +99,10 @@ function priceTimeProblem(row, market, boundaryMs) {
   const quoted = localTime(session.zone, time);
   if (quoted.date < sessionDate || age > LAST_CLOSE_MAX_AGE_MS) return "price_time_off_boundary";
   const open = expected.open && sessionDate === expected.date;
-  if (evidence && proven === sessionDate && (!open || evidence.basis === "last_trade")) return null;
-  const recent = open ? age <= CONTINUOUS_PRICE_MAX_AGE_MS : quoted.date > sessionDate || quoted.minutes + 60 >= session.close;
-  return recent ? null : "price_time_off_boundary";
+  if (evidence && proven === sessionDate && evidence.basis === (open ? "last_trade" : "last_close")) return null;
+  if (open) return age <= CONTINUOUS_PRICE_MAX_AGE_MS ? null : "price_time_off_boundary";
+  if (quoted.date > sessionDate || quoted.minutes > session.close + CLOSING_AUCTION_MINUTES) return "close_not_proven";
+  return quoted.minutes + 60 >= session.close ? null : "price_time_off_boundary";
 }
 function fxTimeProblem(asOf, boundaryMs) {
   const time = parseInstant(asOf);
@@ -322,6 +324,7 @@ function valueSnapshot(snapshot, boundaryMs, label) {
 export {
   ALIGNMENT_TOLERANCE_MS,
   convertStrict,
+  isBorrowing,
   latestSession,
   normalizeFxRates,
   valueSnapshot

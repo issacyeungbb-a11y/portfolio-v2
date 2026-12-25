@@ -164,6 +164,12 @@ const midnight = async () => Object.fromEntries(await Promise.all(['morning-net'
 assert.deepEqual(await midnight(), { 'morning-net': 'HKD 154,733.43', 'midnight-net': 'HKD 143,362.40', 'morning-formal': '留空', 'midnight-formal': '+4.1469%' });
 assert.match(await page.getByTestId('execution-result').innerText(), /保存為 2026-11-30T10:59:59-05:00/);
 if (shots) await page.screenshot({ path: `${shots}/1440-midnight.png`, fullPage: true });
+const storedPositive = page.getByLabel('六時快照的融資以正數保存');
+await storedPositive.check();
+assert.deepEqual(await midnight(), { 'morning-net': 'HKD 154,733.43', 'midnight-net': 'HKD 143,362.40', 'morning-formal': '留空', 'midnight-formal': '+4.1469%' });
+assert.match(await page.getByRole('row', { name: /示範融資/ }).innerText(), /1500\s+-1000/);
+await storedPositive.uncheck();
+pass('零時估值模擬：同一筆負債改以正數保存，零時欠款仍為 1,000 美元，淨資產及回報不變');
 await page.getByLabel('凌晨買入已填寫成交時間').uncheck();
 assert.deepEqual(await midnight(), { 'morning-net': 'HKD 154,733.43', 'midnight-net': '留空', 'morning-formal': '留空', 'midnight-formal': '留空' });
 assert.match(await page.getByTestId('midnight-trace').innerText(), /m-t-late-buy）：未能判斷，留空｜只有日期/);
