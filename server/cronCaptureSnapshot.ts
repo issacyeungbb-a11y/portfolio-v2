@@ -186,7 +186,7 @@ function getDurationMs(startedAt: number) {
   return Date.now() - startedAt;
 }
 
-async function verifyAssetsReadyForDailySnapshot(
+export async function verifyAssetsReadyForDailySnapshot(
   preloadedAssets?: Awaited<ReturnType<typeof readAdminPortfolioAssets>>,
   fxRates?: FxRates,
 ) {
@@ -267,22 +267,19 @@ async function verifyAssetsReadyForDailySnapshot(
       if (cur === 'JPY') return amount * resolvedFxRates!.JPY;
       return amount;
     };
-    const totalHKD = nonCashAssets.reduce(
-      (sum, a) => sum + toHKD(a.quantity * a.currentPrice, a.currency),
-      0,
-    );
+    // 從未取得價格的持倉市值為零，若照計會完全避過比重把關；改以成本估計其比重，只供把關，不會寫入快照。
+    const weigh = (a: typeof nonCashAssets[number]) =>
+      toHKD(a.quantity * (a.currentPrice > 0 ? a.currentPrice : a.averageCost), a.currency);
+    const totalHKD = nonCashAssets.reduce((sum, a) => sum + weigh(a), 0);
     if (totalHKD > 0) {
-      const staleHKD = staleAssets.reduce(
-        (sum, a) => sum + toHKD(a.quantity * a.currentPrice, a.currency),
-        0,
-      );
+      const staleHKD = staleAssets.reduce((sum, a) => sum + weigh(a), 0);
       staleValuePct = Math.round((staleHKD / totalHKD) * 100);
       if (staleValuePct > 20) {
         valueWeightedHighRisk = true;
       }
       let largestAssetHKD = 0;
       for (const asset of staleAssets) {
-        const assetHKD = toHKD(asset.quantity * asset.currentPrice, asset.currency);
+        const assetHKD = weigh(asset);
         if (assetHKD > largestAssetHKD) {
           largestAssetHKD = assetHKD;
           largestStaleAssetSymbol = asset.symbol;

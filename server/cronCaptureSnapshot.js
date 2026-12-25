@@ -181,22 +181,17 @@ async function verifyAssetsReadyForDailySnapshot(preloadedAssets, fxRates) {
       if (cur === "JPY") return amount * resolvedFxRates.JPY;
       return amount;
     };
-    const totalHKD = nonCashAssets.reduce(
-      (sum, a) => sum + toHKD(a.quantity * a.currentPrice, a.currency),
-      0
-    );
+    const weigh = (a) => toHKD(a.quantity * (a.currentPrice > 0 ? a.currentPrice : a.averageCost), a.currency);
+    const totalHKD = nonCashAssets.reduce((sum, a) => sum + weigh(a), 0);
     if (totalHKD > 0) {
-      const staleHKD = staleAssets.reduce(
-        (sum, a) => sum + toHKD(a.quantity * a.currentPrice, a.currency),
-        0
-      );
+      const staleHKD = staleAssets.reduce((sum, a) => sum + weigh(a), 0);
       staleValuePct = Math.round(staleHKD / totalHKD * 100);
       if (staleValuePct > 20) {
         valueWeightedHighRisk = true;
       }
       let largestAssetHKD = 0;
       for (const asset of staleAssets) {
-        const assetHKD = toHKD(asset.quantity * asset.currentPrice, asset.currency);
+        const assetHKD = weigh(asset);
         if (assetHKD > largestAssetHKD) {
           largestAssetHKD = assetHKD;
           largestStaleAssetSymbol = asset.symbol;
@@ -450,5 +445,6 @@ export {
   getCronSnapshotErrorResponse,
   runManualDailySnapshot,
   runScheduledDailySnapshot,
+  verifyAssetsReadyForDailySnapshot,
   verifySnapshotCronRequest
 };
