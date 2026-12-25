@@ -55,7 +55,7 @@ await Promise.all([[390, 844], [768, 1024], [1440, 900]].map(async ([width, heig
   const page = await open(width, height);
   const views = [
     ['normal', () => selectReport(page, '資料齊全')], ['incomplete', () => selectReport(page, '資料不全')], ['legacy', () => selectReport(page, '舊版月報')],
-    ['decisions', () => selectReport(page, '歸因、基準及交易檢討')], ['risk', () => selectReport(page, '穿透風險綜合示範')], ['review', () => tab(page, '流水核對示範')], ['settings', () => tab(page, '基準、交易及風險設定')], ['quarterly', () => tab(page, '季報幣別修正')], ['privacy', () => tab(page, '外部搜尋私隱')], ['midnight', () => tab(page, '零時估值模擬')], ['custom', () => tab(page, '自訂驗收個案')],
+    ['decisions', () => selectReport(page, '歸因、基準及交易檢討')], ['risk', () => selectReport(page, '穿透風險綜合示範')], ['macro', () => selectReport(page, '驗收19 宏觀證據')], ['macro-missing', () => selectReport(page, '驗收20')], ['rejected', () => selectReport(page, '驗收21、23')], ['revision', () => selectReport(page, '驗收24')], ['review', () => tab(page, '流水核對示範')], ['settings', () => tab(page, '基準、交易及風險設定')], ['quarterly', () => tab(page, '季報幣別修正')], ['privacy', () => tab(page, '外部搜尋私隱')], ['midnight', () => tab(page, '零時估值模擬')], ['custom', () => tab(page, '自訂驗收個案')],
   ];
   for (const [name, go] of views) {
     await go();
@@ -210,6 +210,49 @@ assert.match(await page.locator('[data-section="riskPolicies"]').innerText(), /�
 if (shots) await page.screenshot({ path: `${shots}/1440-risk.png`, fullPage: true, timeout: 40_000 });
 pass('綜合示範：警戒線列明舊值及新值，未確認者只作示例；三種貨幣下畫面與複製內容一致');
 
+const sectionText = (key) => page.locator(`[data-section="${key}"]`).first().innerText();
+const everyCurrencyMatches = async () => {
+  for (const currency of ['HKD', 'USD', 'JPY']) {
+    await setCurrency(page, currency);
+    const [values, copy] = [await page.locator('.report-v2-lines > div:not([data-line="stress-trial"]) dd strong').allInnerTexts(), await copyText()];
+    for (const text of values) assert.ok(copy.includes(text), `複製內容缺少「${text}」`);
+  }
+  await setCurrency(page, 'HKD');
+};
+await selectReport(page, '驗收19 宏觀證據');
+await everyCurrencyMatches();
+const macroText = await sectionText('macro');
+assert.match(macroText, /示範十月消費物價按年升幅[\s\S]*發佈 2026-11-12 21:30[\s\S]*對應持倉/);
+assert.doesNotMatch(macroText, /示範十一月消費物價|下調展望/);
+assert.match(await sectionText('supplements'), /截止後才公佈[\s\S]*示範十一月消費物價[\s\S]*2026-12-10/);
+const sourceLink = page.locator('[data-section="macro"] a').first();
+assert.deepEqual([(await sourceLink.getAttribute('href')).startsWith('https://example.com/'), await sourceLink.getAttribute('rel')], [true, 'noopener noreferrer']);
+if (shots) await page.screenshot({ path: `${shots}/1440-phase4.png`, fullPage: true, timeout: 40_000 });
+pass('驗收19：十一月報告只列十一月公佈的資料，十二月公佈者只在「事後補充」；三種貨幣下畫面與複製一致，來源可查閱');
+const bodyIn = async (currency) => { await setCurrency(page, currency); return page.locator('main, body').first().innerText(); };
+assert.match(await bodyIn('USD'), /本月投資損益為 USD \+1,800\.00/);
+assert.match(await bodyIn('HKD'), /本月投資損益為 HKD \+14,040\.00/);
+pass('已核對的正文按所選幣別填入同一事實，並附證據來源及日期');
+const netBefore = await line(page, 'closingNet');
+await selectReport(page, '驗收20');
+assert.equal(await line(page, 'closingNet'), netBefore);
+const missing = await sectionText('macro');
+assert.match(missing, /資料缺失/);
+assert.match(missing, /已達配額上限[\s\S]*第 2 次：暫時失敗/);
+pass('驗收20：宏觀來源全部失敗時列出缺失及重試結果，估值不變');
+await selectReport(page, '驗收21、23');
+const rejectedText = await page.locator('body').innerText();
+assert.match(await page.getByTestId('narrative-status').innerText(), /正文暫未生成/);
+assert.doesNotMatch(rejectedText, /88,888|改為三成|E-0000000000/);
+assert.match(await sectionText('tracking'), /高於 40\.00%[\s\S]*第 1 版/);
+pass('驗收21、23：改寫門檻、虛構證據及錯誤金額均不採用；只列已核對數據，門檻維持 40% 第 1 版');
+await selectReport(page, '已批准的門檻變更');
+assert.match(await sectionText('tracking'), /已批准變更[\s\S]*40\.00%[\s\S]*30\.00%/);
+await selectReport(page, '驗收24');
+assert.match(await sectionText('changes'), /投資損益[\s\S]*HKD \+14,040\.00/);
+await everyCurrencyMatches();
+pass('驗收24：補錄入金後的新版本列出與上一版的差異；已批准的門檻變更保留舊值、理由及日期');
+
 await tab(page, '基準、交易及風險設定');
 const profileForm = page.locator('[data-settings="risk-profile"]');
 const option = await profileForm.locator('select').first().locator('option', { hasText: '示範港股' }).first().getAttribute('value');
@@ -240,6 +283,27 @@ await fundForm.getByRole('button', { name: '儲存成分' }).click();
 assert.match(await fundForm.innerText(), /DEMO-ETF｜截至 2026-10-31，2026-11-10 公佈｜2 項/);
 if (shots) await page.screenshot({ path: `${shots}/1440-risk-settings.png`, fullPage: true, timeout: 40_000 });
 pass('風險設定：改動分類即時反映；警戒線須有生效日期及理由；成分權重超過 100% 會被拒絕');
+
+const researchForm = page.locator('[data-settings="research"]');
+const target = await researchForm.getByLabel('研究對象').locator('option', { hasText: '示範美股' }).first().getAttribute('value').catch(() => '0');
+await researchForm.getByLabel('研究對象').selectOption(target);
+for (const [name, value] of [['財報所屬期', '2026年第三季'], ['財報公佈日期', '2026-11-05'], ['財報來源', '模擬公司'], ['核心營運指標', '收入,1200,1000,百萬美元'], ['估值基礎金額', '-5'], ['攤薄股數', '200'], ['催化因素', '示範催化'], ['反證', '示範反證']]) await researchForm.getByLabel(name).fill(value);
+await researchForm.getByLabel('估值方法').selectOption('earnings');
+for (const [name, growth, multiple] of [['悲觀', '-10', '10'], ['基準', '10', '18'], ['樂觀', '20', '24']]) {
+  await researchForm.getByLabel(new RegExp(`${name}.*每年增長`)).fill(growth); await researchForm.getByLabel(new RegExp(`${name}.*倍數`)).fill(multiple); await researchForm.getByLabel(new RegExp(`${name}.*股數每年變動`)).fill('0');
+}
+await researchForm.getByRole('button', { name: '登記研究' }).click();
+assert.match(await page.getByRole('alert').innerText(), /虧損/);
+await researchForm.getByLabel('估值基礎金額').fill('2400');
+await researchForm.getByRole('button', { name: '登記研究' }).click();
+assert.match(await researchForm.innerText(), /值得深入研究[\s\S]*2026年第三季，2026-11-05 公佈/);
+const actionForm = page.locator('[data-settings="actions"]');
+await actionForm.getByLabel('跟進項目').selectOption('suggestion:2026-10:1');
+await actionForm.getByLabel('結果說明').fill('示範：已覆核');
+await actionForm.getByRole('button', { name: '儲存結果' }).click();
+assert.match(await actionForm.innerText(), /2026-11｜已處理｜可以考慮：覆核示範新創企業的現金流假設｜示範：已覆核/);
+if (shots) await page.screenshot({ path: `${shots}/1440-research-settings.png`, fullPage: true, timeout: 40_000 });
+pass('研究及跟進設定：虧損企業不可套用盈利倍數；登記後列出財報日期；處理結果由使用者註明');
 
 await tab(page, '流水核對示範');
 assert.equal(await line(page, 'investmentResult'), '不提供');

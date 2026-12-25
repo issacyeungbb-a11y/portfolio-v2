@@ -10,21 +10,21 @@ import type { FormProps } from './ReportSettingsPanel';
 
 const typeOptions = { stock: '股票', etf: '基金', bond: '債券', crypto: '加密資產' };
 const metricOptions: Record<RiskMetric['kind'], string> = { theme: '主題曝險', largest_holding: '最大單一資產', defence_net: '防守淨額', borrowing: '借貸', health_factor: '健康因子' };
-const percentToRatio = (value: string) => { const parsed = parseDecimal(value); return parsed === null ? '' : toText(multiply(parsed, decimal('0.01'))); };
+export const percentToRatio = (value: string) => { const parsed = parseDecimal(value); return parsed === null ? '' : toText(multiply(parsed, decimal('0.01'))); };
 const toggle = <T,>(list: T[], value: T, on: boolean) => (on ? [...list, value] : list.filter((entry) => entry !== value));
 
 interface FieldProps { label: string; value: string; busy: boolean; onChange: (value: string) => void; type?: string; min?: string; max?: string }
-const Field = ({ label, value, busy, onChange, type = 'text', ...limits }: FieldProps) => (
+export const Field = ({ label, value, busy, onChange, type = 'text', ...limits }: FieldProps) => (
   <label className="form-field"><span>{label}</span><input type={type} value={value} disabled={busy} {...limits} {...(type === 'number' ? { step: 'any' } : {})} onChange={(event) => onChange(event.target.value)} /></label>
 );
-const Select = ({ label, value, busy, onChange, options, blank = '請選擇' }: FieldProps & { options: Record<string, string>; blank?: string | null }) => (
+export const Select = ({ label, value, busy, onChange, options, blank = '請選擇' }: FieldProps & { options: Record<string, string>; blank?: string | null }) => (
   <label className="form-field"><span>{label}</span>
     <select value={value} disabled={busy} onChange={(event) => onChange(event.target.value)}>
       {blank === null ? null : <option value="">{blank}</option>}{Object.entries(options).map(([key, text]) => <option key={key} value={key}>{text}</option>)}
     </select>
   </label>
 );
-const Lines = ({ label, value, busy, onChange }: FieldProps) => (
+export const Lines = ({ label, value, busy, onChange }: FieldProps) => (
   <label className="form-field"><span>{label}</span><textarea rows={4} value={value} disabled={busy} onChange={(event) => onChange(event.target.value)} /></label>
 );
 const Checks = <T extends string>({ label, options, value, busy, onChange }: { label: string; options: Record<T, string>; value: T[]; busy: boolean; onChange: (value: T[]) => void }) => (

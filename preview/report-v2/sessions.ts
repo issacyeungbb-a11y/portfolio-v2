@@ -2,7 +2,7 @@
 import { buildReportAllocationSummaryFromHoldings } from '../../src/lib/portfolio/reportAllocationSummary.js';
 import { buildMonthlyFactsV2 } from '../../src/lib/reportV2/buildFacts.js';
 import type { AnalysisSession, ReportFactsPayload } from '../../src/types/portfolio';
-import type { MonthlyFactsInput, SnapshotInput } from '../../src/types/reportV2';
+import type { MonthlyFactsInput, ReportFactsV2, SnapshotInput } from '../../src/types/reportV2';
 
 export const DEMO_BODY = [
   '【本月一句總結】', '（示範正文，並非模型輸出。）金額及核對狀態以上方系統計算結果為準。', '',
@@ -35,8 +35,8 @@ function legacyPayload(snapshot: SnapshotInput, reportType: 'monthly' | 'quarter
   };
 }
 
-export function v2Session(id: string, input: MonthlyFactsInput, revision: number, body = DEMO_BODY): AnalysisSession {
-  const facts = { ...buildMonthlyFactsV2(input), revision };
+export function v2Session(id: string, input: MonthlyFactsInput, revision: number, body = DEMO_BODY, prepared?: ReportFactsV2): AnalysisSession {
+  const facts = { ...(prepared ?? buildMonthlyFactsV2(input)), revision };
   const closing = input.closing;
   return {
     id, category: 'asset_analysis', title: `${facts.period.label}每月資產分析`, question: '', result: body, model: '示範', updatedAt: input.generatedAt,

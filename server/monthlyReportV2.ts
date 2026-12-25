@@ -8,7 +8,11 @@ import { buildMonthPeriod, DAY_MS, hongKongDate, hongKongMidnight, parseInstant,
 import { policyAnchorMs } from '../src/lib/reportV2/benchmarks.js';
 import { TRACKING_DAYS, TRACKING_LOOKBACK_DAYS } from '../src/lib/reportV2/decisions.js';
 import { readMarketData, type MarketNeeds } from './reportV2MarketData.js';
-import { classifyAiLayers, readAiOverrides, readDecisionSettings, readPolicySettings, readRiskSettings, updateReportSettings } from './reportV2Settings.js';
+import { classifyAiLayers, readAiOverrides, readDecisionSettings, readPolicySettings, readResearchSettings, readRiskSettings, updateReportSettings } from './reportV2Settings.js';
+import { readEvidence, type SavedEvidence } from './reportV2Evidence.js';
+import type { PreviousReport } from '../src/lib/reportV2/actions.js';
+import { attachPhase4 } from '../src/lib/reportV2/phase4.js';
+import { readSavedReport } from '../src/lib/reportV2/savedReport.js';
 import { themeFinder } from '../src/lib/reportV2/exposure.js';
 import { riskInstruments, selectRiskSettings } from '../src/lib/reportV2/risk.js';
 import type { SettingsChange } from '../src/lib/reportV2/settings.js';
@@ -17,7 +21,7 @@ import { CRYPTO_CENTRE, cryptoEventId, cryptoRecords, FUNDING_PREFIX, toPosition
 import type { ReportSettingsView } from '../src/types/reportV2Settings';
 import type {
   CashFlowRecord, FlowAnnotation, FlowClassification, FlowReviewHistoryEntry,
-  MonthlyFactsInput, MonthlyFlowReview, MonthlyFlowReviewView, PriceEvidence, ReportV2Flows, SnapshotFlowRecord, SnapshotInput,
+  MonthlyFactsInput, MonthlyFlowReview, MonthlyFlowReviewView, PriceEvidence, ReportFactsV2, ReportV2Flows, SnapshotFlowRecord, SnapshotInput,
 } from '../src/types/reportV2';
 
 /** 端點快照缺失時，最多向前後各找五日；使用替代日期會明確標示。 */
@@ -276,7 +280,7 @@ export async function loadMonthlyFactsInput(monthKey: string, dependencies: Repo
   return { input, review, inherited, records, closingDocument: closing, marketNeeds };
 }
 
-export interface SavedRevision { id: string; revision: number; inputDigest?: string; isTimeoutFallback: boolean }
+export interface SavedRevision { id: string; revision: number; inputDigest?: string; contextDigest?: string; isTimeoutFallback: boolean; facts?: ReportFactsV2 }
 
 export const revisionRange = (db: Firestore, monthKey: string) => reportPortfolioRef(db).collection('analysisSessions')
   // 編號為四位數字；冒號緊接在數字之後，剛好作為範圍上限。
@@ -285,9 +289,25 @@ export const revisionRange = (db: Firestore, monthKey: string) => reportPortfoli
 export function toRevisions(query: { docs: Array<{ id: string; data: () => Record<string, unknown> }> }): SavedRevision[] {
   return query.docs.map((entry) => {
     const data = entry.data();
-    const meta = data.reportV2 as { inputDigest?: string } | undefined;
-    return { id: entry.id, revision: Number(entry.id.split('-r').at(-1)), inputDigest: meta?.inputDigest, isTimeoutFallback: data.isTimeoutFallback === true };
+    const meta = data.reportV2 as { inputDigest?: string; contextDigest?: string } | undefined;
+    return { id: entry.id, revision: Number(entry.id.split('-r').at(-1)), inputDigest: meta?.inputDigest, contextDigest: meta?.contextDigest, isTimeoutFallback: data.isTimeoutFallback === true, facts: (data.reportFactsPayload as { v2?: ReportFactsV2 } | undefined)?.v2 };
   }).filter((entry) => Number.isInteger(entry.revision)).sort((left, right) => left.revision - right.revision);
+}
+
+/** 上月最新一份月報。沒有上月月報時為 null；舊版沒有保存的欄位維持空白，不以現時資料補寫。 */
+export async function readPreviousReport(db: Firestore, monthKey: string): Promise<PreviousReport | null> {
+  const previousMonth = shiftMonth(monthKey, -1);
+  const [versions, legacy] = await Promise.all([revisionRange(db, previousMonth).get(), reportPortfolioRef(db).collection('analysisSessions').doc(`monthly-${previousMonth}`).get()]);
+  const saved = toRevisions(versions).filter((entry) => entry.facts);
+  const latest = saved.at(-1);
+  if (latest) return { monthKey: previousMonth, id: latest.id, facts: readSavedReport(latest.facts, {}).facts!, narrative: saved.filter((entry) => entry.facts!.narrative?.status === 'validated').at(-1)?.facts ?? null };
+  return legacy.exists ? { monthKey: previousMonth, id: legacy.id, facts: null, narrative: null } : null;
+}
+
+/** 在已核對的事實上加入已保存的證據、研究紀錄及上月追蹤；不會連線。 */
+export async function withPhase4(facts: ReportFactsV2, db: Firestore, evidence?: Pick<SavedEvidence, 'raw' | 'attempts'>): Promise<ReportFactsV2> {
+  const [saved, settings, previous] = await Promise.all([evidence ?? readEvidence(facts.period.monthKey, facts.period, db), readResearchSettings(db), readPreviousReport(db, facts.period.monthKey)]);
+  return attachPhase4(facts, { raw: saved.raw, attempts: saved.attempts, settings, previous });
 }
 
 const versionOf = (value: Record<string, unknown> | undefined) => numeric(value?.version) ?? 0;
@@ -331,7 +351,8 @@ export async function getMonthlyFlowReviewView(month: unknown, dependencies: Rep
     history: historyQuery.docs.map((entry) => ({ invalidated: [], ...entry.data() }) as unknown as FlowReviewHistoryEntry)
       .sort((left, right) => right.version - left.version),
     latestReportRevision: latest?.revision ?? null,
-    reportOutdated: latest !== undefined && latest.inputDigest !== facts.inputs.inputDigest,
+    // 研究、證據或跟進項目改變後，已保存的月報同樣需要重新生成。
+    reportOutdated: latest !== undefined && (latest.inputDigest !== facts.inputs.inputDigest || latest.contextDigest !== (await withPhase4(facts, db)).inputs.contextDigest),
   };
 }
 
@@ -342,13 +363,17 @@ const riskHoldings = (closing: SnapshotInput | null) => [...new Map((closing?.ho
   { ticker: holding.ticker, name: holding.name, assetType: holding.assetType, currency: holding.currency },
 ])).values()];
 
+async function readTracked(db: Firestore, monthKey: string): Promise<ReportSettingsView['tracked']> {
+  const latest = toRevisions(await revisionRange(db, monthKey).get()).at(-1);
+  return (latest?.facts?.actions?.items ?? []).map(({ id, kind, text, status }) => ({ id, kind, text, status }));
+}
 export async function getReportSettingsView(month: unknown, dependencies: ReportV2Dependencies = {}): Promise<ReportSettingsView> {
   const db = dependencies.db ?? getFirebaseAdminDb();
   const monthKey = parseMonth(month, (dependencies.now ?? Date.now)());
-  const [{ input }, policy, decisions, risk] = await Promise.all([loadMonthlyFactsInput(monthKey, dependencies), readPolicySettings(db), readDecisionSettings(db), readRiskSettings(db)]);
+  const [{ input }, policy, decisions, risk, research, tracked] = await Promise.all([loadMonthlyFactsInput(monthKey, dependencies), readPolicySettings(db), readDecisionSettings(db), readRiskSettings(db), readResearchSettings(db), readTracked(db, monthKey)]);
   const themesOf = themeFinder(input.risk!);
   return {
-    monthKey, policy, decisions, risk,
+    monthKey, policy, decisions, risk, research, tracked,
     instruments: riskHoldings(input.closing).map((entry) => ({ ...entry, ...themesOf(entry) })),
     trades: input.trades!.map(({ id, side, date, ticker, name, quantity, price, currency }) => ({ id, side, date, ticker, ...(name ? { name } : {}), quantity, price, currency }))
       .sort((left, right) => (right.date ?? '').localeCompare(left.date ?? '') || left.id.localeCompare(right.id)),
@@ -357,8 +382,8 @@ export async function getReportSettingsView(month: unknown, dependencies: Report
 
 export async function changeReportSettings(month: unknown, change: SettingsChange, expectedVersion: unknown, dependencies: ReportV2Dependencies = {}): Promise<ReportSettingsView> {
   const monthKey = parseMonth(month, (dependencies.now ?? Date.now)());
-  const { input } = await loadMonthlyFactsInput(monthKey, dependencies);
-  await updateReportSettings(change, expectedVersion, input.trades!, dependencies);
+  const [{ input }, tracked] = await Promise.all([loadMonthlyFactsInput(monthKey, dependencies), readTracked(dependencies.db ?? getFirebaseAdminDb(), monthKey)]);
+  await updateReportSettings(change, expectedVersion, input.trades!, { monthKey, tracked: tracked.map((entry) => entry.id) }, dependencies);
   return getReportSettingsView(monthKey, dependencies);
 }
 

@@ -23,33 +23,33 @@ export const RISK_ACTIONS = ['risk-profile-set', 'risk-fund-add', 'risk-loan-add
 const MAX_BYTES = 700_000;
 const MAX_CONSTITUENTS = 600;
 
-const record = (value: unknown) => (value && typeof value === 'object' && !Array.isArray(value) ? value : {}) as Record<string, unknown>;
-const words = (value: unknown, label: string, max = 500): string => {
+export const record = (value: unknown) => (value && typeof value === 'object' && !Array.isArray(value) ? value : {}) as Record<string, unknown>;
+export const words = (value: unknown, label: string, max = 500): string => {
   if (typeof value !== 'string' || !value.trim() || value.length > max) throw new SettingsError(`請填寫${label}，最多${max}字。`);
   return value.trim();
 };
-const optional = (value: unknown, label: string, max = 100) => (value === undefined || value === null || value === '' ? null : words(value, label, max));
-const day = (value: unknown, label: string): string => {
+export const optional = (value: unknown, label: string, max = 100) => (value === undefined || value === null || value === '' ? null : words(value, label, max));
+export const day = (value: unknown, label: string): string => {
   if (typeof value !== 'string' || hongKongMidnight(value) === null) throw new SettingsError(`${label}無效。`);
   return value;
 };
-const pastDay = (value: unknown, label: string, now: number) => {
+export const pastDay = (value: unknown, label: string, now: number) => {
   const date = day(value, label);
   if (date > hongKongDate(now)) throw new SettingsError(`${label}不可遲於今日。`);
   return date;
 };
-const number = (value: unknown, label: string, allowZero = false): string => {
+export const number = (value: unknown, label: string, allowZero = false): string => {
   const parsed = parseDecimal(value);
   if (parsed === null || parsed < ZERO || (!allowZero && parsed === ZERO)) throw new SettingsError(`${label}須為${allowZero ? '零或' : ''}正數。`);
   return toText(parsed);
 };
 /** 不知道的項目保留為空值，由月報列明缺少甚麼；填寫了卻無效則拒絕。 */
 const numberOrNull = (value: unknown, label: string, allowZero = false) => (value === undefined || value === null || value === '' ? null : number(value, label, allowZero));
-const entries = (value: unknown, label: string, max: number): Array<Record<string, unknown>> => {
+export const entries = (value: unknown, label: string, max: number): Array<Record<string, unknown>> => {
   if (!Array.isArray(value) || value.length > max) throw new SettingsError(`${label}無效，最多 ${max} 項。`);
   return value.map(record);
 };
-const chosen = <T extends string>(value: unknown, allowed: readonly T[], label: string): T => {
+export const chosen = <T extends string>(value: unknown, allowed: readonly T[], label: string): T => {
   if (!allowed.includes(value as T)) throw new SettingsError(`請選擇${label}。`);
   return value as T;
 };
@@ -57,7 +57,7 @@ const subset = <T extends string>(value: unknown, allowed: readonly T[], label: 
   if (!Array.isArray(value) || value.some((entry) => !allowed.includes(entry as T)) || new Set(value).size !== value.length) throw new SettingsError(`${label}無效。`);
   return allowed.filter((entry) => value.includes(entry));
 };
-function instrument(value: Record<string, unknown>): RiskInstrument {
+export function instrument(value: Record<string, unknown>): RiskInstrument {
   const ticker = words(value.ticker, '代號', 40);
   const currency = typeof value.currency === 'string' ? value.currency.trim().toUpperCase() : '';
   if (!/^[A-Z]{3}$/.test(currency)) throw new SettingsError('幣別須為三個英文字母，例如 HKD。');

@@ -1591,8 +1591,8 @@ async function runPortfolioAnalysisRequest(request, options) {
     macroCtx = buildMacroContext(searchResult);
   }
   const externalSearchSummary = searchResult?.summary ?? "";
-  const systemPrompt = buildAnalysisSystemPrompt(request, { isGeneralQuestion, intent });
-  const userPrompt = buildAnalysisUserPrompt(
+  const systemPrompt = options?.systemPrompt ?? buildAnalysisSystemPrompt(request, { isGeneralQuestion, intent });
+  const userPrompt = options?.systemPrompt !== void 0 ? request.analysisQuestion ?? "" : buildAnalysisUserPrompt(
     request,
     externalSearchSummary,
     searchResult ? {
@@ -1694,7 +1694,7 @@ ${rewritePrompt}`,
       usedExternalSourcesDetailed: searchResult?.externalEvidence ?? []
     };
   } else {
-    result = sanitizeAnalysisResult(raw);
+    result = options?.systemPrompt !== void 0 ? { answer: raw.trim() } : sanitizeAnalysisResult(raw);
   }
   const dataFreshness = isGeneralQuestion ? {
     hasExternalSearch: Boolean(searchResult),

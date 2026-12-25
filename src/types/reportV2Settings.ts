@@ -1,4 +1,5 @@
 import type { AavePosition, AssetRiskProfile, DefencePolicy, FundComposition, LoanTerm, RiskInstrument, RiskRule, RiskSettings, RiskTheme, StressScenario } from './reportV2Phase3';
+import type { ActionUpdate, ResearchRecord, ResearchSettings, TrackedAction, UserAction } from './reportV2Phase4';
 import type { PolicyPortfolio, SwitchLink, TradeInput, TradeRationale } from './reportV2Phase2';
 
 /** 成交之前登記的理由；成交入帳後可與該宗成交連結，並保留原本的登記時間。 */
@@ -10,6 +11,9 @@ export interface ReportSettingsView {
   policy: PolicySettings;
   decisions: DecisionSettings;
   risk: RiskSettings;
+  research: ResearchSettings;
+  /** 所選月份最新月報的跟進項目；未有新版月報時為空。 */
+  tracked: Array<Pick<TrackedAction, 'id' | 'kind' | 'text' | 'status'>>;
   /** 期末持倉及其現行主題分類，供設定表格選擇。 */
   instruments: Array<RiskInstrument & { name: string; themes: RiskTheme[]; classified: boolean }>;
   /** 仍在追蹤範圍內的成交，由新至舊。 */
@@ -28,4 +32,8 @@ export type ReportSettingsChange =
   | { action: 'risk-scenario-set'; scenario: Pick<StressScenario, 'name' | 'shocks'> }
   | { action: 'risk-scenario-remove'; scenarioId: string }
   | { action: 'risk-rule-add'; rule: Partial<Omit<RiskRule, 'version' | 'recordedAt'>> }
-  | { action: 'risk-defence-add'; policy: Omit<DefencePolicy, 'version' | 'recordedAt'> };
+  | { action: 'risk-defence-add'; policy: Omit<DefencePolicy, 'version' | 'recordedAt'> }
+  | { action: 'research-add'; record: Omit<ResearchRecord, 'id' | 'recordedAt'> }
+  | { action: 'research-remove'; recordId: string }
+  | ({ action: 'action-update' } & Pick<ActionUpdate, 'actionId' | 'status' | 'outcome' | 'evidence'>)
+  | ({ action: 'action-add' } & Pick<UserAction, 'text' | 'dueDate'>);

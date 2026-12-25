@@ -3,6 +3,7 @@ import { parseDecimal, toText } from './decimal.js';
 import { hongKongDate, hongKongMidnight } from './period.js';
 import { describeReason } from './present.js';
 import { RISK_ACTIONS, type RiskSettingsChange } from './riskSettings.js';
+import { RESEARCH_ACTIONS, type ResearchSettingsChange } from './researchSettings.js';
 import { SettingsError } from './settingsError.js';
 import type { PolicyPortfolio, TradeInput, TradeRationale } from '../../types/reportV2Phase2';
 import type { DecisionSettings, PolicySettings } from '../../types/reportV2Settings';
@@ -45,8 +46,9 @@ export type SettingsChange =
   | { action: 'rationale-set'; tradeId: unknown; planId?: unknown; reason?: unknown; invalidation?: unknown }
   | { action: 'switch-link'; sellTradeIds: unknown; buyTradeIds: unknown }
   | { action: 'switch-unlink'; linkId: unknown }
-  | RiskSettingsChange;
-export const SETTINGS_ACTIONS = ['policy-add', 'plan-add', 'rationale-set', 'switch-link', 'switch-unlink', ...RISK_ACTIONS];
+  | RiskSettingsChange
+  | ResearchSettingsChange;
+export const SETTINGS_ACTIONS = ['policy-add', 'plan-add', 'rationale-set', 'switch-link', 'switch-unlink', ...RISK_ACTIONS, ...RESEARCH_ACTIONS];
 
 export function addPolicy(current: PolicySettings, value: unknown, now: number): PolicySettings {
   return { version: current.version + 1, policies: [...current.policies, parsePolicy(value, (current.policies.at(-1)?.version ?? 0) + 1, now)] };

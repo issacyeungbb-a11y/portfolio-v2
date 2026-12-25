@@ -31,6 +31,7 @@ const LineSections = ({ sections }: { sections: ReportV2Section[] }) => sections
           <dd>
             <strong>{line.value}</strong>
             {line.note ? <span>{line.note}</span> : null}
+            {line.href ? <span><a href={line.href} target="_blank" rel="noopener noreferrer">查看來源</a></span> : null}
           </dd>
         </div>
       ))}

@@ -11,6 +11,7 @@ import { QuarterlyReportPanel } from '../../src/components/analysis/QuarterlyRep
 import { CurrencyToggle } from '../../src/components/ui/CurrencyToggle';
 import type { FlowReviewChange } from '../../src/hooks/useMonthlyFlowReview';
 import { buildMonthlyCopyText } from '../../src/lib/portfolio/monthlyReportCopy';
+import { buildDataOnlyReport } from '../../src/lib/reportV2/dataOnly.js';
 import { buildMonthlyFactsV2 } from '../../src/lib/reportV2/buildFacts.js';
 import { applyFlowAnnotations } from '../../src/lib/reportV2/flows.js';
 import { describeReason } from '../../src/lib/reportV2/present.js';
@@ -25,6 +26,7 @@ import type { FlowAnnotation, FlowReviewHistoryEntry, MonthlyFactsInput, Monthly
 import { caseA, caseAMorning, caseAUnverified, caseB, incompleteScenario, listed, normalScenario, reviewScenario, transitScenario } from './scenarios';
 import { alignedDecisionScenario, attributionScenario, caseC, caseD, decisionScenario } from './phase2Scenarios';
 import { debtOnlyScenario, overlapScenario, riskScenario, stressScenario } from './phase3Scenarios';
+import { phase4Demos } from './phase4Scenarios';
 import { applySettingsChange, demoSettingsView } from './settingsDemo';
 import { demoTrades, demoTradesWithoutTime, midnightDemo } from './midnightScenario';
 import { legacySession, quarterlyReport, v2Session } from './sessions';
@@ -60,6 +62,7 @@ const initialSessions: AnalysisSession[] = [
   label('驗收16 主題重疊')(v2Session('case-16', overlapScenario(), 2)),
   label('驗收17 壓力測試')(v2Session('case-17', stressScenario(), 3)),
   label('驗收18 只有借款')(v2Session('case-18', debtOnlyScenario(), 4)),
+  ...phase4Demos().map((entry) => label(entry.label)(v2Session(entry.id, entry.input, entry.revision, buildDataOnlyReport(entry.facts, entry.facts.narrative ?? undefined), entry.facts))),
   label('舊版月報')(legacySession('legacy', normalScenario())),
 ];
 
@@ -328,7 +331,7 @@ function App() {
     <main className="preview-shell">
       <header className="card">
         <h1>投資月報 2.0 模擬預覽</h1>
-        <p className="table-hint">第三階段驗收用（包含第一、二階段全部內容）。全部資料均為虛構；本頁沒有連接任何資料庫、排程、模型或外部服務。</p>
+        <p className="table-hint">第四階段驗收用（包含第一至三階段全部內容）。全部資料均為虛構；本頁沒有連接任何資料庫、排程、模型或外部服務。</p>
         <div className="preview-bar">
           <div className="preview-tabs" role="tablist" aria-label="預覽內容">
             {tabs.map((entry) => (

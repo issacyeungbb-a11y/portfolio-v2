@@ -1,0 +1,20 @@
+import type { ReportFactsV2 } from '../../types/reportV2';
+import type { RawEvidence, ResearchSettings, SourceAttempt } from '../../types/reportV2Phase4';
+import { buildActions, type PreviousReport } from './actions.js';
+import { digestOf } from './digest.js';
+import { buildEvidence } from './evidence.js';
+import { parseInstant } from './period.js';
+import { buildResearch } from './research.js';
+
+export const EMPTY_RESEARCH_SETTINGS: ResearchSettings = { version: 0, records: [], updates: [], actions: [] };
+
+/** 在已核對的資產事實之上加入證據、研究及追蹤；不會改動任何金額、回報或核對狀態。 */
+export function attachPhase4(facts: ReportFactsV2, input: { raw: RawEvidence[]; attempts: SourceAttempt[]; settings: ResearchSettings; previous: PreviousReport | null }): ReportFactsV2 {
+  const { startAt, endAt } = facts.period;
+  const { research, evidence: company } = buildResearch(input.settings.records, facts, parseInstant(startAt)!, parseInstant(endAt)!);
+  const evidence = buildEvidence({ startAt, cutoffAt: endAt, raw: [...input.raw, ...company], attempts: input.attempts, facts });
+  const actions = buildActions({ facts, evidence, previous: input.previous, updates: input.settings.updates, userActions: input.settings.actions });
+  // 擷取時間及重試次數不影響內容，不計入摘要，否則相同資料亦會產生新版本。
+  const contextDigest = digestOf({ items: evidence.items.map((entry) => entry.id), supplements: evidence.supplements.map((entry) => entry.id), research, actions });
+  return { ...facts, inputs: { ...facts.inputs, contextDigest }, evidence, research, actions };
+}

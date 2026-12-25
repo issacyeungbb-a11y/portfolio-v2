@@ -250,6 +250,47 @@ await check('第三階段：同時儲存風險設定只有一個成功，歷史�
   assert.equal((await loadMonthlyFactsInput('2026-11', { db, now })).input.risk!.loans.length, 1);
   assert.deepEqual(await Promise.all(protectedPaths.map(read)), before);
 });
+await check('第四階段：同一排程同時執行只存一份證據及月報；遲到入金另建版本並列出差異；研究設定同時儲存只有一個成功', async () => {
+  const month = '2026-07';
+  const { changeReportSettings } = await import('../server/monthlyReportV2.js');
+  const put = (date: string, price: number) => app.collection('portfolioSnapshots').doc(`daily-${date}`).set({
+    date, capturedAt: Timestamp.fromMillis(Date.parse(`${date}T06:00:05+08:00`)), holdings: [holding('p4', 'DEMO-P4', 'stock', 'Futu', 'USD', 10, price)], fxRatesUsed: { USD: 7.8, JPY: 0.052, HKD: 1 }, fxSource: 'live',
+  });
+  await put('2026-07-01', 100); await put('2026-08-01', 110);
+  const before = await Promise.all(protectedPaths.map(read));
+  const confirmMonth = async () => {
+    let view = await getMonthlyFlowReviewView(month, { db, now });
+    for (const accountSource of view.facts.flows.requiredAccounts) view = await updateMonthlyReview(month, { action: 'confirm', accountSource, digest: view.facts.flows.digestByAccount[accountSource] }, view.review.version, { db, now });
+  };
+  await confirmMonth();
+  const entry = (title: string, publishedAt: string) => ({ scope: 'rates_growth' as const, title, period: null, publishedAt, publicationBasis: 'stated_time' as const, value: '4.10', previous: '4.32', unit: '%', sourceName: '模擬', sourceUrl: 'https://example.com', retrievedAt: new Date(now()).toISOString() });
+  const answer = JSON.stringify({ summary: [{ text: '本月投資損益為 {{fact:performance.investmentResult}}。', factIds: ['performance.investmentResult'], evidenceIds: [] }], changes: [{ text: '已核對。', factIds: [], evidenceIds: [] }], health: [{ text: '集中程度偏高。', factIds: [], evidenceIds: [] }], observations: [], actions: [{ text: '暫時不建議：維持觀察。', factIds: [], evidenceIds: [] }] });
+  const structured = {
+    ...dependencies, search: async () => { throw new Error('不應使用舊搜尋'); },
+    evidenceSources: [{ name: '模擬來源', role: 'primary' as const, scopes: ['rates_growth' as const], collect: async () => [entry('七月公佈', '2026-07-15T00:00:00Z'), entry('八月公佈', '2026-08-15T00:00:00Z')] }],
+    analyze: async (input: Record<string, unknown>) => ({ ...input, provider: 'anthropic', model: 'demo-model', answer, generatedAt: '2026-12-02T02:01:00.000Z' }),
+  } as unknown as typeof dependencies;
+  const jobs = await Promise.all(['p4-1', 'p4-2', 'p4-3'].map((id) => runMonthlyReportV2(month, id, structured)));
+  assert.deepEqual([[...new Set(jobs.map((job) => job.sessionDocId))], jobs.filter((job) => job.created).length], [[`monthly-${month}-r0001`], 1]);
+  const evidence = app.collection('analysisSettings').doc(`report-v2-evidence-${month}`);
+  assert.equal((await evidence.collection('history').get()).size, 1);
+  const saved = async (revision: number) => (await app.collection('analysisSessions').doc(`monthly-${month}-r000${revision}`).get()).data()!;
+  const first = await saved(1);
+  const v2 = first.reportFactsPayload.v2;
+  assert.deepEqual([v2.narrative.status, v2.evidence.items.map((item: { title: string }) => item.title), v2.evidence.supplements.map((item: { title: string }) => item.title), first.result.includes('HKD +780.00')], ['validated', ['七月公佈'], ['八月公佈'], true]);
+  await app.collection('accountCashFlows').doc('p4-late').set({ accountSource: 'Futu', type: 'deposit', amount: 500, currency: 'HKD', date: '2026-07-20' });
+  await confirmMonth();
+  assert.equal((await runMonthlyReportV2(month, 'p4-4', structured)).sessionDocId, `monthly-${month}-r0002`);
+  const change = (await saved(2)).reportFactsPayload.v2.changes.lines.find((line: { id: string }) => line.id === 'performance.investmentResult');
+  assert.deepEqual([change.before, change.after], ['HKD +780.00', 'HKD +280.00']);
+  assert.equal(JSON.stringify(await saved(1)), JSON.stringify(first));
+  const added = await Promise.allSettled([1, 2].map(() => changeReportSettings(month, { action: 'action-add', text: '示範跟進', dueDate: null } as never, 0, { db, now })));
+  assert.equal(added.filter((result) => result.status === 'fulfilled').length, 1);
+  assert.equal((await app.collection('analysisSettings').doc('report-v2-research').collection('history').get()).size, 1);
+  await app.collection('accountCashFlows').doc('p4-late').delete();
+  assert.deepEqual(await Promise.all(protectedPaths.map(read)), before);
+  for (const date of ['2026-07-01', '2026-08-01']) await app.collection('portfolioSnapshots').doc(`daily-${date}`).delete();
+});
 await check('全程沒有改動原始流水、快照、加密紀錄、持倉及舊版月報', async () => {
   assert.deepEqual(await Promise.all(protectedPaths.map(read)), original);
   assert.equal(JSON.stringify((await app.collection('analysisSessions').doc('monthly-2026-11').get()).data()), legacyReport);

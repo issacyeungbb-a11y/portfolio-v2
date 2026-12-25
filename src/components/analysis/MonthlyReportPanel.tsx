@@ -3,6 +3,8 @@ import { ReportAllocationSummaryCard } from '../portfolio/ReportAllocationSummar
 import type { AnalysisSession, DisplayCurrency } from '../../types/portfolio';
 import { splitReportIntoSections } from '../../lib/portfolio/quarterlyReportPdf';
 import { ReportBody } from './ReportBody';
+import { reportBody } from '../../lib/reportV2/narrative.js';
+import { narrativeStatusText } from '../../lib/reportV2/presentPhase4.js';
 import { describeReportAssetCount, getReportFxRates } from '../../lib/portfolio/reportCurrency';
 import { MonthlyReportV2Allocation, MonthlyReportV2Details, MonthlyReportV2Summary } from './MonthlyReportV2View';
 import { ReportHoldingsSnapshotTable } from './ReportHoldingsSnapshotTable';
@@ -75,6 +77,7 @@ export function MonthlyReportPanel({
 
             {facts ? (
               <>
+                {narrativeStatusText(facts.narrative) ? <p className="status-message" role="status" data-testid="narrative-status">{narrativeStatusText(facts.narrative)}</p> : null}
                 <MonthlyReportV2Summary facts={facts} displayCurrency={displayCurrency} />
                 <MonthlyReportV2Allocation facts={facts} displayCurrency={displayCurrency} summary={selectedMonthlyAnalysis.allocationSummary} />
               </>
@@ -88,7 +91,7 @@ export function MonthlyReportPanel({
             )}
 
             <ReportBody
-              sections={splitReportIntoSections(selectedMonthlyAnalysis.result)}
+              sections={splitReportIntoSections(reportBody(facts, selectedMonthlyAnalysis.result, displayCurrency))}
               keyPrefix={selectedMonthlyAnalysis.id}
             />
 

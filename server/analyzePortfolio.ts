@@ -2241,6 +2241,8 @@ export async function runPortfolioAnalysisRequest(
     delivery?: 'manual' | 'scheduled';
     maxTokens?: number;
     modelTimeoutMs?: number;
+    /** 固定指令。提供後，固定指令與外部資料分開傳入，只送出問題及使用者背景，回覆原樣交回由呼叫者驗證。 */
+    systemPrompt?: string;
     testHooks?: AnalyzePortfolioTestHooks;
   },
 ): Promise<PortfolioAnalysisResponse> {
@@ -2269,8 +2271,8 @@ export async function runPortfolioAnalysisRequest(
   }
 
   const externalSearchSummary = searchResult?.summary ?? '';
-  const systemPrompt = buildAnalysisSystemPrompt(request, { isGeneralQuestion, intent });
-  const userPrompt = buildAnalysisUserPrompt(
+  const systemPrompt = options?.systemPrompt ?? buildAnalysisSystemPrompt(request, { isGeneralQuestion, intent });
+  const userPrompt = options?.systemPrompt !== undefined ? request.analysisQuestion ?? '' : buildAnalysisUserPrompt(
     request,
     externalSearchSummary,
     searchResult
@@ -2391,7 +2393,7 @@ export async function runPortfolioAnalysisRequest(
       usedExternalSourcesDetailed: searchResult?.externalEvidence ?? [],
     };
   } else {
-    result = sanitizeAnalysisResult(raw);
+    result = options?.systemPrompt !== undefined ? { answer: raw.trim() } : sanitizeAnalysisResult(raw);
   }
 
   // Data freshness metadata

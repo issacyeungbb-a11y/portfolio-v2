@@ -3,6 +3,7 @@ import type { ReportFactsV2, ReportV2Return, ReturnMethod } from '../../types/re
 import { parseDecimal, toFixedText, toText, decimal, multiply, roundTo, sum } from './decimal.js';
 import { buildAssetLines, buildDecisionSections, buildPhase2Sections, phase2ReasonLabels, type PresentTools } from './presentPhase2.js';
 import { buildPhase3Sections, buildRiskDetailSections, phase3ReasonLabels } from './presentPhase3.js';
+import { buildPhase4Details, buildPhase4Sections, phase4ReasonLabels } from './presentPhase4.js';
 import { convertStrict, normalizeFxRates } from './valuation.js';
 
 /** 顯示、複製及匯出共用同一套文字，確保金額一致。 */
@@ -38,6 +39,7 @@ const reasonLabels: Record<string, string> = {
   not_annualized: '只列期間回報，不作年化',
   ...phase2ReasonLabels,
   ...phase3ReasonLabels,
+  ...phase4ReasonLabels,
 };
 const methodLabels: Record<ReturnMethod, string> = {
   time_weighted: '時間加權',
@@ -118,7 +120,7 @@ export function describeOffset(minutes: number | null): string {
   return `${minutes > 0 ? '遲' : '早'} ${text}`;
 }
 
-export interface ReportV2Line { key: string; label: string; value: string; note?: string }
+export interface ReportV2Line { key: string; label: string; value: string; note?: string; /** 來源連結。 */ href?: string }
 export interface ReportV2Section { key: string; title: string; lines: ReportV2Line[] }
 
 function returnLine(key: string, label: string, entry: ReportV2Return): ReportV2Line {
@@ -142,7 +144,7 @@ export function toolsFor(facts: ReportFactsV2, currency: DisplayCurrency): Prese
 export const buildAssetSections = (facts: ReportFactsV2, currency: DisplayCurrency) => buildAssetLines(facts, toolsFor(facts, currency));
 /** 逐宗成交、換倉及風險明細；內含使用者自行填寫的理由，不可送往模型或外部服務。 */
 export const buildTrackingSections = (facts: ReportFactsV2, currency: DisplayCurrency) =>
-  [...buildDecisionSections(facts, toolsFor(facts, currency)), ...buildRiskDetailSections(facts, toolsFor(facts, currency))];
+  [...buildDecisionSections(facts, toolsFor(facts, currency)), ...buildRiskDetailSections(facts, toolsFor(facts, currency)), ...buildPhase4Details(facts, toolsFor(facts, currency))];
 
 export function buildReportSections(facts: ReportFactsV2, currency: DisplayCurrency): ReportV2Section[] {
   const { opening, closing } = facts.balances;
@@ -198,7 +200,7 @@ export function buildReportSections(facts: ReportFactsV2, currency: DisplayCurre
       returnLine('moneyWeighted', '個人資金加權回報', performance.moneyWeighted),
     ] },
   ];
-  sections.push(...buildPhase2Sections(facts, toolsFor(facts, currency)), ...buildPhase3Sections(facts, toolsFor(facts, currency)));
+  sections.push(...buildPhase2Sections(facts, toolsFor(facts, currency)), ...buildPhase3Sections(facts, toolsFor(facts, currency)), ...buildPhase4Sections(facts, toolsFor(facts, currency)));
   if (performance.scenario) {
     sections.push({ key: 'scenario', title: '情境估算（並非正式結果）', lines: [
       { key: 'scenarioAssumption', label: '假設', value: performance.scenario.assumption },
@@ -226,7 +228,7 @@ export function buildCopyTextV2(facts: ReportFactsV2, body: string, currency: Di
     `顯示幣別：${currency}${rate}`,
     ...[...buildReportSections(facts, currency), ...buildAssetSections(facts, currency), ...buildTrackingSections(facts, currency)].flatMap((section) => [
       '', `【${section.title}】`,
-      ...section.lines.map((line) => `${line.label}：${line.value}${line.note ? `（${line.note}）` : ''}`),
+      ...section.lines.map((line) => `${line.label}：${line.value}${line.note ? `（${line.note}）` : ''}${line.href ? ` ${line.href}` : ''}`),
     ]),
     ...(limitations.length ? ['', '【資料限制】', ...limitations.map((line) => `- ${line}`)] : []),
     ...(body.trim() ? ['', body.trim()] : []),

@@ -8,7 +8,10 @@ import { buildMonthPeriod, DAY_MS, hongKongDate, hongKongMidnight, parseInstant,
 import { policyAnchorMs } from "../src/lib/reportV2/benchmarks.js";
 import { TRACKING_DAYS, TRACKING_LOOKBACK_DAYS } from "../src/lib/reportV2/decisions.js";
 import { readMarketData } from "./reportV2MarketData.js";
-import { classifyAiLayers, readAiOverrides, readDecisionSettings, readPolicySettings, readRiskSettings, updateReportSettings } from "./reportV2Settings.js";
+import { classifyAiLayers, readAiOverrides, readDecisionSettings, readPolicySettings, readResearchSettings, readRiskSettings, updateReportSettings } from "./reportV2Settings.js";
+import { readEvidence } from "./reportV2Evidence.js";
+import { attachPhase4 } from "../src/lib/reportV2/phase4.js";
+import { readSavedReport } from "../src/lib/reportV2/savedReport.js";
 import { themeFinder } from "../src/lib/reportV2/exposure.js";
 import { riskInstruments, selectRiskSettings } from "../src/lib/reportV2/risk.js";
 import { instant, numeric, parseMonth, reportPortfolioRef, ReportV2Error, rows, text } from "./reportV2Shared.js";
@@ -259,8 +262,20 @@ function toRevisions(query) {
   return query.docs.map((entry) => {
     const data = entry.data();
     const meta = data.reportV2;
-    return { id: entry.id, revision: Number(entry.id.split("-r").at(-1)), inputDigest: meta?.inputDigest, isTimeoutFallback: data.isTimeoutFallback === true };
+    return { id: entry.id, revision: Number(entry.id.split("-r").at(-1)), inputDigest: meta?.inputDigest, contextDigest: meta?.contextDigest, isTimeoutFallback: data.isTimeoutFallback === true, facts: data.reportFactsPayload?.v2 };
   }).filter((entry) => Number.isInteger(entry.revision)).sort((left, right) => left.revision - right.revision);
+}
+async function readPreviousReport(db, monthKey) {
+  const previousMonth = shiftMonth(monthKey, -1);
+  const [versions, legacy] = await Promise.all([revisionRange(db, previousMonth).get(), reportPortfolioRef(db).collection("analysisSessions").doc(`monthly-${previousMonth}`).get()]);
+  const saved = toRevisions(versions).filter((entry) => entry.facts);
+  const latest = saved.at(-1);
+  if (latest) return { monthKey: previousMonth, id: latest.id, facts: readSavedReport(latest.facts, {}).facts, narrative: saved.filter((entry) => entry.facts.narrative?.status === "validated").at(-1)?.facts ?? null };
+  return legacy.exists ? { monthKey: previousMonth, id: legacy.id, facts: null, narrative: null } : null;
+}
+async function withPhase4(facts, db, evidence) {
+  const [saved, settings, previous] = await Promise.all([evidence ?? readEvidence(facts.period.monthKey, facts.period, db), readResearchSettings(db), readPreviousReport(db, facts.period.monthKey)]);
+  return attachPhase4(facts, { raw: saved.raw, attempts: saved.attempts, settings, previous });
 }
 const versionOf = (value) => numeric(value?.version) ?? 0;
 async function saveReview(db, expected, next, at, detail) {
@@ -303,31 +318,38 @@ async function getMonthlyFlowReviewView(month, dependencies = {}) {
     })),
     history: historyQuery.docs.map((entry) => ({ invalidated: [], ...entry.data() })).sort((left, right) => right.version - left.version),
     latestReportRevision: latest?.revision ?? null,
-    reportOutdated: latest !== void 0 && latest.inputDigest !== facts.inputs.inputDigest
+    // 研究、證據或跟進項目改變後，已保存的月報同樣需要重新生成。
+    reportOutdated: latest !== void 0 && (latest.inputDigest !== facts.inputs.inputDigest || latest.contextDigest !== (await withPhase4(facts, db)).inputs.contextDigest)
   };
 }
 const riskHoldings = (closing) => [...new Map((closing?.holdings ?? []).map((holding) => [
   `${holding.assetType}|${holding.ticker}|${holding.currency}|${holding.assetType === "cash" ? holding.name : ""}`,
   { ticker: holding.ticker, name: holding.name, assetType: holding.assetType, currency: holding.currency }
 ])).values()];
+async function readTracked(db, monthKey) {
+  const latest = toRevisions(await revisionRange(db, monthKey).get()).at(-1);
+  return (latest?.facts?.actions?.items ?? []).map(({ id, kind, text: text2, status }) => ({ id, kind, text: text2, status }));
+}
 async function getReportSettingsView(month, dependencies = {}) {
   const db = dependencies.db ?? getFirebaseAdminDb();
   const monthKey = parseMonth(month, (dependencies.now ?? Date.now)());
-  const [{ input }, policy, decisions, risk] = await Promise.all([loadMonthlyFactsInput(monthKey, dependencies), readPolicySettings(db), readDecisionSettings(db), readRiskSettings(db)]);
+  const [{ input }, policy, decisions, risk, research, tracked] = await Promise.all([loadMonthlyFactsInput(monthKey, dependencies), readPolicySettings(db), readDecisionSettings(db), readRiskSettings(db), readResearchSettings(db), readTracked(db, monthKey)]);
   const themesOf = themeFinder(input.risk);
   return {
     monthKey,
     policy,
     decisions,
     risk,
+    research,
+    tracked,
     instruments: riskHoldings(input.closing).map((entry) => ({ ...entry, ...themesOf(entry) })),
     trades: input.trades.map(({ id, side, date, ticker, name, quantity, price, currency }) => ({ id, side, date, ticker, ...name ? { name } : {}, quantity, price, currency })).sort((left, right) => (right.date ?? "").localeCompare(left.date ?? "") || left.id.localeCompare(right.id))
   };
 }
 async function changeReportSettings(month, change, expectedVersion, dependencies = {}) {
   const monthKey = parseMonth(month, (dependencies.now ?? Date.now)());
-  const { input } = await loadMonthlyFactsInput(monthKey, dependencies);
-  await updateReportSettings(change, expectedVersion, input.trades, dependencies);
+  const [{ input }, tracked] = await Promise.all([loadMonthlyFactsInput(monthKey, dependencies), readTracked(dependencies.db ?? getFirebaseAdminDb(), monthKey)]);
+  await updateReportSettings(change, expectedVersion, input.trades, { monthKey, tracked: tracked.map((entry) => entry.id) }, dependencies);
   return getReportSettingsView(monthKey, dependencies);
 }
 function parseAnnotation(value) {
@@ -421,10 +443,12 @@ export {
   parseAnnotation,
   parseMonth,
   readMonthlyReview,
+  readPreviousReport,
   recordInvalidatedConfirmations,
   reportPortfolioRef,
   revisionRange,
   toRevisions,
   toSnapshotInput,
-  updateMonthlyReview
+  updateMonthlyReview,
+  withPhase4
 };

@@ -3,6 +3,7 @@ import { componentLabels, rebalanceLabels } from '../../lib/reportV2/presentPhas
 import { decimal, multiply, parseDecimal, sum, toText } from '../../lib/reportV2/decimal.js';
 import { hongKongDate, parseInstant, toHongKongIso } from '../../lib/reportV2/period.js';
 import { formatHongKongTime, formatRatio } from '../../lib/reportV2/present.js';
+import { ResearchSettingsForms } from './ResearchSettingsForms';
 import { RiskSettingsForms } from './RiskSettingsForms';
 import type { PolicyComponentKey, RebalanceFrequency } from '../../types/reportV2Phase2';
 import type { ReportSettingsChange, ReportSettingsView } from '../../types/reportV2Settings';
@@ -18,7 +19,7 @@ export type FormProps = { view: ReportSettingsView; busy: boolean; onChange: (ch
 
 const componentKeys = Object.keys(componentLabels) as PolicyComponentKey[];
 const sideText = (side: string) => (side === 'buy' ? '買入' : '賣出');
-const timeText = (value: string) => { const at = parseInstant(value); return at === null ? value : formatHongKongTime(toHongKongIso(at)); };
+export const timeText = (value: string) => { const at = parseInstant(value); return at === null ? value : formatHongKongTime(toHongKongIso(at)); };
 const tradeText = (trade: ReportSettingsView['trades'][number] | undefined) =>
   trade ? `${trade.date ?? '沒有日期'} ${sideText(trade.side)} ${trade.name ?? trade.ticker}（${trade.ticker}）${trade.quantity ?? '數量不詳'} 股` : '成交不在本月追蹤範圍';
 
@@ -150,12 +151,12 @@ function SwitchForm({ view, busy, onChange }: FormProps) {
   );
 }
 
-/** 使用者自行管理的政策組合、交易理由、換倉連結及風險設定。 */
+/** 使用者自行管理的政策組合、交易理由、換倉連結、風險設定、機會研究及跟進結果。 */
 export function ReportSettingsPanel({ view, busy, error, onReload, onChange }: ReportSettingsPanelProps) {
   return (
     <section className="card flow-review-panel" aria-busy={busy}>
       <div className="section-heading">
-        <div><h2>比較基準、交易檢討及風險設定</h2><p className="table-hint">設定另行保存並保留歷史，不會改動成交、持倉或已保存的月報。</p></div>
+        <div><h2>比較基準、交易檢討、風險及研究設定</h2><p className="table-hint">設定另行保存並保留歷史，不會改動成交、持倉或已保存的月報。</p></div>
       </div>
       {error ? <p className="status-message status-message-error" role="alert">{error}</p> : null}
       {view ? (
@@ -165,6 +166,7 @@ export function ReportSettingsPanel({ view, busy, error, onReload, onChange }: R
           <RationaleForms key={`r${view.decisions.version}`} view={view} busy={busy} onChange={onChange} />
           <SwitchForm key={`s${view.decisions.version}`} view={view} busy={busy} onChange={onChange} />
           <RiskSettingsForms key={`k${view.risk.version}`} view={view} busy={busy} onChange={onChange} />
+          <ResearchSettingsForms key={`e${view.research.version}`} view={view} busy={busy} onChange={onChange} />
         </>
       ) : <p className="status-message">{busy ? '讀取中…' : '未有資料。'} <button className="button button-secondary" type="button" disabled={busy} onClick={onReload}>重新讀取</button></p>}
     </section>

@@ -196,6 +196,15 @@ const parseAaveText = (text) => lines(text).map(([ticker, quantity, price, thres
 export {
   RISK_ACTIONS,
   changeRiskSettings,
+  chosen,
+  day,
+  entries,
+  instrument,
+  number,
+  optional,
   parseAaveText,
-  parseConstituentText
+  parseConstituentText,
+  pastDay,
+  record,
+  words
 };

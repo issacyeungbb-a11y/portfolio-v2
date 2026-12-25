@@ -4,6 +4,7 @@
  */
 import type { MonthlyPhase2Input, ReportV2Attribution, ReportV2Benchmarks, ReportV2Decisions } from './reportV2Phase2';
 import type { MonthlyPhase3Input, ReportV2Risk, ReportV2Stress } from './reportV2Phase3';
+import type { ReportV2Actions, ReportV2Changes, ReportV2Evidence, ReportV2Narrative, ReportV2Research } from './reportV2Phase4';
 
 export type ReportV2Severity = 'blocking' | 'review' | 'info';
 export type ReportV2Area = 'period' | 'valuation' | 'fx' | 'flows' | 'performance' | 'attribution' | 'benchmark' | 'decision' | 'risk';
@@ -354,6 +355,8 @@ export interface ReportFactsV2 {
     flowRecordIds: string[];
     tradeIds?: string[];
     inputDigest: string;
+    /** 證據、研究及追蹤項目的摘要；較早版本沒有此欄。 */
+    contextDigest?: string;
   };
   balances: { opening: ReportV2Balance | null; closing: ReportV2Balance | null };
   holdings: ReportV2Holding[];
@@ -368,9 +371,13 @@ export interface ReportFactsV2 {
   /** 第三階段；較早版本的報告沒有 risk 欄，stress 為 null。 */
   risk?: ReportV2Risk | null;
   stress: ReportV2Stress | null;
-  /** 第四階段使用；現時固定為 null。 */
-  evidence: null;
-  actions: null;
+  /** 第四階段；較早版本的報告固定為 null，其餘欄位不存在。 */
+  evidence: ReportV2Evidence | null;
+  actions: ReportV2Actions | null;
+  research?: ReportV2Research | null;
+  narrative?: ReportV2Narrative | null;
+  /** 與上一版的差異；第一版為 null。 */
+  changes?: ReportV2Changes | null;
   quality: {
     valuation: 'ok' | 'partial' | 'unavailable';
     alignment: 'aligned' | 'deviated' | 'unknown';
