@@ -1,69 +1,107 @@
+import { listedSymbol, toQuoteSymbol, verifiedPublicCode } from "./publicListing.js";
 const MAX_SEARCH_SYMBOLS = 8;
-const PUBLIC_TICKER = /^[A-Z0-9][A-Z0-9.\-^=]{0,14}$/i;
-const ACCOUNTS = "\u5BCC\u9014|\u76C8\u900F|\u5238\u5546|\u8B49\u5238\u884C|\u9280\u884C\u6236|\u5E33\u6236|\u6236\u53E3|\u8CEC\u6236|\u8D26\u6237|Futu|Interactive\\s*Brokers|(?<![A-Z])IBK?R?(?![A-Z])|account";
-const UNITS = "\u80A1|\u624B|\u4EFD|\u500B|\u7C92|\u679A|\u868A|\u5143|\u5713|\u5186|\u6E2F\u5E63|\u6E2F\u5143|\u7F8E\u5143|\u7F8E\u91D1|\u65E5\u5713|\u65E5\u5143|\u4EBA\u6C11\u5E63|\u842C|\u5343|\u767E|\u5104|\u6210|\u500D|shares?|units?|lots?|coins?|dollars?|HKD|USD|JPY|CNY|RMB|[%\uFF05]";
-const CHINESE_NUMBER = "[\u96F6\u4E00\u4E8C\u5169\u4E09\u56DB\u4E94\u516D\u4E03\u516B\u4E5D\u5341\u5EFF\u5345\u767E\u5343\u842C\u5104\u534A\u5E7E]";
-const PRIVATE_NAME = new RegExp(`${ACCOUNTS}|[$\xA5\u20AC\xA3]|\\d[\\d,.]*\\s*(?:${UNITS})|\u6210\u672C|\u5099\u8A3B|\u5907\u6CE8|\u8CB7\u5165|\u6CBD|\u6301\u6709|\u5165\u91D1|\u63D0\u6B3E|\u79C1\u4EBA|\u7559\u4FFE|\u7559\u7D66`, "i");
-const PRIVATE_CLAUSE = new RegExp([
-  ACCOUNTS,
-  "[$\xA5\u20AC\xA3@]",
-  "https?:",
-  `\\d[\\d,.]*\\s*(?:${UNITS})`,
-  `${CHINESE_NUMBER}+\\s*(?:${UNITS})`,
-  "[\u4E00\u4E8C\u5169\u4E09\u56DB\u4E94\u516D\u4E03\u516B\u4E5D\u5341\u5E7E][\u767E\u5343\u842C\u5104]",
-  "\u6301\u6709|\u6301\u5009\u91CF|\u8CB7\u5497|\u8CB7\u4E86|\u8CB7\u5165|\u8CB7\u904E|\u8CE3\u5497|\u8CE3\u51FA|\u8CE3\u4E86|\u6CBD\u5497|\u6CBD\u51FA|\u6CBD\u4E86|\u52A0\u5009|\u6E1B\u5009|\u5EFA\u5009|\u6E05\u5009|\u5165\u91D1|\u51FA\u91D1|\u63D0\u6B3E|\u8F49\u5E33|\u5B58\u5165",
-  "\u4F54(?:\u6211|\u7D44\u5408|\u5009|\u5497|\u4E86)|\u4E00\u534A|\u5927\u534A|\u91CD\u5009|\u6210\u672C|\u5E73\u5747\u50F9|\u80A1\u6578|\u6CE8\u78BC|\u672C\u91D1|\u8EAB\u5BB6|\u7A4D\u84C4|\u7D50\u9918|\u9918\u984D|\u4EBA\u5DE5|\u85AA\u91D1|\u8CFA\u5497|\u8755\u5497|\u8CFA\u4E86|\u8667\u4E86|\u5099\u8A3B|\u5BC6\u78BC",
-  "\\b(?:bought|sold|hold(?:ing)?s?|own|cost basis|average cost|quantity|balance|deposit|withdraw\\w*|salary|mortgage|my)\\b",
-  "(?:\u6211|\u672C\u4EBA|\u81EA\u5DF1|\u5C4B\u4F01|\u5BB6\u4EBA|\u8001\u5A46|\u8001\u516C|\u592A\u592A|\u4E08\u592B).*(?:\u73FE\u91D1|\u5E02\u503C|\u7E3D\u503C|\u6DE8\u8CC7\u7522|\u6578\u91CF|\u501F\u8CB8|\u8CB8\u6B3E|\u6309\u63ED|\u6B20|\u8CA0\u50B5|\u5132\u84C4|\u6536\u5165|\u9000\u4F11|\u8CB7\u6A13|\u7D50\u5A5A)"
-].join("|"), "i");
-const PUBLIC_NUMBERS = /(?:19|20)\d{2}\s*(?:年|財年|財政年度|Q[1-4]|H[12])?|第?\s*[1-4一二三四]\s*季度?|\bQ[1-4]\b|\bH[12]\b|(?<!\d)(?:1[0-2]|[1-9])\s*月(?:份)?|\b(?:10-[KQ]|8-K|20-F|6-K)\b|S&P\s*500|標普\s*500|標準普爾\s*500|(?:納指|Nasdaq|納斯達克)[-\s]*100|(?:日經|Nikkei)\s*225|Russell\s*2000|羅素\s*2000|滬深\s*300|\b(?:2|5|10|20|30)\s*年期/gi;
-const symbolOf = (asset) => (asset.symbol ?? asset.ticker ?? "").trim();
-const isSecurity = (asset) => asset.assetType === "stock" || asset.assetType === "etf";
-const keyOf = (asset) => `${isSecurity(asset) ? "security" : asset.assetType}|${(symbolOf(asset) || asset.name || "").toUpperCase()}`;
-const isPublicSecurity = (asset) => isSecurity(asset) && PUBLIC_TICKER.test(symbolOf(asset));
-const publicName = (asset) => {
-  const name = (asset.name ?? "").replace(/\s+/g, " ").trim();
-  return name.length <= 80 && !PRIVATE_NAME.test(name) ? name : "";
-};
+const searchLimit = (verifiedCount) => Math.min(MAX_SEARCH_SYMBOLS, Math.floor(verifiedCount / 2));
 const approved = /* @__PURE__ */ new WeakSet();
-function selectSearchSecurities(assets) {
-  if (assets.length > 0 && assets.every((asset) => approved.has(asset))) {
-    return assets.filter((asset) => asset.symbol);
+function verifiedSecurities(assets, listings) {
+  const evidence = /* @__PURE__ */ new Map();
+  for (const listing of listings) {
+    const code = verifiedPublicCode(listing);
+    if (code) evidence.set(code, code);
   }
-  const byKey = /* @__PURE__ */ new Map();
-  for (const asset of assets) if (!byKey.has(keyOf(asset))) byKey.set(keyOf(asset), asset);
-  const distinct = [...byKey.values()];
-  const securities = distinct.filter(isPublicSecurity);
-  const limit = Math.min(MAX_SEARCH_SYMBOLS, Math.floor(distinct.length / 2), Math.floor(securities.length * 3 / 4));
-  return securities.slice(0, limit).map((asset) => ({ symbol: symbolOf(asset).toUpperCase(), name: publicName(asset), assetType: asset.assetType })).sort((left, right) => left.symbol < right.symbol ? -1 : 1);
+  const unique = /* @__PURE__ */ new Map();
+  for (const asset of assets) {
+    if (asset.assetType !== "stock" && asset.assetType !== "etf") continue;
+    const symbol = listedSymbol(asset);
+    const code = verifiedPublicCode(asset) ?? evidence.get(toQuoteSymbol({ ticker: symbol, assetType: asset.assetType, currency: asset.currency }));
+    if (!code) continue;
+    const entry = unique.get(code) ?? { symbol: code, assetType: asset.assetType, aliases: /* @__PURE__ */ new Set([code]) };
+    if (asset.assetType === "etf") entry.assetType = "etf";
+    entry.aliases.add(symbol.toUpperCase());
+    unique.set(code, entry);
+  }
+  return [...unique.values()].sort((left, right) => left.symbol < right.symbol ? -1 : 1);
 }
-function listPublicSecurities(assets) {
-  const unique = new Map(assets.filter(isPublicSecurity).map((asset) => [symbolOf(asset).toUpperCase(), asset]));
-  return [...unique.entries()].slice(0, MAX_SEARCH_SYMBOLS).map(([symbol, asset]) => ({ symbol, name: publicName(asset), assetType: asset.assetType })).sort((left, right) => left.symbol < right.symbol ? -1 : 1);
+const publicOnly = ({ symbol, assetType }) => ({ symbol, assetType });
+function selectSearchSecurities(assets, listings = []) {
+  if (assets.length > 0 && assets.every((asset) => approved.has(asset))) {
+    return assets.map((asset) => ({ symbol: listedSymbol(asset), assetType: asset.assetType })).filter((asset) => asset.symbol);
+  }
+  const verified = verifiedSecurities(assets, listings);
+  return verified.slice(0, searchLimit(verified.length)).map(publicOnly);
 }
 function approveSearchTargets(targets) {
   targets.forEach((target) => approved.add(target));
   return targets;
 }
-const describeSecurities = (securities) => securities.map((entry) => entry.name ? `${entry.symbol} (${entry.name})` : entry.symbol).join("\u3001");
-function sanitizeSearchQuestion(question, tickers = []) {
-  const names = [...new Set(tickers.map((ticker) => ticker.trim()).filter(Boolean))].sort((left, right) => right.length - left.length);
-  const escaped = names.map((ticker) => ticker.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-  const tickerPattern = escaped.length ? new RegExp(`(?<![A-Z0-9.])(?:${escaped.join("|")})(?![A-Z0-9])`, "gi") : null;
-  const text = question.normalize("NFKC").replace(/(\d),(?=\d{3})/g, "$1");
-  const kept = (text.match(/[^。!?;,、\n]+[。!?;,、\n]*/g) ?? []).filter((clause) => {
-    const withoutTickers = tickerPattern ? clause.replace(tickerPattern, " ") : clause;
-    const remaining = withoutTickers.replace(PUBLIC_NUMBERS, " ");
-    return !PRIVATE_CLAUSE.test(remaining) && !/\d/.test(remaining);
-  });
-  return kept.join("").replace(/[,、;\s]+$/, "").trim().slice(0, 200);
+const describeSecurities = (securities) => securities.map((entry) => entry.symbol).join("\u3001");
+const TOPICS = [
+  [/業績|財報|盈利|盈測|營收|收入增長|毛利|指引|earnings|revenue|\bEPS\b|guidance|10-[KQ]/i, "\u6700\u65B0\u5B63\u5EA6\u6216\u5E74\u5EA6\u696D\u7E3E\u3001\u6536\u5165\u3001\u76C8\u5229\u53CA\u7BA1\u7406\u5C64\u6307\u5F15"],
+  [/估值|市盈率|市帳率|目標價|valuation|\bP\/?E\b/i, "\u4F30\u503C\u6C34\u5E73\u53CA\u5E02\u5834\u9810\u671F"],
+  [/派息|股息|分紅|dividend/i, "\u80A1\u606F\u53CA\u6D3E\u606F\u653F\u7B56"],
+  [/回購|buy\s?back/i, "\u80A1\u4EFD\u56DE\u8CFC"],
+  [/減息|加息|利率|議息|聯儲局|美聯儲|央行|\bFed\b|FOMC|interest rate/i, "\u5229\u7387\u53CA\u4E2D\u592E\u9280\u884C\u653F\u7B56"],
+  [/通脹|通縮|物價|\bCPI\b|\bPCE\b|inflation/i, "\u901A\u8139\u6578\u64DA"],
+  [/就業|非農|失業|payroll|unemployment/i, "\u5C31\u696D\u6578\u64DA"],
+  [/債息|國債|孳息|債券|債市|treasury|bond|yield/i, "\u50B5\u606F\u53CA\u50B5\u5238\u5E02\u5834"],
+  [/美元|日圓|日元|人民幣匯|匯率|外匯|\bDXY\b/i, "\u7F8E\u5143\u53CA\u4E3B\u8981\u8CA8\u5E63\u532F\u7387"],
+  [/加密|比特幣|以太|穩定幣|crypto|bitcoin|\bBTC\b|\bETH\b/i, "\u52A0\u5BC6\u8CA8\u5E63\u5E02\u5834"],
+  [/黃金|金價|\bgold\b/i, "\u9EC3\u91D1\u50F9\u683C"],
+  [/油價|原油|石油|\boil\b/i, "\u539F\u6CB9\u53CA\u80FD\u6E90\u50F9\u683C"],
+  [/關稅|貿易戰|出口管制|制裁|tariff/i, "\u8CBF\u6613\u3001\u95DC\u7A05\u53CA\u51FA\u53E3\u7BA1\u5236\u653F\u7B56"],
+  [/監管|反壟斷|regulat|antitrust/i, "\u76E3\u7BA1\u653F\u7B56"],
+  [/大選|選舉|election/i, "\u9078\u8209\u53CA\u653F\u7B56\u8B8A\u5316"],
+  [/地緣|戰爭|衝突升級|geopolit/i, "\u5730\u7DE3\u653F\u6CBB\u98A8\u96AA"],
+  [/衰退|經濟增長|經濟數據|\bGDP\b|recession/i, "\u7D93\u6FDF\u589E\u9577\u53CA\u8870\u9000\u98A8\u96AA"],
+  [/波動|避險|風險偏好|回調|股災|\bVIX\b|risk-o(?:n|ff)/i, "\u5E02\u5834\u6CE2\u52D5\u53CA\u98A8\u96AA\u60C5\u7DD2"],
+  [/半導體|晶片|芯片|semiconductor/i, "\u534A\u5C0E\u9AD4\u884C\u696D"],
+  [/人工智能|人工智慧|生成式|\bAI\b/i, "\u4EBA\u5DE5\u667A\u80FD\u884C\u696D"],
+  [/雲端|雲計算|cloud/i, "\u96F2\u7AEF\u904B\u7B97\u884C\u696D"],
+  [/電動車|新能源車|\bEVs?\b/i, "\u96FB\u52D5\u8ECA\u884C\u696D"],
+  [/銀行股|銀行業|金融股|內銀/i, "\u9280\u884C\u53CA\u91D1\u878D\u884C\u696D"],
+  [/醫藥股|生物科技|醫療股|biotech|healthcare/i, "\u91AB\u7642\u53CA\u751F\u7269\u79D1\u6280\u884C\u696D"],
+  [/地產股|房託|房地產信託|\bREITs?\b/i, "\u623F\u5730\u7522\u53CA\u623F\u8A17\u884C\u696D"],
+  [/美股|納指|標普|道指|S&P|Nasdaq/i, "\u7F8E\u570B\u80A1\u5E02"],
+  [/港股|恒指|恆指|恒生|恆生/i, "\u9999\u6E2F\u80A1\u5E02"],
+  [/日股|日經|東證|Nikkei/i, "\u65E5\u672C\u80A1\u5E02"],
+  [/A股|滬深|內地股市/i, "\u4E2D\u570B\u5167\u5730\u80A1\u5E02"],
+  [/新聞|消息|近況|最新動態|\bnews\b/i, "\u8FD1\u671F\u91CD\u5927\u516C\u958B\u6D88\u606F"]
+];
+const GENERAL_TOPIC = "\u6574\u9AD4\u5E02\u5834\u80CC\u666F";
+function publicSearchTopics(question) {
+  const text = (question ?? "").normalize("NFKC");
+  const topics = TOPICS.filter(([pattern]) => pattern.test(text)).map(([, topic]) => topic);
+  return topics.length ? topics : [GENERAL_TOPIC];
 }
-const publicReportPeriod = (context) => /^季度報告：\s*(20\d{2}\s*年\s*(?:Q[1-4]|第?[一二三四1-4]季度?))\s*$/m.exec(context ?? "")?.[1] ?? "";
+const QUARTERS = { \u4E00: "1", \u4E8C: "2", \u4E09: "3", \u56DB: "4" };
+function publicQuarter(text) {
+  const match = /(?<!\d)(20\d{2})\s*年?\s*(?:Q([1-4])|第\s*([一二三四1-4])\s*季)/i.exec((text ?? "").normalize("NFKC"));
+  return match ? `${match[1]}\u5E74Q${match[2] ?? QUARTERS[match[3]] ?? match[3]}` : "";
+}
+const publicReportPeriod = (context) => publicQuarter(/^季度報告：(.*)$/m.exec(context ?? "")?.[1]);
+const mentionedSymbols = (question, symbols) => [...new Set(symbols.filter((symbol) => {
+  const ticker = symbol.trim();
+  return ticker !== "" && new RegExp(`(^|[^A-Z0-9.])${ticker.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}([^A-Z0-9.]|$)`, "i").test(question);
+}))];
+function buildPublicSearchQuery(params) {
+  const verified = verifiedSecurities(params.assets, params.listings ?? []);
+  const mentioned = new Set((params.mentioned ?? []).map((ticker) => ticker.trim().toUpperCase()).filter(Boolean));
+  const topics = publicSearchTopics(params.question);
+  const relevant = mentioned.size ? verified.filter((entry) => [...entry.aliases].some((alias) => mentioned.has(alias))) : topics.includes(GENERAL_TOPIC) ? [] : verified;
+  return {
+    topics,
+    securities: relevant.slice(0, searchLimit(verified.length)).map(publicOnly),
+    period: publicQuarter(params.question) || publicReportPeriod(params.context)
+  };
+}
 export {
+  GENERAL_TOPIC,
   approveSearchTargets,
+  buildPublicSearchQuery,
   describeSecurities,
-  listPublicSecurities,
+  mentionedSymbols,
+  publicQuarter,
   publicReportPeriod,
-  sanitizeSearchQuestion,
+  publicSearchTopics,
+  searchLimit,
   selectSearchSecurities
 };

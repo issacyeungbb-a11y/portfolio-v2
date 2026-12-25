@@ -23,6 +23,7 @@ import {
   sanitizeForFirestore,
   SCHEDULED_MODEL_TIMEOUT_MS
 } from "./scheduledAnalysis.js";
+import { readListingEvidence } from "./publicListing.js";
 import { approveSearchTargets, selectSearchSecurities } from "./searchPrivacy.js";
 import { buildReportAllocationSummaryFromHoldings } from "../src/lib/portfolio/reportAllocationSummary.js";
 import { buildMonthlyFactsV2 } from "../src/lib/reportV2/buildFacts.js";
@@ -30,7 +31,7 @@ import { DAY_MS, hongKongMidnight } from "../src/lib/reportV2/period.js";
 import { buildLimitations, buildReportSections, formatRatio, presentHKD } from "../src/lib/reportV2/present.js";
 import { parseDecimal, toNumber, ZERO } from "../src/lib/reportV2/decimal.js";
 import { convertStrict, normalizeFxRates } from "../src/lib/reportV2/valuation.js";
-const REPORT_V2_PROMPT_VERSION = "2026-12-phase1-2";
+const REPORT_V2_PROMPT_VERSION = "2026-12-phase1-3";
 const SEARCH_WINDOW_MS = 7 * DAY_MS;
 const MODEL_BUDGET_MS = 27e4;
 const NO_RESULT_NOTICE = "\uFF08\u7CFB\u7D71\u63D0\u793A\uFF1A\u672C\u6708\u6295\u8CC7\u640D\u76CA\u672A\u80FD\u6838\u5BE6\uFF0C\u6B63\u6587\u5982\u63D0\u53CA\u5347\u8DCC\uFF0C\u53EA\u5C6C\u5E33\u9762\u8B8A\u5316\uFF0C\u4E0D\u4EE3\u8868\u6295\u8CC7\u76C8\u8667\u3002\uFF09";
@@ -157,8 +158,8 @@ function reusable(revisions, digest) {
   const latest = revisions.at(-1);
   return latest && latest.inputDigest === digest && !latest.isTimeoutFallback ? latest : void 0;
 }
-function buildSearchTargets(facts) {
-  const targets = selectSearchSecurities(facts.holdings.map(({ ticker, name, assetType }) => ({ symbol: ticker, name, assetType }))).map((entry) => ({ ...entry, currency: "HKD", quantity: 0, currentPrice: 0 }));
+function buildSearchTargets(facts, listings = []) {
+  const targets = selectSearchSecurities(facts.holdings.map(({ ticker, assetType, currency }) => ({ symbol: ticker, assetType, currency })), listings).map((entry) => ({ ...entry, currency: "HKD", quantity: 0, currentPrice: 0 }));
   return approveSearchTargets(targets);
 }
 async function runMonthlyReportV2(month, generationJobId, dependencies = {}) {
@@ -180,9 +181,9 @@ async function runMonthlyReportV2(month, generationJobId, dependencies = {}) {
   if (existing) return reuse(existing);
   const settings = await (dependencies.readPromptSettings ?? readAnalysisPromptSettings)();
   const closing = input.closing;
-  const assets = buildSearchTargets(facts);
   const deadline = startedAt + MODEL_BUDGET_MS;
   const searchAllowed = startedAt - hongKongMidnight(facts.period.nextStartDate) <= SEARCH_WINDOW_MS;
+  const assets = searchAllowed ? buildSearchTargets(facts, await readListingEvidence(db)) : [];
   const searched = searchAllowed ? await (dependencies.search ?? generateGroundedSearchSummary)({ assets, mode: "monthly", deadline }) : null;
   const search = { summary: searched?.summary ?? "", available: Boolean(searched && !searched.error && searched.summary.trim()) };
   const request = buildRequest(closing, buildMonthlyQuestionV2(facts, search), settings.asset_analysis, facts.inputs.inputDigest);

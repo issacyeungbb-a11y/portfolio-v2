@@ -70,6 +70,14 @@ export interface AccountCashFlowEntry {
   transferGroupId?: string;
 }
 
+/** 選填的成交資料；沒有保存即為不詳，不可由其他欄位推測。 */
+export interface TradeExecution {
+  /** 附時區的成交時刻。 */
+  at: string;
+  timeZone: string;
+  source?: string;
+}
+
 export interface AssetTransactionEntry {
   id: string;
   assetId: string;
@@ -89,6 +97,7 @@ export interface AssetTransactionEntry {
   quantityAfter?: number;
   averageCostAfter?: number;
   note?: string;
+  execution?: TradeExecution;
   createdAt?: string;
   updatedAt?: string;
 }

@@ -7,7 +7,7 @@ import { parseDecimal, sum, toText, ZERO } from '../src/lib/reportV2/decimal.js'
 import { buildMonthPeriod, hongKongDate, hongKongMidnight, parseInstant, resolveReportMonth, shiftDate, shiftMonth } from '../src/lib/reportV2/period.js';
 import type {
   CashFlowRecord, FlowAnnotation, FlowClassification, FlowReviewHistoryEntry,
-  MonthlyFactsInput, MonthlyFlowReview, MonthlyFlowReviewView, ReportV2Flows, SnapshotFlowRecord, SnapshotInput,
+  MonthlyFactsInput, MonthlyFlowReview, MonthlyFlowReviewView, PriceEvidence, ReportV2Flows, SnapshotFlowRecord, SnapshotInput,
 } from '../src/types/reportV2';
 
 /** 端點快照缺失時，最多向前後各找五日；使用替代日期會明確標示。 */
@@ -46,6 +46,7 @@ export function toSnapshotInput(document: Stored): SnapshotInput {
     valuationAt: instant(document.capturedAt),
     fxRates: rates ? Object.fromEntries(Object.entries(rates).filter((entry): entry is [string, number] => numeric(entry[1]) !== null)) : null,
     fxSource: text(document.fxSource) ?? undefined,
+    ...(document.fxAsOf && typeof document.fxAsOf === 'object' ? { fxAsOf: Object.fromEntries(Object.entries(document.fxAsOf).map(([currency, at]) => [currency, instant(at)])) } : {}),
     storedTotalHKD: numeric(document.totalValueHKD),
     missingAssetCount: numeric(document.missingAssetCount),
     fallbackAssetCount: numeric(document.fallbackAssetCount),
@@ -63,6 +64,7 @@ export function toSnapshotInput(document: Stored): SnapshotInput {
       averageCost: numeric(holding.averageCost),
       // 舊快照的 priceAsOf 欄其實是抓取價格的時間，不能當作市場報價時間；沒有 quoteAsOf 即為不詳。
       priceAsOf: instant(holding.quoteAsOf),
+      ...(holding.priceEvidence && typeof holding.priceEvidence === 'object' ? { priceEvidence: holding.priceEvidence as PriceEvidence } : {}),
       ...(holding.isLiability === true ? { isLiability: true } : {}),
     })),
   };
@@ -99,6 +101,8 @@ function toCashFlow(document: Stored): CashFlowRecord & { note?: string } {
     classification: CLASSIFICATIONS.includes(document.classification as FlowClassification) ? document.classification as FlowClassification : null,
     transferGroupId: text(document.transferGroupId),
     fxRateToHKD: numeric(document.fxRateToHKD) ?? text(document.fxRateToHKD),
+    ...(text(document.fxRateSource) ? { fxRateSource: text(document.fxRateSource) } : {}),
+    ...(text(document.fxRateDate) ? { fxRateDate: text(document.fxRateDate) } : {}),
     ...(text(document.note) ? { note: text(document.note)! } : {}),
   };
 }
@@ -158,6 +162,11 @@ function nearest(snapshots: Stored[], target: string): Stored | null {
     .filter(({ date }) => hongKongMidnight(date) !== null && distance(date) <= ENDPOINT_TOLERANCE_DAYS * 86_400_000)
     .sort((left, right) => distance(left.date) - distance(right.date) || left.date.localeCompare(right.date))[0]?.snapshot ?? null;
 }
+
+const takenOnDate = (snapshot: SnapshotInput) => {
+  const at = parseInstant(snapshot.valuationAt);
+  return at === null || hongKongDate(at) === snapshot.date;
+};
 
 /** 按目標月份的日期範圍讀取，不受「最近若干日」限制，亦不讀取當前持倉或即時匯率。 */
 export async function loadMonthlyFactsInput(monthKey: string, dependencies: ReportV2Dependencies & { review?: MonthlyFlowReview } = {}) {
@@ -221,7 +230,8 @@ export async function loadMonthlyFactsInput(monthKey: string, dependencies: Repo
     valuations: within.filter(({ snapshot, input: entry }) => snapshot !== opening && snapshot !== closing && flowDates.has(entry.date)).map((entry) => entry.input),
     cashFlows,
     snapshotFlows: within.map(({ snapshot }) => toSnapshotFlow(snapshot)),
-    fxRatesByDate: Object.fromEntries(within.filter(({ input: entry }) => entry.fxRates && flowDates.has(entry.date)).map(({ input: entry }) => [entry.date, entry.fxRates])),
+    // 快照日期與拍攝時間不符者，不能證明是當日匯率。
+    fxRatesByDate: Object.fromEntries(within.filter(({ input: entry }) => entry.fxRates && flowDates.has(entry.date) && takenOnDate(entry)).map(({ input: entry }) => [entry.date, entry.fxRates])),
     confirmations: review.confirmations,
   };
   return { input, review, inherited, records, closingDocument: closing };
@@ -314,6 +324,15 @@ export function parseAnnotation(value: unknown): FlowAnnotation {
     if (parsed === null || parsed <= ZERO) throw new ReportV2Error(key === 'amountHKD' ? '港元價值須為正數。' : '匯率須為正數。');
     annotation[key] = toText(parsed);
   }
+  if (raw.fxRateSource) {
+    if (typeof raw.fxRateSource !== 'string' || raw.fxRateSource.length > 80) throw new ReportV2Error('匯率來源最多八十字。');
+    annotation.fxRateSource = raw.fxRateSource.trim();
+  }
+  if (raw.fxRateDate) {
+    if (typeof raw.fxRateDate !== 'string' || hongKongMidnight(raw.fxRateDate) === null) throw new ReportV2Error('匯率日期無效。');
+    annotation.fxRateDate = raw.fxRateDate;
+  }
+  if ((annotation.fxRateSource || annotation.fxRateDate) && !annotation.fxRateToHKD) throw new ReportV2Error('填寫匯率來源或日期時，須一併填寫匯率。');
   return annotation;
 }
 

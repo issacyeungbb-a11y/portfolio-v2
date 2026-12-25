@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { Firestore } from 'firebase-admin/firestore';
 import {
-  caseAUnverified, cash, confirmAll, flow, monthInput, MONTH_END, MONTH_START, normalScenario, snapshot, stock,
+  caseAUnverified, cash, confirmAll, flow, listed, monthInput, MONTH_END, MONTH_START, normalScenario, snapshot, stock,
 } from '../preview/report-v2/scenarios.ts';
 import { CLAUDE_ANALYZE_MODEL } from '../server/analysisModels.js';
 import { runPortfolioAnalysisRequest } from '../server/analyzePortfolio.js';
@@ -41,7 +41,9 @@ async function captureSearch(run: () => Promise<unknown>): Promise<string> {
   return sent[0];
 }
 const asset = (symbol: string, value: number, options: Record<string, unknown> = {}) => ({
-  id: symbol, symbol, name: `${symbol} Holdings`, assetType: 'stock', accountSource: 'Futu', currency: 'HKD', quantity: 1, averageCost: 1, currentPrice: value, ...options,
+  id: symbol, symbol, name: `${symbol} Holdings`, assetType: 'stock', accountSource: 'Futu', currency: 'HKD', quantity: 1, averageCost: 1, currentPrice: value,
+  // 第二次驗收後，代號須有公開報價來源作證才可送出；沒有證據的對照見 reportV2.secondReview.test.ts。
+  ...listed(symbol), ...options,
 });
 type Assets = Parameters<typeof generateGroundedSearchSummary>[0]['assets'];
 const symbolsIn = (text: string, symbols: string[]) => symbols.filter((symbol) => new RegExp(`(^|[^A-Z0-9])${symbol}([^A-Z0-9]|$)`).test(text));
@@ -59,7 +61,8 @@ test('私隱一：舊版月報及季報的搜尋不得送出完整股票清單�
 });
 
 test('私隱二：股票很少時，新舊月報及季報均不得送出全部股票；只有一隻時不送', async () => {
-  for (const [count, expected] of [[1, 0], [2, 1], [3, 2], [4, 3]] as const) {
+  // 第二次驗收收緊：三隻由最多兩隻改為一隻，四隻由最多三隻改為兩隻（原為四分之三，現統一為一半向下取整）。
+  for (const [count, expected] of [[1, 0], [2, 1], [3, 1], [4, 2]] as const) {
     const symbols = ['ALFA', 'BETA', 'GAMA', 'DELT'].slice(0, count);
     const others = [asset('PRIVCOIN', 5, { assetType: 'crypto' }), ...['M1', 'M2', 'M3', 'M4', 'M5'].map((id) => asset(`CASH${id}`, 9, { assetType: 'cash' }))];
     const assets = [...symbols.map((symbol, index) => asset(symbol, 100 - index)), ...others] as unknown as Assets;
@@ -73,7 +76,7 @@ test('私隱二：股票很少時，新舊月報及季報均不得送出全部�
       ...['K1', 'K2', 'K3', 'K4', 'K5'].map((id) => cash(9, { ticker: id, assetId: id })),
     ];
     const facts = build(monthInput({ opening: null, closing: snapshot(MONTH_END, holdings) }));
-    const text = await captureSearch(() => generateGroundedSearchSummary({ assets: buildSearchTargets(facts), mode: 'monthly' }));
+    const text = await captureSearch(() => generateGroundedSearchSummary({ assets: buildSearchTargets(facts, symbols.map((symbol) => asset(symbol, 0))), mode: 'monthly' }));
     assert.equal(symbolsIn(text, symbols).length, expected, `新版：${count} 隻股票`);
   }
 });
@@ -81,10 +84,13 @@ test('私隱二：股票很少時，新舊月報及季報均不得送出全部�
 test('私隱三：自訂名稱內的帳戶、數量、成本或備註不會隨代號送出；資產類別不反映實際組合', async () => {
   const assets = [
     asset('ALFA', 100, { name: '阿爾法（富途帳戶 300股 成本88元）' }), asset('BETA', 90, { name: 'Beta Growth Fund' }),
-    asset('GAMA', 80, { name: '留俾阿媽嘅備註' }), asset('私人公司', 70), asset('CASHX', 60, { assetType: 'cash' }), asset('BONDX', 50, { assetType: 'bond' }),
+    asset('GAMA', 80, { name: '留俾阿媽嘅備註' }), asset('私人公司', 70, { priceSourceName: 'manual', priceSourceUrl: '' }), asset('CASHX', 60, { assetType: 'cash' }), asset('BONDX', 50, { assetType: 'bond' }),
   ] as unknown as Assets;
   const text = await captureSearch(() => generateGroundedSearchSummary({ assets, mode: 'quarterly' }));
   assert.doesNotMatch(text, /富途|300股|88元|阿媽|私人公司|CASHX|BONDX/);
+  // 第二次驗收收緊：名稱一律不送，包括看似公開的英文名稱；三隻已核實證券只送一隻代號。
+  assert.doesNotMatch(text, /阿爾法|Beta Growth Fund/);
+  assert.deepEqual(symbolsIn(text, ['ALFA', 'BETA', 'GAMA']), ['ALFA']);
   const lines = (value: string) => value.split('\n').filter((line) => !line.startsWith('主要股票'));
   assert.deepEqual(lines(text), lines(await captureSearch(() => generateGroundedSearchSummary({ assets: [], mode: 'quarterly' }))), '除代號一行外，內容不得隨組合改變');
 });
@@ -101,19 +107,24 @@ test('私隱四：季報追問的搜尋不得帶出季報內文、金額、數�
     totalValueHKD: 3_333_333, totalCostHKD: 5, holdings, allocationsByType: [], allocationsByCurrency: [], analysisBackground: '私人背景：準備買樓',
     analysisQuestion, conversationContext: '季度報告：2026年Q3\n生成時間：2026-10-01\n\n總資產 HKD 3,333,333，IB 帳戶持有 DELT 321 股，成本 US$12。',
   } as unknown as Parameters<typeof runPortfolioAnalysisRequest>[0], {
-    testHooks: { analyzeWithClaude: async () => '{"answer":"示範"}', analyzeWithGemini: async () => '{"answer":"示範"}' },
+    testHooks: {
+      analyzeWithClaude: async () => '{"answer":"示範"}', analyzeWithGemini: async () => '{"answer":"示範"}',
+      readListings: async () => names.map((symbol) => asset(symbol, 0)),
+    },
   }));
   const secrets = /3,333,333|3333333|321|US\$12|987654|買樓|Futu|富途|IB 帳戶|八萬|12\.5|PRIVCOIN/;
   const text = await ask('我喺富途用八萬蚊買咗321股ALFA，成本12.5美元，最新業績點睇？聯儲局2026年減息會點影響？');
   assert.doesNotMatch(text, secrets);
   assert.match(text, /ALFA/, '問題直接提及的公開代號仍可搜尋');
-  assert.match(text, /最新業績點睇/);
-  assert.match(text, /聯儲局2026年減息會點影響/);
+  // 第二次驗收後不再照搬使用者原句，改為驗證相同的公開意圖仍被保留。
+  assert.doesNotMatch(text, /點睇|點影響|我喺/);
+  assert.match(text, /最新季度或年度業績/);
+  assert.match(text, /利率及中央銀行政策/);
   assert.match(text, /2026年Q3/, '公開的季度名稱可保留');
   assert.deepEqual(symbolsIn(text, names), ['ALFA'], '問題已指明代號時，不附加其他持倉');
   const general = await ask('最新市場消息對我組合有咩影響？');
   assert.doesNotMatch(general, secrets);
-  assert.ok(symbolsIn(general, names).length <= 2, '五項持倉最多附上兩隻股票');
+  assert.deepEqual(symbolsIn(general, names), ['ALFA', 'BETA'], '四隻已核實股票附上按代號排列的首兩隻');
 });
 
 test('確認一：外幣流水確認後，當日快照匯率改變即令確認失效', () => {

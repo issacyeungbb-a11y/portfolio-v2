@@ -14,6 +14,8 @@ import {
   TRADE_CURRENCY_OPTIONS,
   getTradeCurrencyMismatchWarning,
 } from '../../lib/portfolio/tradeCurrency';
+import { REPORT_V2_UI_ENABLED } from '../../lib/reportV2Flag';
+import { TradeExecutionFields } from '../transactions/TradeExecutionFields';
 
 interface ExistingAssetOption {
   id: string;
@@ -374,6 +376,16 @@ export function ImportPreviewEditor({
                     disabled={isConfirming}
                   />
                 </label>
+
+                {REPORT_V2_UI_ENABLED ? (
+                  <TradeExecutionFields
+                    draft={{ localTime: item.executedLocalTime ?? '', timeZone: item.executedTimeZone ?? '', source: item.executionSource ?? '' }}
+                    disabled={isConfirming}
+                    onChange={(field, value) => onChangeItem(
+                      item.id, ({ localTime: 'executedLocalTime', timeZone: 'executedTimeZone', source: 'executionSource' } as const)[field], value,
+                    )}
+                  />
+                ) : null}
               </div>
             </article>
           );

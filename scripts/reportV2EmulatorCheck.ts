@@ -212,9 +212,13 @@ await check('每日快照：開關關閉時欄位與以往相同，開啟時只�
   const off = await capture();
   assert.equal('externalFlowCapture' in off || 'quoteAsOf' in off.holdings[0], false);
   process.env.REPORT_V2_DATA_CAPTURE = 'true';
+  // 沒有流水當日的快照匯率，不可改用今天的 7.8 換算。
+  const { externalFlowCapture: unknownRate } = await capture();
+  assert.deepEqual([unknownRate.date, unknownRate.status, unknownRate.netExternalFlowHKD], [yesterday, 'unavailable', null]);
+  await app.collection('portfolioSnapshots').doc(`daily-${yesterday}`).set({ date: yesterday, capturedAt: Timestamp.fromMillis(Date.parse(`${yesterday}T06:00:05+08:00`)), fxRatesUsed: { USD: 7.7, JPY: 0.052, HKD: 1 }, holdings: [] });
   const { externalFlowCapture, holdings: [{ quoteAsOf, isLiability, ...row }], ...on } = await capture();
   delete process.env.REPORT_V2_DATA_CAPTURE;
-  assert.deepEqual([externalFlowCapture.date, externalFlowCapture.status, externalFlowCapture.netExternalFlowHKD], [yesterday, 'ledger_recorded', -78]);
+  assert.deepEqual([externalFlowCapture.status, externalFlowCapture.netExternalFlowHKD, externalFlowCapture.rates], ['ledger_recorded', -77, [{ id: 'capture', fxRate: '7.7', fxSource: 'snapshot_of_date' }]]);
   assert.deepEqual([quoteAsOf, isLiability], ['2026-12-01T21:00:00.000Z', false]);
   const strip = ({ capturedAt: _c, updatedAt: _u, holdings: _h, ...rest }: Record<string, unknown>) => rest;
   assert.deepEqual(strip({ ...on, holdings: null }), strip(off));
@@ -249,6 +253,47 @@ await check('接口：開關關閉時拒絕所有新版要求；開啟後可讀�
   assert.equal((await call('POST', '', { reportVersion: 3, month: '2026-11' })).status, 400);
   delete process.env.REPORT_V2_ENABLED;
   delete process.env.PORTFOLIO_ACCESS_CODE;
+});
+await check('買賣紀錄的成交資料：沒有填寫時文件欄位與舊版相同；可新增、修改及清除，持倉及現金不受影響', async () => {
+  // 直接執行網站的寫入程式，只把資料庫連線換成本機模擬器。
+  const { build } = await import('esbuild');
+  const { mkdirSync } = await import('node:fs');
+  const folder = new URL('../node_modules/.cache/report-v2/', import.meta.url).pathname;
+  mkdirSync(folder, { recursive: true });
+  const client = `import { initializeApp } from 'firebase/app'; import { connectFirestoreEmulator, getFirestore } from 'firebase/firestore';
+    export const firebaseDb = getFirestore(initializeApp({ projectId: 'demo-report-v2' }, 'browser')); export const firebaseAuth = null; export const hasFirebaseConfig = true; export const missingFirebaseEnvKeys = [];
+    connectFirestoreEmulator(firebaseDb, '${host.split(':')[0]}', ${host.split(':')[1]});`;
+  await build({
+    entryPoints: [new URL('../src/lib/firebase/assetTransactions.ts', import.meta.url).pathname], outfile: `${folder}assetTransactions.mjs`,
+    bundle: true, format: 'esm', platform: 'node', external: ['firebase/*'], logLevel: 'error',
+    plugins: [{ name: 'emulator-client', setup(builder) {
+      builder.onResolve({ filter: /\/client$/ }, () => ({ path: 'client', namespace: 'emulator' }));
+      builder.onLoad({ filter: /.*/, namespace: 'emulator' }, () => ({ contents: client, loader: 'js', resolveDir: folder }));
+    } }],
+  });
+  const web = await import(`${folder}assetTransactions.mjs`);
+  await app.collection('assets').doc('web-stock').set({ name: '示範美股', symbol: 'DEMO-W', assetType: 'stock', accountSource: 'IB', currency: 'USD', quantity: 10, averageCost: 40, currentPrice: 40, updatedAt: Timestamp.now() });
+  await app.collection('assets').doc('web-cash').set({ name: '示範現金', symbol: 'USD', assetType: 'cash', accountSource: 'IB', currency: 'USD', quantity: 1, averageCost: 5_000, currentPrice: 5_000, updatedAt: Timestamp.now() });
+  const trade = { assetId: 'web-stock', assetName: '示範美股', symbol: 'DEMO-W', assetType: 'stock', accountSource: 'IB', settlementAccountSource: 'IB', transactionType: 'buy', quantity: 2, price: 50, fees: 1, currency: 'USD', date: '2026-11-30' };
+  const trades = async () => (await app.collection('assetTransactions').where('assetId', '==', 'web-stock').where('recordType', '==', 'trade').get()).docs;
+  const state = async () => [(await app.collection('assets').doc('web-stock').get()).get('quantity'), (await app.collection('assets').doc('web-cash').get()).get('currentPrice')];
+  await web.createAssetTransaction(trade);
+  const [first] = await trades();
+  assert.deepEqual(Object.keys(first.data()).sort(), ['accountSource', 'assetId', 'assetName', 'assetType', 'averageCostAfter', 'createdAt', 'currency', 'date', 'fees', 'note', 'price',
+    'quantity', 'quantityAfter', 'realizedPnlHKD', 'recordType', 'settlementAccountSource', 'symbol', 'transactionType', 'updatedAt']);
+  assert.deepEqual(await state(), [12, 4_899]);
+  const saved = async () => (await first.ref.get()).get('execution');
+  const execution = { at: '2026-11-30T10:59:59-05:00', timeZone: 'America/New_York', source: '示範成交單' };
+  await web.updateAssetTransaction(first.id, { ...trade, execution });
+  assert.deepEqual(await saved(), execution);
+  // 舊版畫面不會送出這一欄，修改其他內容時須原樣保留。
+  await web.updateAssetTransaction(first.id, { ...trade, note: '只改備註' });
+  assert.deepEqual([await saved(), (await first.ref.get()).get('note')], [execution, '只改備註']);
+  await web.updateAssetTransaction(first.id, { ...trade, execution: null });
+  assert.equal('execution' in (await first.ref.get()).data()!, false);
+  assert.deepEqual(await state(), [12, 4_899], '補充成交資料不會改動持倉及現金');
+  await web.createAssetTransaction({ ...trade, quantity: 1, execution });
+  assert.deepEqual((await trades()).filter((doc) => doc.get('execution')).map((doc) => doc.get('execution')), [execution]);
 });
 console.log(`資料庫整合檢查全部通過，共 ${checks.length} 項。`);
 process.exit(0);

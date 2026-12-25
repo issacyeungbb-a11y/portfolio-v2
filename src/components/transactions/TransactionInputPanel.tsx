@@ -25,6 +25,8 @@ import {
   resolveTradeCurrency,
   toTradeCurrency,
 } from '../../lib/portfolio/tradeCurrency';
+import { buildTradeExecution } from '../../lib/portfolio/tradeExecution';
+import { REPORT_V2_UI_ENABLED } from '../../lib/reportV2Flag';
 
 type InputMode = 'ai' | 'manual';
 
@@ -188,6 +190,13 @@ function getItemTradeCurrency(item: ImportPreviewItem, holding?: Holding) {
       holdingCurrency: holding?.currency,
     })
   );
+}
+
+/** 新版畫面關閉時不會有成交資料；填寫不全時先拒絕，不寫入任何紀錄。 */
+function getItemExecution(item: ImportPreviewItem) {
+  return REPORT_V2_UI_ENABLED
+    ? buildTradeExecution({ localTime: item.executedLocalTime, timeZone: item.executedTimeZone, source: item.executionSource, date: item.date })
+    : null;
 }
 
 function assertTransactionType(value: ImportPreviewItem['transactionType']): AssetTransactionType {
@@ -495,6 +504,7 @@ export function TransactionInputPanel({ onClose, presetHolding = null }: Transac
       currency: tradeCurrency,
       date: item.date,
       note: item.note.trim() || undefined,
+      execution: getItemExecution(item) ?? undefined,
     });
   }
 
@@ -526,6 +536,8 @@ export function TransactionInputPanel({ onClose, presetHolding = null }: Transac
     try {
       let createdAssetCount = 0;
       let createdTransactionCount = 0;
+      // 先核對全部成交資料，避免寫入一半才發現錯誤。
+      previewItems.forEach(getItemExecution);
 
       for (const item of previewItems) {
         if (item.classification === 'new_asset') {
@@ -556,6 +568,7 @@ export function TransactionInputPanel({ onClose, presetHolding = null }: Transac
           currency: getItemTradeCurrency(item, matchedHolding),
           date: item.date,
           note: item.note.trim() || undefined,
+          execution: getItemExecution(item) ?? undefined,
         });
         createdTransactionCount += 1;
       }

@@ -679,11 +679,6 @@ export function buildAnalysisRequestFromAssets(params: {
   };
 }
 
-/** 由大至小排列後交由共用規則挑選；市值只在本機用於取捨，不會送出。 */
-function getSearchTargets(assets: AdminAsset[]) {
-  return selectSearchSecurities([...assets].sort((left, right) => getAssetMarketValueHKD(right) - getAssetMarketValueHKD(left)));
-}
-
 /** 固定文字，不隨實際組合改變。 */
 const SEARCH_SCOPE_NOTE = '涵蓋資產類別：股票、基金、債券、加密貨幣及現金（以上代號只屬部分公開證券，次序與比重無關）';
 
@@ -691,7 +686,7 @@ export function getSearchSummaryPrompt(params: {
   assets: AdminAsset[];
   mode: 'monthly' | 'quarterly';
 }) {
-  const tickers = describeSecurities(getSearchTargets(params.assets)) || '沒有指定，請只整理整體市場背景';
+  const tickers = describeSecurities(selectSearchSecurities(params.assets)) || '沒有指定，請只整理整體市場背景';
 
   if (params.mode === 'quarterly') {
     return [
@@ -1066,6 +1061,8 @@ function buildAssetsFromSnapshot(
       quantity: holding.quantity,
       averageCost,
       currentPrice: holding.currentPrice,
+      priceSourceName: matchedAsset?.priceSourceName,
+      priceSourceUrl: matchedAsset?.priceSourceUrl,
     };
   });
 }

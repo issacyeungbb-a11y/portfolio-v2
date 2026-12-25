@@ -22,7 +22,8 @@ import {
 } from './analysisModels';
 import { type AnalysisIntent, classifyIntent, intentNeedsExternalSearch } from './analysisIntent';
 import { convertToHKDValue, formatCurrencyRounded } from '../src/lib/currency.js';
-import { listPublicSecurities, describeSecurities, publicReportPeriod, sanitizeSearchQuestion, selectSearchSecurities } from './searchPrivacy.js';
+import { readListingEvidence, type ListedAsset } from './publicListing.js';
+import { buildPublicSearchQuery, describeSecurities, mentionedSymbols } from './searchPrivacy.js';
 
 const ANALYZE_ROUTE = '/api/analyze' as const;
 const GEMINI_GROUNDING_TIMEOUT_MS = 8_000;
@@ -43,6 +44,8 @@ export interface AnalyzePortfolioTestHooks {
   ) => Promise<ExternalSearchResult>;
   buildEarningsEvidencePack?: typeof buildEarningsEvidencePack;
   qualityCheckGeneralAnswer?: typeof qualityCheckGeneralAnswer;
+  /** 代替資料庫提供報價來源，供測試核實代號。 */
+  readListings?: () => Promise<ListedAsset[]>;
   analyzeWithGemini?: typeof analyzeWithGemini;
   analyzeWithClaude?: typeof analyzeWithClaude;
 }
@@ -1042,15 +1045,9 @@ function getExternalEvidenceCacheTtlMs(intent: AnalysisIntent) {
 
 function extractMentionedTickers(request: PortfolioAnalysisRequest) {
   const question = request.analysisQuestion || '';
-  const mentioned = request.holdings
-    .filter((holding) => {
-      const ticker = holding.ticker.trim();
-      if (!ticker) return false;
-      return new RegExp(`(^|[^A-Z0-9.])${ticker.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^A-Z0-9.]|$)`, 'i').test(question);
-    })
-    .map((holding) => holding.ticker);
+  const mentioned = mentionedSymbols(question, request.holdings.map((holding) => holding.ticker));
 
-  if (mentioned.length > 0) return [...new Set(mentioned)];
+  if (mentioned.length > 0) return mentioned;
 
   const companyAliases: Array<[RegExp, string]> = [
     [/google|alphabet/i, 'GOOG'],
@@ -1572,22 +1569,14 @@ async function generateGeminiContentViaRest(args: {
 }
 
 /**
- * 追問搜尋只取公開範圍：經逐句篩選的問題、問題提及的公開代號（沒有提及則為部分公開證券）及季度名稱。
- * 對話上下文即季報內文，載有金額及持倉，不會送出。
+ * 追問搜尋的文字由固定公開主題、季度及已核實的證券代號重新組成。
+ * 使用者原句及季報內文可能載有私人資料，一律不送。
  */
-function buildSearchScope(request: PortfolioAnalysisRequest) {
-  const mentioned = new Set(extractMentionedTickers(request).map((ticker) => ticker.toUpperCase()));
-  const ranked = [...request.holdings].sort((left, right) => right.marketValueHKD - left.marketValueHKD);
-  const named = ranked.filter((holding) => mentioned.has(holding.ticker.toUpperCase()));
-  return {
-    question: sanitizeSearchQuestion(request.analysisQuestion || '', request.holdings.map((holding) => holding.ticker)),
-    securities: describeSecurities(mentioned.size ? listPublicSecurities(named) : selectSearchSecurities(ranked)),
-    period: publicReportPeriod(request.conversationContext),
-  };
-}
-
-export function buildGeneralQuestionSearchPrompt(request: PortfolioAnalysisRequest, intent: AnalysisIntent) {
-  const { question, securities, period } = buildSearchScope(request);
+export function buildGeneralQuestionSearchPrompt(request: PortfolioAnalysisRequest, intent: AnalysisIntent, listings: ListedAsset[] = []) {
+  const { topics, securities, period } = buildPublicSearchQuery({
+    question: request.analysisQuestion, context: request.conversationContext,
+    assets: request.holdings, mentioned: extractMentionedTickers(request), listings,
+  });
   const retrievedDate = new Date().toISOString().slice(0, 10);
   const sourceLimit = getExternalSourceLimit(intent);
   const officialSourceRule =
@@ -1605,14 +1594,14 @@ export function buildGeneralQuestionSearchPrompt(request: PortfolioAnalysisReque
     `最多使用 ${sourceLimit} 個來源，每個來源只保留 keyFacts、keyFigures、sourceUrl。`,
     ...officialSourceRule,
     '研究範圍要同時覆蓋：',
-    '1. 使用者問題直接提及的公司、ETF、資產類別、國家/地區、行業或宏觀主題。',
-    '2. 若問題涉及財報/業績，整理最新季度/年度收入、盈利、指引、管理層重點、估值或市場反應。',
-    '3. 若問題涉及宏觀，整理利率、通脹、美元、債息、政策、風險偏好、主要市場表現與資金流向。',
-    '4. 若問題涉及持倉，整理與主要持倉最相關的近期外部資訊，並標明哪些 ticker 可能受影響。',
+    '1. 以下查詢主題所涉及的公司、ETF、資產類別、國家/地區、行業或宏觀因素。',
+    '2. 若主題涉及財報/業績，整理最新季度/年度收入、盈利、指引、管理層重點、估值或市場反應。',
+    '3. 若主題涉及宏觀，整理利率、通脹、美元、債息、政策、風險偏好、主要市場表現與資金流向。',
+    '4. 若下方列有公開證券代號，整理與其最相關的近期外部資訊，並標明哪些 ticker 可能受影響。',
     '5. 若資料有衝突或不完整，請標明不確定之處；不要用舊資料扮最新。',
-    `使用者問題：${question || '（問題內容涉及私人資料，沒有提供；請按問題類型及以下代號整理最新公開資訊。）'}`,
+    `查詢主題：${topics.join('、')}`,
     ...(period ? [`相關報告季度：${period}`] : []),
-    `相關公開證券代號：${securities || '沒有指定'}`,
+    `相關公開證券代號：${describeSecurities(securities) || '沒有指定，請只整理市場或行業背景'}`,
     '請只輸出 valid JSON，不要 markdown code fence。格式：',
     `{
   "summary": "繁體中文摘要，最多 500 字",
@@ -1719,9 +1708,24 @@ function mergeExternalEvidenceSources(
   return merged.slice(0, sourceLimit);
 }
 
+/** 瀏覽器傳來的持倉不能自證代號公開，須由伺服器讀取已保存的報價來源；限時兩秒，逾時只查大市。 */
+async function readStoredListings(): Promise<ListedAsset[]> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<ListedAsset[]>((resolve) => { timer = setTimeout(() => resolve([]), 2_000); });
+  try {
+    const { getFirebaseAdminDb } = await import('./firebaseAdmin.js');
+    return await Promise.race([readListingEvidence(getFirebaseAdminDb()), timeout]);
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function generateGeneralQuestionSearchSummary(
   request: PortfolioAnalysisRequest,
   intent: AnalysisIntent,
+  readListings: () => Promise<ListedAsset[]> = readStoredListings,
 ): Promise<ExternalSearchResult> {
   const retrievedAt = new Date().toISOString();
   const searchTargets = [...request.holdings]
@@ -1737,7 +1741,7 @@ async function generateGeneralQuestionSearchSummary(
   }
 
   try {
-    const prompt = buildGeneralQuestionSearchPrompt(request, intent);
+    const prompt = buildGeneralQuestionSearchPrompt(request, intent, await readListings());
     const candidates = getSearchModelCandidates();
     const deadlineAt = Date.now() + GEMINI_GROUNDING_TOTAL_BUDGET_MS;
     let lastError: unknown = null;
@@ -2253,7 +2257,7 @@ export async function runPortfolioAnalysisRequest(
   if (isGeneralQuestion && intent && intentNeedsExternalSearch(intent, request.analysisQuestion || '')) {
     searchResult = options?.testHooks?.generateExternalSearchSummary
       ? await options.testHooks.generateExternalSearchSummary(request, intent)
-      : await generateGeneralQuestionSearchSummary(request, intent);
+      : await generateGeneralQuestionSearchSummary(request, intent, options?.testHooks?.readListings);
     if (intent === 'earnings_analysis') {
       searchResult = ensureEarningsEvidencePack(
         searchResult,

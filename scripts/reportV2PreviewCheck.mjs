@@ -54,7 +54,7 @@ await Promise.all([[390, 844], [768, 1024], [1440, 900]].map(async ([width, heig
   const page = await open(width, height);
   const views = [
     ['normal', () => selectReport(page, '資料齊全')], ['incomplete', () => selectReport(page, '資料不全')], ['legacy', () => selectReport(page, '舊版月報')],
-    ['review', () => tab(page, '流水核對示範')], ['quarterly', () => tab(page, '季報幣別修正')], ['privacy', () => tab(page, '外部搜尋私隱')], ['custom', () => tab(page, '自訂驗收個案')],
+    ['review', () => tab(page, '流水核對示範')], ['quarterly', () => tab(page, '季報幣別修正')], ['privacy', () => tab(page, '外部搜尋私隱')], ['midnight', () => tab(page, '零時估值模擬')], ['custom', () => tab(page, '自訂驗收個案')],
   ];
   for (const [name, go] of views) {
     await go();
@@ -147,11 +147,27 @@ pass('跨月轉帳：帳面變化 −3,005，投資損益只有手續費 −5');
 
 await tab(page, '外部搜尋私隱');
 const targets = await page.getByTestId('search-targets').innerText();
-assert.equal(targets, 'DEMO-ETF (Demo Index Fund)、DEMO-HK、DEMO-US (Demo US Holdings)');
-const sentQuestion = await page.getByTestId('search-question').innerText();
-assert.doesNotMatch(sentQuestion, /富途|八萬|321|12\.5|成本/);
-assert.match(sentQuestion, /最新業績如何.*聯儲局 2026 年減息有何影響/);
-pass(`外部搜尋：四隻證券只送三隻，私人名稱及分句已剔除，實際送出「${sentQuestion}」`);
+// 五隻中四隻已核實，上限為一半，按代號次序選出；自訂名稱及人手輸入的代號不可送出。
+assert.equal(targets, 'DEMO-ETF、DEMO-HK');
+const sent = await Promise.all(['search-question', 'search-period', 'search-question-codes'].map((id) => page.getByTestId(id).innerText()));
+assert.doesNotMatch(sent.join('｜'), /小松|富途|八萬|321|12\.5|成本|我/);
+assert.match(sent[0], /業績/);
+assert.match(sent[0], /利率/);
+assert.deepEqual(sent.slice(1), ['2026年Q3', 'DEMO-US']);
+pass(`外部搜尋：只送出已核實代號「${targets}」；追問原句不送出，改為「${sent.join('｜')}」`);
+await page.locator('textarea').fill('我個仔叫小松，佢想知點算？');
+assert.deepEqual([await page.getByTestId('search-question').innerText(), await page.getByTestId('search-question-codes').innerText()], ['整體市場背景', '沒有']);
+pass('外部搜尋：問題不能可靠分類時，只查整體市場背景，不送出任何代號');
+
+await tab(page, '零時估值模擬');
+const midnight = async () => Object.fromEntries(await Promise.all(['morning-net', 'midnight-net', 'morning-formal', 'midnight-formal'].map(async (id) => [id, await page.getByTestId(id).innerText()])));
+assert.deepEqual(await midnight(), { 'morning-net': 'HKD 154,733.43', 'midnight-net': 'HKD 143,362.40', 'morning-formal': '留空', 'midnight-formal': '+4.1469%' });
+assert.match(await page.getByTestId('execution-result').innerText(), /保存為 2026-11-30T10:59:59-05:00/);
+if (shots) await page.screenshot({ path: `${shots}/1440-midnight.png`, fullPage: true });
+await page.getByLabel('凌晨買入已填寫成交時間').uncheck();
+assert.deepEqual(await midnight(), { 'morning-net': 'HKD 154,733.43', 'midnight-net': '留空', 'morning-formal': '留空', 'midnight-formal': '留空' });
+assert.match(await page.getByTestId('midnight-trace').innerText(), /m-t-late-buy）：未能判斷，留空｜只有日期/);
+pass('零時估值模擬：還原數量、現金、負債、價格及匯率後得出 +4.1469%；缺少成交時間即留空');
 
 await tab(page, '季報幣別修正');
 await setCurrency(page, 'HKD');

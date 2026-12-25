@@ -22,6 +22,7 @@ import type { FxRates } from '../src/types/fxRates';
 import { getAnomalyThreshold } from './priceAnomalyDetection.js';
 import { detectHistoricalAnomaly } from './priceAnomalyDetection.js';
 import { QUOTE_FRESHNESS_WINDOW_MS } from './priceFreshness.js';
+import { toQuoteSymbol } from './publicListing.js';
 import { withRetry } from './retry.js';
 
 const UPDATE_PRICES_ROUTE = '/api/update-prices' as const;
@@ -913,30 +914,6 @@ async function fetchCoinGeckoPricePayload(coinIds: string[]): Promise<CoinGeckoP
   );
 }
 
-function normalizeYahooTicker(asset: PriceUpdateRequestAsset) {
-  if (asset.assetType === 'crypto') {
-    return asset.ticker.toUpperCase();
-  }
-
-  const normalizedTicker = asset.ticker.trim().toUpperCase();
-  if (normalizedTicker.endsWith('.HK')) {
-    // 處理 "02800.HK" → "2800.HK"
-    const numPart = normalizedTicker.slice(0, -3).replace(/^0+/, '');
-    if (/^\d{1,5}$/.test(numPart)) {
-      return `${numPart.padStart(4, '0')}.HK`;
-    }
-    return normalizedTicker;
-  }
-
-  if (asset.currency === 'HKD' && /^\d{1,5}$/.test(normalizedTicker)) {
-    // 處理 "02800" → "2800.HK"
-    const stripped = normalizedTicker.replace(/^0+/, '') || normalizedTicker;
-    return `${stripped.padStart(4, '0')}.HK`;
-  }
-
-  return normalizedTicker;
-}
-
 function createYahooMarketResult(
   asset: PriceUpdateRequestAsset,
   symbol: string,
@@ -1186,7 +1163,7 @@ async function fetchAiPriceFallback(
     return null;
   }
 
-  const symbol = normalizeYahooTicker(asset);
+  const symbol = toQuoteSymbol(asset);
   try {
     const response = await generateGroundedGeminiJson(
       buildAiPriceFallbackPrompt(asset, symbol),
@@ -1297,7 +1274,7 @@ async function fetchYahooPriceBatch(
     return [];
   }
 
-  const symbols = assets.map((asset) => normalizeYahooTicker(asset));
+  const symbols = assets.map((asset) => toQuoteSymbol(asset));
 
   try {
     const quotes = await yahooFinanceClient.quote(

@@ -30,6 +30,7 @@ function toSnapshotInput(document) {
     valuationAt: instant(document.capturedAt),
     fxRates: rates ? Object.fromEntries(Object.entries(rates).filter((entry) => numeric(entry[1]) !== null)) : null,
     fxSource: text(document.fxSource) ?? void 0,
+    ...document.fxAsOf && typeof document.fxAsOf === "object" ? { fxAsOf: Object.fromEntries(Object.entries(document.fxAsOf).map(([currency, at]) => [currency, instant(at)])) } : {},
     storedTotalHKD: numeric(document.totalValueHKD),
     missingAssetCount: numeric(document.missingAssetCount),
     fallbackAssetCount: numeric(document.fallbackAssetCount),
@@ -47,6 +48,7 @@ function toSnapshotInput(document) {
       averageCost: numeric(holding.averageCost),
       // 舊快照的 priceAsOf 欄其實是抓取價格的時間，不能當作市場報價時間；沒有 quoteAsOf 即為不詳。
       priceAsOf: instant(holding.quoteAsOf),
+      ...holding.priceEvidence && typeof holding.priceEvidence === "object" ? { priceEvidence: holding.priceEvidence } : {},
       ...holding.isLiability === true ? { isLiability: true } : {}
     }))
   };
@@ -88,6 +90,8 @@ function toCashFlow(document) {
     classification: CLASSIFICATIONS.includes(document.classification) ? document.classification : null,
     transferGroupId: text(document.transferGroupId),
     fxRateToHKD: numeric(document.fxRateToHKD) ?? text(document.fxRateToHKD),
+    ...text(document.fxRateSource) ? { fxRateSource: text(document.fxRateSource) } : {},
+    ...text(document.fxRateDate) ? { fxRateDate: text(document.fxRateDate) } : {},
     ...text(document.note) ? { note: text(document.note) } : {}
   };
 }
@@ -144,6 +148,10 @@ function nearest(snapshots, target) {
   const distance = (date) => Math.abs(hongKongMidnight(date) - hongKongMidnight(target));
   return snapshots.map((snapshot) => ({ snapshot, date: toSnapshotInput(snapshot).date })).filter(({ date }) => hongKongMidnight(date) !== null && distance(date) <= ENDPOINT_TOLERANCE_DAYS * 864e5).sort((left, right) => distance(left.date) - distance(right.date) || left.date.localeCompare(right.date))[0]?.snapshot ?? null;
 }
+const takenOnDate = (snapshot) => {
+  const at = parseInstant(snapshot.valuationAt);
+  return at === null || hongKongDate(at) === snapshot.date;
+};
 async function loadMonthlyFactsInput(monthKey, dependencies = {}) {
   const db = dependencies.db ?? getFirebaseAdminDb();
   const now = (dependencies.now ?? Date.now)();
@@ -195,7 +203,8 @@ async function loadMonthlyFactsInput(monthKey, dependencies = {}) {
     valuations: within.filter(({ snapshot, input: entry }) => snapshot !== opening && snapshot !== closing && flowDates.has(entry.date)).map((entry) => entry.input),
     cashFlows,
     snapshotFlows: within.map(({ snapshot }) => toSnapshotFlow(snapshot)),
-    fxRatesByDate: Object.fromEntries(within.filter(({ input: entry }) => entry.fxRates && flowDates.has(entry.date)).map(({ input: entry }) => [entry.date, entry.fxRates])),
+    // 快照日期與拍攝時間不符者，不能證明是當日匯率。
+    fxRatesByDate: Object.fromEntries(within.filter(({ input: entry }) => entry.fxRates && flowDates.has(entry.date) && takenOnDate(entry)).map(({ input: entry }) => [entry.date, entry.fxRates])),
     confirmations: review.confirmations
   };
   return { input, review, inherited, records, closingDocument: closing };
@@ -282,6 +291,15 @@ function parseAnnotation(value) {
     if (parsed === null || parsed <= ZERO) throw new ReportV2Error(key === "amountHKD" ? "\u6E2F\u5143\u50F9\u503C\u9808\u70BA\u6B63\u6578\u3002" : "\u532F\u7387\u9808\u70BA\u6B63\u6578\u3002");
     annotation[key] = toText(parsed);
   }
+  if (raw.fxRateSource) {
+    if (typeof raw.fxRateSource !== "string" || raw.fxRateSource.length > 80) throw new ReportV2Error("\u532F\u7387\u4F86\u6E90\u6700\u591A\u516B\u5341\u5B57\u3002");
+    annotation.fxRateSource = raw.fxRateSource.trim();
+  }
+  if (raw.fxRateDate) {
+    if (typeof raw.fxRateDate !== "string" || hongKongMidnight(raw.fxRateDate) === null) throw new ReportV2Error("\u532F\u7387\u65E5\u671F\u7121\u6548\u3002");
+    annotation.fxRateDate = raw.fxRateDate;
+  }
+  if ((annotation.fxRateSource || annotation.fxRateDate) && !annotation.fxRateToHKD) throw new ReportV2Error("\u586B\u5BEB\u532F\u7387\u4F86\u6E90\u6216\u65E5\u671F\u6642\uFF0C\u9808\u4E00\u4F75\u586B\u5BEB\u532F\u7387\u3002");
   return annotation;
 }
 async function updateMonthlyReview(month, change, expectedVersion, dependencies = {}) {

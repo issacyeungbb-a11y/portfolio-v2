@@ -142,6 +142,10 @@ export interface ImportPreviewItem {
   fees: string;
   date: string;
   note: string;
+  /** 選填的成交時間（當地時間）、時區及來源；留空即為不詳。 */
+  executedLocalTime?: string;
+  executedTimeZone?: string;
+  executionSource?: string;
 }
 
 export interface ConfirmExtractedAssetsInput {

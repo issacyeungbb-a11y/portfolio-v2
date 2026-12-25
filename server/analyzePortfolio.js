@@ -8,7 +8,8 @@ import {
 } from "./analysisModels.js";
 import { classifyIntent, intentNeedsExternalSearch } from "./analysisIntent.js";
 import { convertToHKDValue, formatCurrencyRounded } from "../src/lib/currency.js";
-import { listPublicSecurities, describeSecurities, publicReportPeriod, sanitizeSearchQuestion, selectSearchSecurities } from "./searchPrivacy.js";
+import { readListingEvidence } from "./publicListing.js";
+import { buildPublicSearchQuery, describeSecurities, mentionedSymbols } from "./searchPrivacy.js";
 const ANALYZE_ROUTE = "/api/analyze";
 const GEMINI_GROUNDING_TIMEOUT_MS = 8e3;
 const GEMINI_GROUNDING_TOTAL_BUDGET_MS = 12e3;
@@ -714,12 +715,8 @@ function getExternalEvidenceCacheTtlMs(intent) {
 }
 function extractMentionedTickers(request) {
   const question = request.analysisQuestion || "";
-  const mentioned = request.holdings.filter((holding) => {
-    const ticker = holding.ticker.trim();
-    if (!ticker) return false;
-    return new RegExp(`(^|[^A-Z0-9.])${ticker.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}([^A-Z0-9.]|$)`, "i").test(question);
-  }).map((holding) => holding.ticker);
-  if (mentioned.length > 0) return [...new Set(mentioned)];
+  const mentioned = mentionedSymbols(question, request.holdings.map((holding) => holding.ticker));
+  if (mentioned.length > 0) return mentioned;
   const companyAliases = [
     [/google|alphabet/i, "GOOG"],
     [/apple/i, "AAPL"],
@@ -1071,18 +1068,14 @@ async function generateGeminiContentViaRest(args) {
   }
   return payload;
 }
-function buildSearchScope(request) {
-  const mentioned = new Set(extractMentionedTickers(request).map((ticker) => ticker.toUpperCase()));
-  const ranked = [...request.holdings].sort((left, right) => right.marketValueHKD - left.marketValueHKD);
-  const named = ranked.filter((holding) => mentioned.has(holding.ticker.toUpperCase()));
-  return {
-    question: sanitizeSearchQuestion(request.analysisQuestion || "", request.holdings.map((holding) => holding.ticker)),
-    securities: describeSecurities(mentioned.size ? listPublicSecurities(named) : selectSearchSecurities(ranked)),
-    period: publicReportPeriod(request.conversationContext)
-  };
-}
-function buildGeneralQuestionSearchPrompt(request, intent) {
-  const { question, securities, period } = buildSearchScope(request);
+function buildGeneralQuestionSearchPrompt(request, intent, listings = []) {
+  const { topics, securities, period } = buildPublicSearchQuery({
+    question: request.analysisQuestion,
+    context: request.conversationContext,
+    assets: request.holdings,
+    mentioned: extractMentionedTickers(request),
+    listings
+  });
   const retrievedDate = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
   const sourceLimit = getExternalSourceLimit(intent);
   const officialSourceRule = intent === "earnings_analysis" ? [
@@ -1096,14 +1089,14 @@ function buildGeneralQuestionSearchPrompt(request, intent) {
     `\u6700\u591A\u4F7F\u7528 ${sourceLimit} \u500B\u4F86\u6E90\uFF0C\u6BCF\u500B\u4F86\u6E90\u53EA\u4FDD\u7559 keyFacts\u3001keyFigures\u3001sourceUrl\u3002`,
     ...officialSourceRule,
     "\u7814\u7A76\u7BC4\u570D\u8981\u540C\u6642\u8986\u84CB\uFF1A",
-    "1. \u4F7F\u7528\u8005\u554F\u984C\u76F4\u63A5\u63D0\u53CA\u7684\u516C\u53F8\u3001ETF\u3001\u8CC7\u7522\u985E\u5225\u3001\u570B\u5BB6/\u5730\u5340\u3001\u884C\u696D\u6216\u5B8F\u89C0\u4E3B\u984C\u3002",
-    "2. \u82E5\u554F\u984C\u6D89\u53CA\u8CA1\u5831/\u696D\u7E3E\uFF0C\u6574\u7406\u6700\u65B0\u5B63\u5EA6/\u5E74\u5EA6\u6536\u5165\u3001\u76C8\u5229\u3001\u6307\u5F15\u3001\u7BA1\u7406\u5C64\u91CD\u9EDE\u3001\u4F30\u503C\u6216\u5E02\u5834\u53CD\u61C9\u3002",
-    "3. \u82E5\u554F\u984C\u6D89\u53CA\u5B8F\u89C0\uFF0C\u6574\u7406\u5229\u7387\u3001\u901A\u8139\u3001\u7F8E\u5143\u3001\u50B5\u606F\u3001\u653F\u7B56\u3001\u98A8\u96AA\u504F\u597D\u3001\u4E3B\u8981\u5E02\u5834\u8868\u73FE\u8207\u8CC7\u91D1\u6D41\u5411\u3002",
-    "4. \u82E5\u554F\u984C\u6D89\u53CA\u6301\u5009\uFF0C\u6574\u7406\u8207\u4E3B\u8981\u6301\u5009\u6700\u76F8\u95DC\u7684\u8FD1\u671F\u5916\u90E8\u8CC7\u8A0A\uFF0C\u4E26\u6A19\u660E\u54EA\u4E9B ticker \u53EF\u80FD\u53D7\u5F71\u97FF\u3002",
+    "1. \u4EE5\u4E0B\u67E5\u8A62\u4E3B\u984C\u6240\u6D89\u53CA\u7684\u516C\u53F8\u3001ETF\u3001\u8CC7\u7522\u985E\u5225\u3001\u570B\u5BB6/\u5730\u5340\u3001\u884C\u696D\u6216\u5B8F\u89C0\u56E0\u7D20\u3002",
+    "2. \u82E5\u4E3B\u984C\u6D89\u53CA\u8CA1\u5831/\u696D\u7E3E\uFF0C\u6574\u7406\u6700\u65B0\u5B63\u5EA6/\u5E74\u5EA6\u6536\u5165\u3001\u76C8\u5229\u3001\u6307\u5F15\u3001\u7BA1\u7406\u5C64\u91CD\u9EDE\u3001\u4F30\u503C\u6216\u5E02\u5834\u53CD\u61C9\u3002",
+    "3. \u82E5\u4E3B\u984C\u6D89\u53CA\u5B8F\u89C0\uFF0C\u6574\u7406\u5229\u7387\u3001\u901A\u8139\u3001\u7F8E\u5143\u3001\u50B5\u606F\u3001\u653F\u7B56\u3001\u98A8\u96AA\u504F\u597D\u3001\u4E3B\u8981\u5E02\u5834\u8868\u73FE\u8207\u8CC7\u91D1\u6D41\u5411\u3002",
+    "4. \u82E5\u4E0B\u65B9\u5217\u6709\u516C\u958B\u8B49\u5238\u4EE3\u865F\uFF0C\u6574\u7406\u8207\u5176\u6700\u76F8\u95DC\u7684\u8FD1\u671F\u5916\u90E8\u8CC7\u8A0A\uFF0C\u4E26\u6A19\u660E\u54EA\u4E9B ticker \u53EF\u80FD\u53D7\u5F71\u97FF\u3002",
     "5. \u82E5\u8CC7\u6599\u6709\u885D\u7A81\u6216\u4E0D\u5B8C\u6574\uFF0C\u8ACB\u6A19\u660E\u4E0D\u78BA\u5B9A\u4E4B\u8655\uFF1B\u4E0D\u8981\u7528\u820A\u8CC7\u6599\u626E\u6700\u65B0\u3002",
-    `\u4F7F\u7528\u8005\u554F\u984C\uFF1A${question || "\uFF08\u554F\u984C\u5167\u5BB9\u6D89\u53CA\u79C1\u4EBA\u8CC7\u6599\uFF0C\u6C92\u6709\u63D0\u4F9B\uFF1B\u8ACB\u6309\u554F\u984C\u985E\u578B\u53CA\u4EE5\u4E0B\u4EE3\u865F\u6574\u7406\u6700\u65B0\u516C\u958B\u8CC7\u8A0A\u3002\uFF09"}`,
+    `\u67E5\u8A62\u4E3B\u984C\uFF1A${topics.join("\u3001")}`,
     ...period ? [`\u76F8\u95DC\u5831\u544A\u5B63\u5EA6\uFF1A${period}`] : [],
-    `\u76F8\u95DC\u516C\u958B\u8B49\u5238\u4EE3\u865F\uFF1A${securities || "\u6C92\u6709\u6307\u5B9A"}`,
+    `\u76F8\u95DC\u516C\u958B\u8B49\u5238\u4EE3\u865F\uFF1A${describeSecurities(securities) || "\u6C92\u6709\u6307\u5B9A\uFF0C\u8ACB\u53EA\u6574\u7406\u5E02\u5834\u6216\u884C\u696D\u80CC\u666F"}`,
     "\u8ACB\u53EA\u8F38\u51FA valid JSON\uFF0C\u4E0D\u8981 markdown code fence\u3002\u683C\u5F0F\uFF1A",
     `{
   "summary": "\u7E41\u9AD4\u4E2D\u6587\u6458\u8981\uFF0C\u6700\u591A 500 \u5B57",
@@ -1187,7 +1180,21 @@ function mergeExternalEvidenceSources(parsedSources, groundingSources, retrieved
   }
   return merged.slice(0, sourceLimit);
 }
-async function generateGeneralQuestionSearchSummary(request, intent) {
+async function readStoredListings() {
+  let timer;
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => resolve([]), 2e3);
+  });
+  try {
+    const { getFirebaseAdminDb } = await import("./firebaseAdmin.js");
+    return await Promise.race([readListingEvidence(getFirebaseAdminDb()), timeout]);
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+async function generateGeneralQuestionSearchSummary(request, intent, readListings = readStoredListings) {
   const retrievedAt = (/* @__PURE__ */ new Date()).toISOString();
   const searchTargets = [...request.holdings].filter((h) => h.assetType !== "cash").sort((a, b) => b.marketValueHKD - a.marketValueHKD).slice(0, 10);
   const relatedTickers = searchTargets.map((h) => h.ticker);
@@ -1198,7 +1205,7 @@ async function generateGeneralQuestionSearchSummary(request, intent) {
     return { ...cached.value, fromCache: true };
   }
   try {
-    const prompt = buildGeneralQuestionSearchPrompt(request, intent);
+    const prompt = buildGeneralQuestionSearchPrompt(request, intent, await readListings());
     const candidates = getSearchModelCandidates();
     const deadlineAt = Date.now() + GEMINI_GROUNDING_TOTAL_BUDGET_MS;
     let lastError = null;
@@ -1573,7 +1580,7 @@ async function runPortfolioAnalysisRequest(request, options) {
   let searchResult = null;
   let macroCtx;
   if (isGeneralQuestion && intent && intentNeedsExternalSearch(intent, request.analysisQuestion || "")) {
-    searchResult = options?.testHooks?.generateExternalSearchSummary ? await options.testHooks.generateExternalSearchSummary(request, intent) : await generateGeneralQuestionSearchSummary(request, intent);
+    searchResult = options?.testHooks?.generateExternalSearchSummary ? await options.testHooks.generateExternalSearchSummary(request, intent) : await generateGeneralQuestionSearchSummary(request, intent, options?.testHooks?.readListings);
     if (intent === "earnings_analysis") {
       searchResult = ensureEarningsEvidencePack(
         searchResult,

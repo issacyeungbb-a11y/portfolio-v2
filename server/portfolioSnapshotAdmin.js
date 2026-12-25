@@ -8,7 +8,7 @@ import {
   normalizeAccountValuationOverride
 } from "../src/lib/portfolio/accountValuationOverride.js";
 import { buildFlowCapture, buildHoldingCaptureFields } from "../src/lib/reportV2/captureFields.js";
-import { shiftDate } from "../src/lib/reportV2/period.js";
+import { hongKongDate, parseInstant, shiftDate } from "../src/lib/reportV2/period.js";
 const SHARED_PORTFOLIO_COLLECTION = "portfolio";
 const SHARED_PORTFOLIO_DOC_ID = "app";
 function normalizeAssetType(value) {
@@ -51,7 +51,9 @@ function normalizeAssetInput(value) {
     managedCryptoLiability: value.managedCryptoLiability === true,
     priceAsOf,
     lastPriceUpdatedAt,
-    archivedAt
+    archivedAt,
+    ...typeof value.priceSourceName === "string" ? { priceSourceName: value.priceSourceName } : {},
+    ...typeof value.priceSourceUrl === "string" ? { priceSourceUrl: value.priceSourceUrl } : {}
   };
 }
 async function readPersistedFxRates(maxAgeMs = 24 * 60 * 60 * 1e3) {
@@ -96,15 +98,27 @@ async function readAdminPortfolioAssets(options = {}) {
   );
 }
 const isReportDataCaptureEnabled = () => process.env.REPORT_V2_DATA_CAPTURE === "true";
-async function readFlowCapture(snapshotDate, rates) {
+function ratesOfSnapshotDate(date, snapshot) {
+  const captured = snapshot?.capturedAt instanceof Timestamp ? snapshot.capturedAt.toMillis() : parseInstant(snapshot?.capturedAt);
+  const rates = snapshot?.fxRatesUsed;
+  return captured !== null && hongKongDate(captured) === date && rates && typeof rates === "object" ? rates : null;
+}
+async function readFlowCapture(snapshotDate, db) {
   const date = shiftDate(snapshotDate, -1);
-  const rateTable = rates;
   try {
-    const query = await getFirebaseAdminDb().collection(SHARED_PORTFOLIO_COLLECTION).doc(SHARED_PORTFOLIO_DOC_ID).collection("accountCashFlows").where("date", "==", date).get();
-    return buildFlowCapture(date, query.docs.map((entry) => ({ ...entry.data(), id: entry.id })), rateTable);
+    const portfolio = (db ?? getFirebaseAdminDb()).collection(SHARED_PORTFOLIO_COLLECTION).doc(SHARED_PORTFOLIO_DOC_ID);
+    const ledger = portfolio.collection("accountCashFlows");
+    const [registered, effective, snapshotOfDate] = await Promise.all([
+      ledger.where("date", "==", date).get(),
+      // 登記在其他日期、但註明於當日生效的流水，同樣屬於當日。前後各多讀一日以涵蓋不同時區的寫法，歸日由 buildFlowCapture 判斷。
+      ledger.where("effectiveAt", ">=", shiftDate(date, -1)).where("effectiveAt", "<=", shiftDate(date, 2)).get(),
+      portfolio.collection("portfolioSnapshots").doc(`daily-${date}`).get()
+    ]);
+    const records = new Map([...registered.docs, ...effective.docs].map((entry) => [entry.id, { ...entry.data(), id: entry.id }]));
+    return buildFlowCapture(date, [...records.values()], ratesOfSnapshotDate(date, snapshotOfDate.data()));
   } catch (error) {
     console.warn("[portfolioSnapshot] \u672A\u80FD\u8B80\u53D6\u4E0A\u4E00\u65E5\u6D41\u6C34", { error: error instanceof Error ? error.name : "unknown_error" });
-    return buildFlowCapture(date, null, rateTable);
+    return buildFlowCapture(date, null, null);
   }
 }
 async function captureAdminPortfolioSnapshot(params) {
@@ -181,7 +195,7 @@ async function captureAdminPortfolioSnapshot(params) {
       HKD: fxRates.HKD ?? 1
     },
     fxSource,
-    ...captureReportData ? { externalFlowCapture: await readFlowCapture(snapshotDate, fxRates) } : {},
+    ...captureReportData ? { externalFlowCapture: await readFlowCapture(snapshotDate) } : {},
     updatedAt: FieldValue.serverTimestamp()
   });
   return {
@@ -192,5 +206,6 @@ async function captureAdminPortfolioSnapshot(params) {
 export {
   captureAdminPortfolioSnapshot,
   readAdminPortfolioAssets,
+  readFlowCapture,
   readPersistedFxRates
 };

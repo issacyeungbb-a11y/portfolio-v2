@@ -32,6 +32,17 @@ export interface ReportV2Period {
 
 type Numeric = number | string;
 
+/** 補取月界價格時一併保存的證據；一般快照沒有這些資料。 */
+export interface PriceEvidence {
+  source: string;
+  /** last_trade：開市時段內截止前最後成交；last_close：休市時最近收市。 */
+  basis: 'last_trade' | 'last_close';
+  /** 價格所屬區間（例如五分鐘線）的結束時間；遲於界線即可能帶入未來價格。 */
+  coversUntil?: string | null;
+  /** 來源證實截至界線為止，該市場最近一個有交易的當地日期。 */
+  lastSessionDate?: string | null;
+}
+
 export interface SnapshotHoldingInput {
   assetId?: string;
   ticker: string;
@@ -44,6 +55,7 @@ export interface SnapshotHoldingInput {
   marketValueHKD?: Numeric | null;
   averageCost?: Numeric | null;
   priceAsOf?: string | null;
+  priceEvidence?: PriceEvidence | null;
   isLiability?: boolean;
 }
 
@@ -54,6 +66,8 @@ export interface SnapshotInput {
   valuationAt: string | null;
   fxRates: Record<string, Numeric> | null;
   fxSource?: string;
+  /** 各幣別匯率本身的報價時間；沒有保存即為不詳。 */
+  fxAsOf?: Record<string, string | null> | null;
   storedTotalHKD?: Numeric | null;
   missingAssetCount?: number | null;
   fallbackAssetCount?: number | null;
@@ -86,6 +100,9 @@ export interface CashFlowRecord {
   classification?: FlowClassification | null;
   transferGroupId?: string | null;
   fxRateToHKD?: Numeric | null;
+  /** 入帳匯率的憑證來源及報價日期。 */
+  fxRateSource?: string | null;
+  fxRateDate?: string | null;
 }
 
 export interface SnapshotFlowRecord {
@@ -103,12 +120,14 @@ export interface SnapshotFlowCapture {
   netExternalFlowHKD: number | null;
   recordCount: number;
   digest: string | null;
+  /** 每筆實際採用的匯率及來源，供日後與月報核對。 */
+  rates?: Array<{ id: string; fxRate: string | null; fxSource: ReportV2Flow['fxSource'] }>;
 }
 
 /** 確認當刻所見的流水、匯率及港元金額，供日後查對。 */
 export interface FlowConfirmationEvidence {
   netExternalHKD: string;
-  records: Array<Pick<ReportV2Flow, 'id' | 'date' | 'effectiveAt' | 'classification' | 'amountLocal' | 'currency' | 'fxRate' | 'fxSource' | 'amountHKD'>>;
+  records: Array<Pick<ReportV2Flow, 'id' | 'date' | 'effectiveAt' | 'classification' | 'amountLocal' | 'currency' | 'fxRate' | 'fxSource' | 'fxEvidence' | 'amountHKD'>>;
 }
 
 export interface FlowConfirmation {
@@ -229,6 +248,8 @@ export interface ReportV2Flow {
   currency: string;
   fxRate: string | null;
   fxSource: 'fixed_hkd' | 'record' | 'snapshot_of_date' | 'missing';
+  /** 入帳匯率的憑證；只在紀錄或註明有填寫時出現。 */
+  fxEvidence?: { source: string | null; date: string | null };
   amountHKD: string | null;
   inCalendarMonth: boolean;
   /** 是否落在兩次估值之間，因而須從損益扣除。 */
@@ -346,6 +367,9 @@ export interface FlowAnnotation {
   effectiveAt?: string | null;
   transferGroupId?: string | null;
   fxRateToHKD?: string | null;
+  /** 補充入帳匯率時的憑證來源及報價日期。 */
+  fxRateSource?: string | null;
+  fxRateDate?: string | null;
   /** 只供原始紀錄沒有金額時補充（例如實物轉入轉出當時的港元價值）。 */
   amountHKD?: string | null;
 }

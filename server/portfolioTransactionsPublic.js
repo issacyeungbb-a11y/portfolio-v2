@@ -1,3 +1,4 @@
+import { parseTradeExecution } from "../src/lib/portfolio/tradeExecution.js";
 const DEFAULT_DAYS = 30;
 const MAX_DAYS = 365;
 const HONG_KONG_TIME_ZONE = "Asia/Hong_Kong";
@@ -96,6 +97,7 @@ function buildPublicTransactions(transactionDocuments, assetDocuments, query) {
     const assetId = toStringValue(data.assetId);
     const transactionType = data.transactionType;
     const price = toFiniteNumber(data.price);
+    const execution = parseTradeExecution(data.execution);
     const asset = assetsById.get(assetId);
     const currentAsset = asset ? buildCurrentAsset(asset) : void 0;
     const timingPct = price > 0 && currentAsset ? (currentAsset.currentPrice - price) / price * 100 : void 0;
@@ -117,6 +119,7 @@ function buildPublicTransactions(transactionDocuments, assetDocuments, query) {
       quantityAfter: toFiniteNumber(data.quantityAfter),
       averageCostAfter: toFiniteNumber(data.averageCostAfter),
       note: toStringValue(data.note),
+      ...execution ? { execution } : {},
       recordType: "trade",
       createdAt: toIsoString(data.createdAt),
       updatedAt: toIsoString(data.updatedAt),

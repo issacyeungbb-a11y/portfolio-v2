@@ -12,8 +12,8 @@ import {
 } from "./decimal.js";
 import { DAY_MS, hongKongDate, MINUTE_MS, parseInstant, toHongKongIso } from "./period.js";
 const ALIGNMENT_TOLERANCE_MS = 5 * MINUTE_MS;
-const CONTINUOUS_PRICE_TOLERANCE_MS = 60 * MINUTE_MS;
-const LAST_CLOSE_MAX_AGE_MS = 5 * DAY_MS;
+const CONTINUOUS_PRICE_MAX_AGE_MS = 60 * MINUTE_MS;
+const LAST_CLOSE_MAX_AGE_MS = 10 * DAY_MS;
 const MONEY_TOLERANCE = decimal("0.01");
 function normalizeFxRates(rates) {
   const table = { HKD: ONE };
@@ -43,18 +43,70 @@ const SESSIONS = {
   \u7F8E\u570B\u5E02\u5834: { zone: "America/New_York", open: 9 * 60 + 30, close: 16 * 60 },
   \u65E5\u672C\u5E02\u5834: { zone: "Asia/Tokyo", open: 9 * 60, close: 15 * 60 + 30 }
 };
-function isTrading(market, instantMs) {
-  const session = SESSIONS[market];
-  if (!session) return false;
+function localTime(zone, instantMs) {
   const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", {
-    timeZone: session.zone,
+    timeZone: zone,
     weekday: "short",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
     hour: "2-digit",
     minute: "2-digit",
     hourCycle: "h23"
   }).formatToParts(instantMs).map((part) => [part.type, part.value]));
-  const minutes = Number(parts.hour) * 60 + Number(parts.minute);
-  return !["Sat", "Sun"].includes(parts.weekday) && minutes >= session.open && minutes < session.close;
+  return {
+    date: `${parts.year}-${parts.month}-${parts.day}`,
+    weekday: parts.weekday,
+    weekend: ["Sat", "Sun"].includes(parts.weekday),
+    minutes: Number(parts.hour) * 60 + Number(parts.minute)
+  };
+}
+function latestSession(market, instantMs) {
+  const session = SESSIONS[market];
+  if (!session) return null;
+  const now = localTime(session.zone, instantMs);
+  if (!now.weekend && now.minutes >= session.open) return { date: now.date, open: now.minutes < session.close };
+  for (let days = 1; days <= 4; days += 1) {
+    const earlier = localTime(session.zone, instantMs - days * DAY_MS);
+    if (!earlier.weekend) return { date: earlier.date, open: false };
+  }
+  return null;
+}
+function latestFxTime(instantMs) {
+  const closed = (at2) => {
+    const { weekday, minutes } = localTime("America/New_York", at2);
+    return weekday === "Sat" || weekday === "Fri" && minutes >= 17 * 60 || weekday === "Sun" && minutes < 17 * 60;
+  };
+  let at = instantMs;
+  while (closed(at)) at -= 15 * MINUTE_MS;
+  return at;
+}
+function priceTimeProblem(row, market, boundaryMs) {
+  const time = parseInstant(row.priceAsOf);
+  if (time === null) return "price_time_unknown";
+  const evidence = row.priceEvidence ?? null;
+  const until = evidence?.coversUntil ? parseInstant(evidence.coversUntil) : time;
+  if (until === null) return "price_time_unknown";
+  if (Math.max(time, until) > boundaryMs) return "price_after_boundary";
+  const age = boundaryMs - time;
+  if (market === "\u5168\u5929\u5019\u8CC7\u7522") return age > CONTINUOUS_PRICE_MAX_AGE_MS ? "price_time_off_boundary" : null;
+  const session = SESSIONS[market];
+  const expected = latestSession(market, boundaryMs);
+  if (!session || !expected) return "market_hours_unknown";
+  const proven = evidence?.lastSessionDate ?? null;
+  const sessionDate = proven !== null && proven <= expected.date ? proven : expected.date;
+  const quoted = localTime(session.zone, time);
+  if (quoted.date < sessionDate || age > LAST_CLOSE_MAX_AGE_MS) return "price_time_off_boundary";
+  const open = expected.open && sessionDate === expected.date;
+  if (evidence && proven === sessionDate && (!open || evidence.basis === "last_trade")) return null;
+  const recent = open ? age <= CONTINUOUS_PRICE_MAX_AGE_MS : quoted.date > sessionDate || quoted.minutes + 60 >= session.close;
+  return recent ? null : "price_time_off_boundary";
+}
+function fxTimeProblem(asOf, boundaryMs) {
+  const time = parseInstant(asOf);
+  if (time === null) return "fx_time_unknown";
+  if (time > boundaryMs) return "fx_after_boundary";
+  return latestFxTime(boundaryMs) - time > CONTINUOUS_PRICE_MAX_AGE_MS ? "fx_time_off_boundary" : null;
 }
 const isListed = (assetType) => assetType === "stock" || assetType === "etf";
 const codeOf = (row) => (row.ticker || row.name).trim().toUpperCase();
@@ -208,11 +260,16 @@ function valueSnapshot(snapshot, boundaryMs, label) {
     if (time === null) group.unknown += 1;
     else group.times.push(time);
     markets.set(market, group);
+    const problem = priceTimeProblem(row, market, boundaryMs);
+    if (problem) alignmentReasons.push(problem);
+    if (time !== null && valuationMs !== null && time > valuationMs) {
+      issue("price_after_valuation", "valuation", "review", `${row.name || row.ticker} \u7684\u5831\u50F9\u6642\u9593\u9072\u65BC\u5FEB\u7167\u7684\u4F30\u503C\u6642\u9593\uFF0C\u8ACB\u6838\u5C0D\u8CC7\u6599\u4F86\u6E90\u3002`, { accountSource: row.accountSource });
+    }
   }
-  for (const [market, group] of markets) {
-    if (group.unknown > 0) alignmentReasons.push("price_time_unknown");
-    const invalid = group.times.some((time) => market === "\u5168\u5929\u5019\u8CC7\u7522" || isTrading(market, boundaryMs) ? Math.abs(time - boundaryMs) > CONTINUOUS_PRICE_TOLERANCE_MS : time > boundaryMs + ALIGNMENT_TOLERANCE_MS || time < boundaryMs - LAST_CLOSE_MAX_AGE_MS);
-    if (invalid) alignmentReasons.push("price_time_off_boundary");
+  const fxAsOf = Object.fromEntries(Object.entries(snapshot.fxAsOf ?? {}).map(([currency, at]) => [normalizeCurrencyCode(currency), at]));
+  for (const currency of new Set(rows.filter((entry) => entry.currency !== "HKD" && entry.local !== ZERO).map((entry) => entry.currency))) {
+    const problem = fxTimeProblem(fxAsOf[currency], boundaryMs);
+    if (problem) alignmentReasons.push(problem);
   }
   if (valuationMs !== null && hongKongDate(valuationMs) !== snapshot.date) {
     alignmentReasons.push("snapshot_date_conflict");
@@ -265,6 +322,7 @@ function valueSnapshot(snapshot, boundaryMs, label) {
 export {
   ALIGNMENT_TOLERANCE_MS,
   convertStrict,
+  latestSession,
   normalizeFxRates,
   valueSnapshot
 };

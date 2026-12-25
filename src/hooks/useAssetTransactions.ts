@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 
-import type { AssetTransactionEntry } from '../types/portfolio';
+import type { AssetTransactionEntry, TradeExecution } from '../types/portfolio';
 import {
   createAssetTransaction,
   deleteAssetTransaction,
@@ -11,6 +11,11 @@ import {
 } from '../lib/firebase/assetTransactions';
 
 type AssetTransactionsStatus = 'idle' | 'loading' | 'ready' | 'error';
+
+/** 表單提交的內容；成交資料沒有提供即不改動，null 代表清除。 */
+export type AssetTransactionDraft = Omit<AssetTransactionEntry, 'id' | 'createdAt' | 'updatedAt' | 'realizedPnlHKD' | 'execution'> & {
+  execution?: TradeExecution | null;
+};
 
 interface AssetTransactionsState {
   status: AssetTransactionsStatus;
@@ -54,7 +59,7 @@ export function useAssetTransactions(options: { limitCount?: number } = {}) {
   }, [options.limitCount]);
 
   async function addTransaction(
-    entry: Omit<AssetTransactionEntry, 'id' | 'createdAt' | 'updatedAt' | 'realizedPnlHKD'>,
+    entry: AssetTransactionDraft,
   ) {
     try {
       await createAssetTransaction(entry);
@@ -70,7 +75,7 @@ export function useAssetTransactions(options: { limitCount?: number } = {}) {
 
   async function editTransaction(
     entryId: string,
-    entry: Omit<AssetTransactionEntry, 'id' | 'createdAt' | 'updatedAt' | 'realizedPnlHKD'>,
+    entry: AssetTransactionDraft,
   ) {
     try {
       await updateAssetTransaction(entryId, entry);

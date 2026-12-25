@@ -1,67 +1,51 @@
+import { listedSymbol, toQuoteSymbol, verifiedPublicCode, type ListedAsset } from './publicListing.js';
+
 /**
  * 外部搜尋的唯一出口規則，新舊月報、季報及季報追問共用。
- * 只容許公開股票或基金的代號及名稱；不得帶出金額、數量、成本、帳戶、交易、完整持倉清單及私人備註。
+ * 只送出已核實的公開股票或基金代號及固定的公開主題；
+ * 名稱、金額、數量、成本、帳戶、交易、完整持倉清單、私人備註及使用者原句一律不送。
  */
 const MAX_SEARCH_SYMBOLS = 8;
-const PUBLIC_TICKER = /^[A-Z0-9][A-Z0-9.\-^=]{0,14}$/i;
 
-const ACCOUNTS = '富途|盈透|券商|證券行|銀行戶|帳戶|戶口|賬戶|账户|Futu|Interactive\\s*Brokers|(?<![A-Z])IBK?R?(?![A-Z])|account';
-const UNITS = '股|手|份|個|粒|枚|蚊|元|圓|円|港幣|港元|美元|美金|日圓|日元|人民幣|萬|千|百|億|成|倍|shares?|units?|lots?|coins?|dollars?|HKD|USD|JPY|CNY|RMB|[%％]';
-const CHINESE_NUMBER = '[零一二兩三四五六七八九十廿卅百千萬億半幾]';
-/** 自訂名稱內出現以下字眼，即可能混有私人資料。 */
-const PRIVATE_NAME = new RegExp(`${ACCOUNTS}|[$¥€£]|\\d[\\d,.]*\\s*(?:${UNITS})|成本|備註|备注|買入|沽|持有|入金|提款|私人|留俾|留給`, 'i');
-/** 問題內出現以下字眼的分句整句略去，不作局部遮蓋。 */
-const PRIVATE_CLAUSE = new RegExp([
-  ACCOUNTS, '[$¥€£@]', 'https?:', `\\d[\\d,.]*\\s*(?:${UNITS})`, `${CHINESE_NUMBER}+\\s*(?:${UNITS})`, '[一二兩三四五六七八九十幾][百千萬億]',
-  '持有|持倉量|買咗|買了|買入|買過|賣咗|賣出|賣了|沽咗|沽出|沽了|加倉|減倉|建倉|清倉|入金|出金|提款|轉帳|存入',
-  '佔(?:我|組合|倉|咗|了)|一半|大半|重倉|成本|平均價|股數|注碼|本金|身家|積蓄|結餘|餘額|人工|薪金|賺咗|蝕咗|賺了|虧了|備註|密碼',
-  '\\b(?:bought|sold|hold(?:ing)?s?|own|cost basis|average cost|quantity|balance|deposit|withdraw\\w*|salary|mortgage|my)\\b',
-  '(?:我|本人|自己|屋企|家人|老婆|老公|太太|丈夫).*(?:現金|市值|總值|淨資產|數量|借貸|貸款|按揭|欠|負債|儲蓄|收入|退休|買樓|結婚)',
-].join('|'), 'i');
-/** 年份、季度及常見公開名稱內的數字，不屬私人金額。 */
-const PUBLIC_NUMBERS = /(?:19|20)\d{2}\s*(?:年|財年|財政年度|Q[1-4]|H[12])?|第?\s*[1-4一二三四]\s*季度?|\bQ[1-4]\b|\bH[12]\b|(?<!\d)(?:1[0-2]|[1-9])\s*月(?:份)?|\b(?:10-[KQ]|8-K|20-F|6-K)\b|S&P\s*500|標普\s*500|標準普爾\s*500|(?:納指|Nasdaq|納斯達克)[-\s]*100|(?:日經|Nikkei)\s*225|Russell\s*2000|羅素\s*2000|滬深\s*300|\b(?:2|5|10|20|30)\s*年期/gi;
+export interface SearchSecurity { symbol: string; assetType: string }
 
-interface Listed { symbol?: string; ticker?: string; name?: string; assetType: string; quantity?: number; currentPrice?: number; marketValueHKD?: number }
-export interface SearchSecurity { symbol: string; name: string; assetType: string }
-
-const symbolOf = (asset: Listed) => (asset.symbol ?? asset.ticker ?? '').trim();
-const isSecurity = (asset: Listed) => asset.assetType === 'stock' || asset.assetType === 'etf';
-const keyOf = (asset: Listed) => `${isSecurity(asset) ? 'security' : asset.assetType}|${(symbolOf(asset) || asset.name || '').toUpperCase()}`;
-const isPublicSecurity = (asset: Listed) => isSecurity(asset) && PUBLIC_TICKER.test(symbolOf(asset));
-/** 名稱混有私人資料時只送代號。 */
-const publicName = (asset: Listed) => {
-  const name = (asset.name ?? '').replace(/\s+/g, ' ').trim();
-  return name.length <= 80 && !PRIVATE_NAME.test(name) ? name : '';
-};
+/** 一至四隻的上限依次為零、一、一、二；只計去重後已核實的公開證券，其他資產不會提高上限。 */
+export const searchLimit = (verifiedCount: number) => Math.min(MAX_SEARCH_SYMBOLS, Math.floor(verifiedCount / 2));
 
 /** 只由本檔案登記，令已挑選的對象不會被重複削減，外來資料亦不能冒充。 */
 const approved = new WeakSet<object>();
 
-/**
- * 從持倉挑選可交給外部搜尋的證券。輸入須已由重要至次要排列。
- * 上限為八項、全部持倉項數一半及公開證券四分之三中的最低者，因此必定不是完整清單；只有一隻時不送。
- * 輸出按代號排列，不附任何比重次序。
- */
-export function selectSearchSecurities(assets: Listed[]): SearchSecurity[] {
-  if (assets.length > 0 && assets.every((asset) => approved.has(asset))) {
-    return (assets as SearchSecurity[]).filter((asset) => asset.symbol);
+/** 去重後按代號排列；不依賴市值、輸入次序或上游排序。listings 為伺服器另行讀取的報價來源。 */
+function verifiedSecurities(assets: ListedAsset[], listings: ListedAsset[]) {
+  const evidence = new Map<string, string>();
+  for (const listing of listings) {
+    const code = verifiedPublicCode(listing);
+    if (code) evidence.set(code, code);
   }
-  const byKey = new Map<string, Listed>();
-  for (const asset of assets) if (!byKey.has(keyOf(asset))) byKey.set(keyOf(asset), asset);
-  const distinct = [...byKey.values()];
-  const securities = distinct.filter(isPublicSecurity);
-  const limit = Math.min(MAX_SEARCH_SYMBOLS, Math.floor(distinct.length / 2), Math.floor((securities.length * 3) / 4));
-  return securities.slice(0, limit)
-    .map((asset) => ({ symbol: symbolOf(asset).toUpperCase(), name: publicName(asset), assetType: asset.assetType }))
-    .sort((left, right) => (left.symbol < right.symbol ? -1 : 1));
+  const unique = new Map<string, SearchSecurity & { aliases: Set<string> }>();
+  for (const asset of assets) {
+    if (asset.assetType !== 'stock' && asset.assetType !== 'etf') continue;
+    const symbol = listedSymbol(asset);
+    const code = verifiedPublicCode(asset) ?? evidence.get(toQuoteSymbol({ ticker: symbol, assetType: asset.assetType, currency: asset.currency }));
+    if (!code) continue;
+    const entry = unique.get(code) ?? { symbol: code, assetType: asset.assetType, aliases: new Set([code]) };
+    // 同一證券在不同帳戶登記為股票及基金時，類別亦不受次序影響。
+    if (asset.assetType === 'etf') entry.assetType = 'etf';
+    entry.aliases.add(symbol.toUpperCase());
+    unique.set(code, entry);
+  }
+  return [...unique.values()].sort((left, right) => (left.symbol < right.symbol ? -1 : 1));
 }
 
-/** 使用者在問題內親自指明的公開證券；仍受數目上限及名稱檢查約束。 */
-export function listPublicSecurities(assets: Listed[]): SearchSecurity[] {
-  const unique = new Map(assets.filter(isPublicSecurity).map((asset) => [symbolOf(asset).toUpperCase(), asset]));
-  return [...unique.entries()].slice(0, MAX_SEARCH_SYMBOLS)
-    .map(([symbol, asset]) => ({ symbol, name: publicName(asset), assetType: asset.assetType }))
-    .sort((left, right) => (left.symbol < right.symbol ? -1 : 1));
+const publicOnly = ({ symbol, assetType }: SearchSecurity): SearchSecurity => ({ symbol, assetType });
+
+/** 從持倉挑選可交給外部搜尋的證券。沒有核實證據，或只有一隻時，結果為空，即只查大市。 */
+export function selectSearchSecurities(assets: ListedAsset[], listings: ListedAsset[] = []): SearchSecurity[] {
+  if (assets.length > 0 && assets.every((asset) => approved.has(asset))) {
+    return assets.map((asset) => ({ symbol: listedSymbol(asset), assetType: asset.assetType })).filter((asset) => asset.symbol);
+  }
+  const verified = verifiedSecurities(assets, listings);
+  return verified.slice(0, searchLimit(verified.length)).map(publicOnly);
 }
 
 /** 登記已挑選的對象，供下游直接採用。 */
@@ -70,24 +54,86 @@ export function approveSearchTargets<Target extends object>(targets: Target[]): 
   return targets;
 }
 
-export const describeSecurities = (securities: SearchSecurity[]) =>
-  securities.map((entry) => (entry.name ? `${entry.symbol} (${entry.name})` : entry.symbol)).join('、');
+export const describeSecurities = (securities: SearchSecurity[]) => securities.map((entry) => entry.symbol).join('、');
 
-/** 逐個分句檢查；凡涉及個人金額、數量、帳戶、成本或交易者整句略去。 */
-export function sanitizeSearchQuestion(question: string, tickers: string[] = []): string {
-  const names = [...new Set(tickers.map((ticker) => ticker.trim()).filter(Boolean))].sort((left, right) => right.length - left.length);
-  const escaped = names.map((ticker) => ticker.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-  const tickerPattern = escaped.length ? new RegExp(`(?<![A-Z0-9.])(?:${escaped.join('|')})(?![A-Z0-9])`, 'gi') : null;
-  // 全形數字先轉為半形，千位分隔號先行移除，避免金額被拆成多個分句。
-  const text = question.normalize('NFKC').replace(/(\d),(?=\d{3})/g, '$1');
-  const kept = (text.match(/[^。!?;,、\n]+[。!?;,、\n]*/g) ?? []).filter((clause) => {
-    const withoutTickers = tickerPattern ? clause.replace(tickerPattern, ' ') : clause;
-    const remaining = withoutTickers.replace(PUBLIC_NUMBERS, ' ');
-    return !PRIVATE_CLAUSE.test(remaining) && !/\d/.test(remaining);
-  });
-  return kept.join('').replace(/[,、;\s]+$/, '').trim().slice(0, 200);
+/** 固定的公開主題。只有右方文字會送出，左方只用來辨認使用者想問甚麼。 */
+const TOPICS: Array<[RegExp, string]> = [
+  [/業績|財報|盈利|盈測|營收|收入增長|毛利|指引|earnings|revenue|\bEPS\b|guidance|10-[KQ]/i, '最新季度或年度業績、收入、盈利及管理層指引'],
+  [/估值|市盈率|市帳率|目標價|valuation|\bP\/?E\b/i, '估值水平及市場預期'],
+  [/派息|股息|分紅|dividend/i, '股息及派息政策'],
+  [/回購|buy\s?back/i, '股份回購'],
+  [/減息|加息|利率|議息|聯儲局|美聯儲|央行|\bFed\b|FOMC|interest rate/i, '利率及中央銀行政策'],
+  [/通脹|通縮|物價|\bCPI\b|\bPCE\b|inflation/i, '通脹數據'],
+  [/就業|非農|失業|payroll|unemployment/i, '就業數據'],
+  [/債息|國債|孳息|債券|債市|treasury|bond|yield/i, '債息及債券市場'],
+  [/美元|日圓|日元|人民幣匯|匯率|外匯|\bDXY\b/i, '美元及主要貨幣匯率'],
+  [/加密|比特幣|以太|穩定幣|crypto|bitcoin|\bBTC\b|\bETH\b/i, '加密貨幣市場'],
+  [/黃金|金價|\bgold\b/i, '黃金價格'],
+  [/油價|原油|石油|\boil\b/i, '原油及能源價格'],
+  [/關稅|貿易戰|出口管制|制裁|tariff/i, '貿易、關稅及出口管制政策'],
+  [/監管|反壟斷|regulat|antitrust/i, '監管政策'],
+  [/大選|選舉|election/i, '選舉及政策變化'],
+  [/地緣|戰爭|衝突升級|geopolit/i, '地緣政治風險'],
+  [/衰退|經濟增長|經濟數據|\bGDP\b|recession/i, '經濟增長及衰退風險'],
+  [/波動|避險|風險偏好|回調|股災|\bVIX\b|risk-o(?:n|ff)/i, '市場波動及風險情緒'],
+  [/半導體|晶片|芯片|semiconductor/i, '半導體行業'],
+  [/人工智能|人工智慧|生成式|\bAI\b/i, '人工智能行業'],
+  [/雲端|雲計算|cloud/i, '雲端運算行業'],
+  [/電動車|新能源車|\bEVs?\b/i, '電動車行業'],
+  [/銀行股|銀行業|金融股|內銀/i, '銀行及金融行業'],
+  [/醫藥股|生物科技|醫療股|biotech|healthcare/i, '醫療及生物科技行業'],
+  [/地產股|房託|房地產信託|\bREITs?\b/i, '房地產及房託行業'],
+  [/美股|納指|標普|道指|S&P|Nasdaq/i, '美國股市'],
+  [/港股|恒指|恆指|恒生|恆生/i, '香港股市'],
+  [/日股|日經|東證|Nikkei/i, '日本股市'],
+  [/A股|滬深|內地股市/i, '中國內地股市'],
+  [/新聞|消息|近況|最新動態|\bnews\b/i, '近期重大公開消息'],
+];
+export const GENERAL_TOPIC = '整體市場背景';
+
+/** 把問題歸入固定的公開主題；不能可靠抽取時退回一般市場背景，不會沿用使用者的任何字句。 */
+export function publicSearchTopics(question: string | undefined): string[] {
+  const text = (question ?? '').normalize('NFKC');
+  const topics = TOPICS.filter(([pattern]) => pattern.test(text)).map(([, topic]) => topic);
+  return topics.length ? topics : [GENERAL_TOPIC];
 }
 
-/** 季報內文只取公開的季度名稱，其餘一律不送。 */
+const QUARTERS: Record<string, string> = { 一: '1', 二: '2', 三: '3', 四: '4' };
+
+/** 只抽取「某年某季」並重新寫成固定格式，例如 2026年Q3；季報內文及其他數字一律不送。 */
+export function publicQuarter(text: string | undefined): string {
+  const match = /(?<!\d)(20\d{2})\s*年?\s*(?:Q([1-4])|第\s*([一二三四1-4])\s*季)/i.exec((text ?? '').normalize('NFKC'));
+  return match ? `${match[1]}年Q${match[2] ?? QUARTERS[match[3]] ?? match[3]}` : '';
+}
+
+/** 季報內文只取標題行的季度。 */
 export const publicReportPeriod = (context: string | undefined): string =>
-  /^季度報告：\s*(20\d{2}\s*年\s*(?:Q[1-4]|第?[一二三四1-4]季度?))\s*$/m.exec(context ?? '')?.[1] ?? '';
+  publicQuarter(/^季度報告：(.*)$/m.exec(context ?? '')?.[1]);
+
+/** 問題內有否提及某些代號；只作比對，不會帶出原句。 */
+export const mentionedSymbols = (question: string, symbols: string[]): string[] => [...new Set(symbols.filter((symbol) => {
+  const ticker = symbol.trim();
+  return ticker !== '' && new RegExp(`(^|[^A-Z0-9.])${ticker.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^A-Z0-9.]|$)`, 'i').test(question);
+}))];
+
+export interface PublicSearchQuery { topics: string[]; securities: SearchSecurity[]; period: string }
+
+/**
+ * 重建追問的搜尋範圍：固定主題、季度及允許的證券代號。
+ * 問題內提及的代號與附加代號合併計算，全部受同一上限約束；提及的代號未經核實時，不會改以其他持倉代替。
+ * 問題不能歸入任何公開主題而又沒有提及代號時，只查整體市場背景，不附加任何持倉代號。
+ */
+export function buildPublicSearchQuery(params: {
+  question?: string; context?: string; assets: ListedAsset[]; mentioned?: string[]; listings?: ListedAsset[];
+}): PublicSearchQuery {
+  const verified = verifiedSecurities(params.assets, params.listings ?? []);
+  const mentioned = new Set((params.mentioned ?? []).map((ticker) => ticker.trim().toUpperCase()).filter(Boolean));
+  const topics = publicSearchTopics(params.question);
+  const relevant = mentioned.size ? verified.filter((entry) => [...entry.aliases].some((alias) => mentioned.has(alias)))
+    : topics.includes(GENERAL_TOPIC) ? [] : verified;
+  return {
+    topics,
+    securities: relevant.slice(0, searchLimit(verified.length)).map(publicOnly),
+    period: publicQuarter(params.question) || publicReportPeriod(params.context),
+  };
+}

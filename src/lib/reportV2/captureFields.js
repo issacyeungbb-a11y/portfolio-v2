@@ -1,6 +1,7 @@
-import { parseDecimal, sum, toNumber, ZERO } from "./decimal.js";
+import { multiply, parseDecimal, sum, toNumber, toText, ZERO } from "./decimal.js";
 import { digestOf } from "./digest.js";
-import { convertStrict, normalizeFxRates } from "./valuation.js";
+import { defaultClassification, flowDate, resolveFlowRate } from "./flows.js";
+import { parseInstant } from "./period.js";
 function buildHoldingCaptureFields(holding) {
   return {
     // 市場報價時間；原有 priceAsOf 欄保存的是抓取價格的時間。
@@ -8,31 +9,36 @@ function buildHoldingCaptureFields(holding) {
     isLiability: holding.managedCryptoLiability === true || holding.symbol === "CRYPTO-DEBT"
   };
 }
-function buildFlowCapture(date, records, rates) {
+function buildFlowCapture(date, records, ratesOfDate) {
   if (records === null) return { date, status: "unavailable", netExternalFlowHKD: null, recordCount: 0, digest: null };
-  const table = normalizeFxRates(rates);
-  const signed = records.map((record) => {
+  const rates = { [date]: ratesOfDate };
+  const entries = records.map((raw) => ({ date, ...raw })).filter((record) => (flowDate(record) ?? date) === date).map((record) => {
     const amount = parseDecimal(record.amount);
-    const classification = record.classification ?? (record.type === "deposit" || record.type === "withdrawal" ? "external" : null);
-    if (classification !== null && classification !== "external") return ZERO;
-    if (classification === null || amount === null || typeof record.currency !== "string") return null;
-    const converted = convertStrict(record.type === "withdrawal" ? -amount : amount, record.currency, "HKD", table);
-    return converted.ok ? converted.value : null;
+    const classification = defaultClassification(record);
+    const { rate, source } = typeof record.currency === "string" && record.currency ? resolveFlowRate(record, date, rates) : { rate: null, source: "missing" };
+    const signed = amount === null || amount === ZERO || record.type !== "adjustment" && amount < ZERO ? null : record.type === "withdrawal" ? -amount : amount;
+    const value = classification !== null && classification !== "external" ? ZERO : classification === null || signed === null || rate === null ? null : multiply(signed, rate);
+    return { record, amount, classification, fxRate: rate === null ? null : toText(rate), fxSource: source, value };
   });
-  const complete = signed.every((value) => value !== null);
+  const complete = entries.every((entry) => entry.value !== null);
   return {
     date,
     // 任何一筆未能分類或換算，都不可當作已知金額。
     status: complete ? "ledger_recorded" : "unavailable",
-    netExternalFlowHKD: complete ? toNumber(sum(signed)) : null,
-    recordCount: records.length,
-    digest: digestOf(records.map((record) => ({
+    netExternalFlowHKD: complete ? toNumber(sum(entries.map((entry) => entry.value))) : null,
+    recordCount: entries.length,
+    digest: digestOf(entries.map(({ record, amount, classification, fxRate, fxSource }) => ({
       id: record.id,
       type: record.type ?? null,
-      amount: record.amount ?? null,
+      amount: amount === null ? null : toText(amount),
       currency: record.currency ?? null,
-      accountSource: record.accountSource ?? null
-    })).sort((left, right) => left.id.localeCompare(right.id)))
+      accountSource: record.accountSource ?? null,
+      classification,
+      effectiveAt: parseInstant(record.effectiveAt),
+      fxRate,
+      fxSource
+    })).sort((left, right) => left.id.localeCompare(right.id))),
+    rates: entries.map(({ record, fxRate, fxSource }) => ({ id: record.id, fxRate, fxSource }))
   };
 }
 export {

@@ -35,6 +35,7 @@ const SHARED_SRC_MODULES = [
   'src/lib/portfolio/accountValuationOverride.ts',
   'src/lib/portfolio/overviewSelectors.ts',
   'src/lib/portfolio/tradeSettlement.ts',
+  'src/lib/portfolio/tradeExecution.ts',
   'src/lib/portfolio/transactionRebuild.ts',
   'src/lib/portfolio/reportAllocationSummary.ts',
   'src/lib/portfolio/transactionPriceComparison.ts',
@@ -48,6 +49,7 @@ const SHARED_SRC_MODULES = [
   'src/lib/reportV2/present.ts',
   'src/lib/reportV2/captureFields.ts',
   'src/lib/reportV2/review.ts',
+  'src/lib/reportV2/midnight.ts',
 ];
 
 const serverEntries = readdirSync(join(rootDir, 'server'))

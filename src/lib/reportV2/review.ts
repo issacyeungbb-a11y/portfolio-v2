@@ -6,8 +6,8 @@ export function evidenceOf(flows: ReportV2Flows, accountSource: string): FlowCon
   const entries = flows.entries.filter((entry) => entry.accountSource === accountSource);
   return {
     netExternalHKD: toText(sum(entries.filter((entry) => entry.classification === 'external').map((entry) => parseDecimal(entry.amountHKD) ?? ZERO))),
-    records: entries.map(({ id, date, effectiveAt, classification, amountLocal, currency, fxRate, fxSource, amountHKD }) =>
-      ({ id, date, effectiveAt, classification, amountLocal, currency, fxRate, fxSource, amountHKD })),
+    records: entries.map(({ id, date, effectiveAt, classification, amountLocal, currency, fxRate, fxSource, fxEvidence, amountHKD }) =>
+      ({ id, date, effectiveAt, classification, amountLocal, currency, fxRate, fxSource, ...(fxEvidence ? { fxEvidence } : {}), amountHKD })),
   };
 }
 

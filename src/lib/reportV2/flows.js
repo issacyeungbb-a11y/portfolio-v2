@@ -11,7 +11,11 @@ function applyFlowAnnotations(records, annotations = {}) {
     if (annotation.classification) next.classification = annotation.classification;
     if (annotation.effectiveAt) next.effectiveAt = annotation.effectiveAt;
     if (annotation.transferGroupId) next.transferGroupId = annotation.transferGroupId;
-    if (annotation.fxRateToHKD) next.fxRateToHKD = annotation.fxRateToHKD;
+    if (annotation.fxRateToHKD) {
+      next.fxRateToHKD = annotation.fxRateToHKD;
+      next.fxRateSource = annotation.fxRateSource ?? null;
+      next.fxRateDate = annotation.fxRateDate ?? null;
+    }
     if (annotation.amountHKD && record.amount === null) {
       next.amount = annotation.amountHKD;
       next.currency = "HKD";
@@ -50,10 +54,15 @@ function sameDetails(left, right) {
   return details(left).every((value, index) => value === null || others[index] === null || value === others[index]);
 }
 function flowDigests(records, accounts, ratesByDate) {
-  const appliedRate = (record) => {
+  const applied = (record) => {
     const date = flowDate(record);
-    const rate = date === null || parseDecimal(record.amount) === null ? null : resolveFlowRate(record, date, ratesByDate).rate;
-    return rate === null ? null : toText(rate);
+    if (date === null || parseDecimal(record.amount) === null) return { appliedRate: null, rateSource: null };
+    const { rate, source } = resolveFlowRate(record, date, ratesByDate);
+    return {
+      appliedRate: rate === null ? null : toText(rate),
+      rateSource: source,
+      ...source === "record" ? { rateEvidence: [record.fxRateSource || null, record.fxRateDate || null] } : {}
+    };
   };
   return Object.fromEntries(accounts.map((account) => [account, digestOf(
     records.filter((record) => record.accountSource === account).map((record) => ({
@@ -64,7 +73,7 @@ function flowDigests(records, accounts, ratesByDate) {
       effectiveAt: parseInstant(record.effectiveAt),
       classification: record.classification ?? null,
       transferGroupId: record.transferGroupId ?? null,
-      appliedRate: appliedRate(record)
+      ...applied(record)
     })).sort((left, right) => `${left.source}|${left.id}`.localeCompare(`${right.source}|${right.id}`))
   )]));
 }
@@ -155,6 +164,12 @@ function reconcileFlows(params) {
     }
     const signed = record.type === "withdrawal" ? -amount : amount;
     const { rate, source: fxSource } = resolveFlowRate(record, date, input.fxRatesByDate);
+    if (fxSource !== "record" && fxSource !== "fixed_hkd" && record.fxRateToHKD !== null && record.fxRateToHKD !== void 0 && record.fxRateToHKD !== "") {
+      report("flow_fx_invalid", "review", rate === null ? "\u7D00\u9304\u660E\u8F09\u7684\u5165\u5E33\u532F\u7387\u7121\u6548\uFF0C\u8ACB\u66F4\u6B63\u3002" : `\u7D00\u9304\u660E\u8F09\u7684\u5165\u5E33\u532F\u7387\u7121\u6548\uFF0C\u73FE\u6539\u7528 ${date} \u5FEB\u7167\u4FDD\u5B58\u7684\u532F\u7387\uFF0C\u8ACB\u66F4\u6B63\u3002`, [record]);
+    }
+    if (fxSource === "record" && record.fxRateDate && record.fxRateDate !== date) {
+      report("flow_fx_date_differs", "review", `\u5165\u5E33\u532F\u7387\u7684\u5831\u50F9\u65E5\u671F\u70BA ${record.fxRateDate}\uFF0C\u8207\u5165\u5E33\u65E5 ${date} \u4E0D\u540C\uFF0C\u8ACB\u78BA\u8A8D\u3002`, [record]);
+    }
     if (rate === null) {
       report("flow_fx_missing", "blocking", `\u7F3A\u5C11 ${date} \u7684 ${currency || "\u4E0D\u660E\u5E63\u7A2E"} \u532F\u7387\uFF0C\u672A\u80FD\u628A\u8CC7\u91D1\u63DB\u7B97\u70BA\u6E2F\u5143\u3002`, [record]);
       excluded.add(record.id);
@@ -179,6 +194,7 @@ function reconcileFlows(params) {
         currency,
         fxRate: rate === null ? null : toText(rate),
         fxSource,
+        ...fxSource === "record" && (record.fxRateSource || record.fxRateDate) ? { fxEvidence: { source: record.fxRateSource || null, date: record.fxRateDate || null } } : {},
         amountHKD: hkd === null ? null : toText(hkd),
         inCalendarMonth: instant >= monthStart && instant < monthEnd,
         inValuationWindow: null
@@ -396,6 +412,8 @@ function reconcileFlows(params) {
 }
 export {
   applyFlowAnnotations,
+  defaultClassification,
+  flowDate,
   flowDigests,
   reconcileFlows,
   resolveFlowRate

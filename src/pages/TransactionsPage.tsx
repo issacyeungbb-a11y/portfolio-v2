@@ -12,7 +12,7 @@ import {
   getAccountSourceLabel,
   getAssetTypeLabel,
 } from '../data/mockPortfolio';
-import { useAssetTransactions } from '../hooks/useAssetTransactions';
+import { useAssetTransactions, type AssetTransactionDraft } from '../hooks/useAssetTransactions';
 import { useManualPriceUpdater } from '../hooks/useManualPriceUpdater';
 import { useAllPortfolioAssets, usePortfolioAssets } from '../hooks/usePortfolioAssets';
 import { usePriceUpdateReviews } from '../hooks/usePriceUpdateReviews';
@@ -25,6 +25,8 @@ import {
   getVisibleTransactions,
 } from '../lib/portfolio/overviewSelectors';
 import { buildTransactionAssetPriceUpdatePlan } from '../lib/portfolio/priceUpdateTargets';
+import { describeExecution } from '../lib/portfolio/tradeExecution';
+import { REPORT_V2_UI_ENABLED } from '../lib/reportV2Flag';
 import {
   type TransactionPriceComparison,
 } from '../lib/portfolio/transactionPriceComparison';
@@ -254,7 +256,7 @@ export function TransactionsPage() {
   useTopBar(topBarConfig);
 
   async function handleEditTransaction(
-    payload: Omit<AssetTransactionEntry, 'id' | 'createdAt' | 'updatedAt' | 'realizedPnlHKD'>,
+    payload: AssetTransactionDraft,
   ) {
     if (!editingEntry) {
       return;
@@ -620,6 +622,7 @@ export function TransactionsPage() {
                         : ''}
                       持倉 {entry.quantityAfter ?? 0} · 均成本 {formatCurrency(averageCostDisplay, displayCurrency)}
                     </p>
+                    {REPORT_V2_UI_ENABLED && entry.execution ? <p className="table-hint">{describeExecution(entry.execution)}</p> : null}
                   </div>
                   <div className="table-metric">
                     <strong className="table-metric-primary">

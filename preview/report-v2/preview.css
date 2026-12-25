@@ -4,3 +4,5 @@
 .preview-tabs { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .preview-output { max-height: 24rem; overflow: auto; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-family: inherit; font-size: 0.9rem; }
 .preview-case textarea { min-height: 22rem; font-family: ui-monospace, monospace; font-size: 0.85rem; }
+.preview-scroll { overflow-x: auto; }
+.preview-case h3 { margin-top: 1.25rem; }

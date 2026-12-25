@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { Firestore } from 'firebase-admin/firestore';
-import { caseA, caseAUnverified, incompleteScenario, normalScenario } from '../preview/report-v2/scenarios.ts';
+import { caseA, caseAUnverified, incompleteScenario, listed, normalScenario } from '../preview/report-v2/scenarios.ts';
 import { getMonthlyFlowReviewView, isReportV2Enabled, parseMonth, toSnapshotInput, updateMonthlyReview } from '../server/monthlyReportV2.ts';
 import { buildDataOnlyReport, buildMonthlyQuestionV2, buildSearchTargets, runMonthlyReportV2 } from '../server/monthlyReportV2Generate.ts';
 import { getSearchSummaryPrompt } from '../server/scheduledAnalysis.ts';
@@ -99,21 +99,24 @@ test('只有數據的月報包含五段標題，不含判讀', () => {
   }
 });
 
-test('外部搜尋：實際送出的文字只有部分公開代號及名稱，不含數量、價格、帳戶、現金及加密貨幣名稱', () => {
+test('外部搜尋：實際送出的文字只有部分已核實的公開代號，不含名稱、數量、價格、帳戶、現金及加密貨幣', () => {
   const facts = buildMonthlyFactsV2(normalScenario());
-  const targets = buildSearchTargets(facts);
+  const listings = facts.holdings.map((holding) => ({ symbol: holding.ticker, assetType: holding.assetType, currency: holding.currency, ...listed(holding.ticker) }));
+  const targets = buildSearchTargets(facts, listings);
   assert.ok(targets.every((entry) => entry.quantity === 0 && entry.currentPrice === 0 && !('accountSource' in entry)));
   const prompt = getSearchSummaryPrompt({ assets: targets, mode: 'monthly' });
   const names = facts.holdings.map((holding) => holding.ticker);
   const sent = names.filter((name) => prompt.includes(name));
-  assert.deepEqual(sent.length, 3, '六項持倉最多送出三項');
+  // 第二次驗收收緊：上限只按四隻證券的一半計算，由三隻改為兩隻；現金及加密貨幣不可提高上限。
+  assert.deepEqual(sent.sort(), ['DEMO-ETF', 'DEMO-HK']);
   assert.ok(sent.every((name) => !['DEMO-COIN', 'CASH-HKD'].includes(name)));
   // 除代號及名稱一行外，其餘文字與沒有任何持倉時完全相同，因此不可能帶有數量、價格或金額。
-  const listed = targets.filter((entry) => entry.symbol).map((entry) => `${entry.symbol} (${entry.name})`).join('、');
-  const blank = getSearchSummaryPrompt({ assets: targets.filter((entry) => !entry.symbol), mode: 'monthly' });
+  const codes = targets.map((entry) => entry.symbol).join('、');
+  const blank = getSearchSummaryPrompt({ assets: [], mode: 'monthly' });
+  assert.equal(getSearchSummaryPrompt({ assets: buildSearchTargets(facts), mode: 'monthly' }), blank, '沒有核實證據時只查大市');
   const lines = (text: string) => text.split('\n').filter((line) => !/^(主要股票|組合資產類別)/.test(line));
   assert.deepEqual(lines(prompt), lines(blank));
-  assert.ok(prompt.includes(`主要股票 / ETF 代碼：${listed}\n`));
+  assert.ok(prompt.includes(`主要股票 / ETF 代碼：${codes}\n`));
   assert.doesNotMatch(prompt, /Futu|IB|Other|借貸|透支/);
 });
 

@@ -1,3 +1,6 @@
+import { parseTradeExecution } from '../src/lib/portfolio/tradeExecution.js';
+import type { TradeExecution } from '../src/types/portfolio';
+
 const DEFAULT_DAYS = 30;
 const MAX_DAYS = 365;
 const HONG_KONG_TIME_ZONE = 'Asia/Hong_Kong';
@@ -29,6 +32,8 @@ export type PublicTransactionRecord = {
   quantityAfter: number;
   averageCostAfter: number;
   note: string;
+  /** 選填的成交時間、時區及來源；沒有保存即不出現。 */
+  execution?: TradeExecution;
   recordType: 'trade';
   createdAt: string;
   updatedAt: string;
@@ -182,6 +187,7 @@ export function buildPublicTransactions(
       const assetId = toStringValue(data.assetId);
       const transactionType = data.transactionType as 'buy' | 'sell';
       const price = toFiniteNumber(data.price);
+      const execution = parseTradeExecution(data.execution);
       const asset = assetsById.get(assetId);
       const currentAsset = asset ? buildCurrentAsset(asset) : undefined;
       const timingPct = price > 0 && currentAsset
@@ -206,6 +212,7 @@ export function buildPublicTransactions(
         quantityAfter: toFiniteNumber(data.quantityAfter),
         averageCostAfter: toFiniteNumber(data.averageCostAfter),
         note: toStringValue(data.note),
+        ...(execution ? { execution } : {}),
         recordType: 'trade',
         createdAt: toIsoString(data.createdAt),
         updatedAt: toIsoString(data.updatedAt),

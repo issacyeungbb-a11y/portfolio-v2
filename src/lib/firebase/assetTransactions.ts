@@ -24,6 +24,7 @@ import type {
   AssetTransactionType,
   AssetType,
   Holding,
+  TradeExecution,
 } from '../../types/portfolio';
 import { buildHoldingFromInput } from './assets';
 import { getHongKongDateKey } from '../dates';
@@ -41,6 +42,7 @@ import {
   runLedgerRebuild,
   sortLedgerForRebuild,
 } from '../portfolio/transactionRebuild';
+import { parseTradeExecution } from '../portfolio/tradeExecution';
 import {
   buildArchivedAssetRepairPayloadFromTransaction,
   getRepairableMissingAssetEntries,
@@ -48,8 +50,11 @@ import {
 
 type AssetTransactionInput = Omit<
   AssetTransactionEntry,
-  'id' | 'createdAt' | 'updatedAt' | 'realizedPnlHKD' | 'quantityAfter' | 'averageCostAfter'
->;
+  'id' | 'createdAt' | 'updatedAt' | 'realizedPnlHKD' | 'quantityAfter' | 'averageCostAfter' | 'execution'
+> & {
+  /** 沒有提供即不改動；null 代表清除。 */
+  execution?: TradeExecution | null;
+};
 
 interface LedgerTransaction extends AssetTransactionInput {
   id?: string;
@@ -114,6 +119,7 @@ function normalizeAssetTransaction(
   id: string,
   value: Record<string, unknown>,
 ): AssetTransactionEntry {
+  const execution = parseTradeExecution(value.execution);
   return {
     id,
     assetId: sanitizeString(value.assetId),
@@ -136,6 +142,7 @@ function normalizeAssetTransaction(
     quantityAfter: sanitizeNumber(value.quantityAfter),
     averageCostAfter: sanitizeNumber(value.averageCostAfter),
     note: sanitizeString(value.note) || undefined,
+    ...(execution ? { execution } : {}),
     createdAt: formatTimestamp(value.createdAt),
     updatedAt: formatTimestamp(value.updatedAt),
   };
@@ -514,6 +521,8 @@ export async function createAssetTransaction(entry: AssetTransactionInput) {
       currency: normalizedEntry.currency,
       date: normalizedEntry.date,
       note: normalizedEntry.note || '',
+      // 只在有填寫時寫入，其他紀錄的欄位與以往相同。
+      ...(entry.execution ? { execution: entry.execution } : {}),
       realizedPnlHKD: newTxResult?.realizedPnlHKD ?? 0,
       quantityAfter: newTxResult?.quantityAfter ?? 0,
       averageCostAfter: newTxResult?.averageCostAfter ?? 0,
@@ -677,6 +686,7 @@ export async function updateAssetTransaction(
       currency: updatedEntry.currency,
       date: updatedEntry.date,
       note: updatedEntry.note || '',
+      ...(entry.execution === undefined ? {} : { execution: entry.execution ?? deleteField() }),
       realizedPnlHKD: editedResult?.realizedPnlHKD ?? 0,
       quantityAfter: editedResult?.quantityAfter ?? 0,
       averageCostAfter: editedResult?.averageCostAfter ?? 0,

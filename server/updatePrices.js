@@ -12,6 +12,7 @@ import {
 import { getAnomalyThreshold } from "./priceAnomalyDetection.js";
 import { detectHistoricalAnomaly } from "./priceAnomalyDetection.js";
 import { QUOTE_FRESHNESS_WINDOW_MS } from "./priceFreshness.js";
+import { toQuoteSymbol } from "./publicListing.js";
 import { withRetry } from "./retry.js";
 const UPDATE_PRICES_ROUTE = "/api/update-prices";
 const DEFAULT_FX_RATES = {
@@ -643,24 +644,6 @@ async function fetchCoinGeckoPricePayload(coinIds) {
     }
   );
 }
-function normalizeYahooTicker(asset) {
-  if (asset.assetType === "crypto") {
-    return asset.ticker.toUpperCase();
-  }
-  const normalizedTicker = asset.ticker.trim().toUpperCase();
-  if (normalizedTicker.endsWith(".HK")) {
-    const numPart = normalizedTicker.slice(0, -3).replace(/^0+/, "");
-    if (/^\d{1,5}$/.test(numPart)) {
-      return `${numPart.padStart(4, "0")}.HK`;
-    }
-    return normalizedTicker;
-  }
-  if (asset.currency === "HKD" && /^\d{1,5}$/.test(normalizedTicker)) {
-    const stripped = normalizedTicker.replace(/^0+/, "") || normalizedTicker;
-    return `${stripped.padStart(4, "0")}.HK`;
-  }
-  return normalizedTicker;
-}
 function createYahooMarketResult(asset, symbol, quote, sourceName = YAHOO_SOURCE_NAME) {
   const quoteRecord = typeof quote === "object" && quote !== null ? quote : null;
   const price = readPositiveNumber(quoteRecord?.regularMarketPrice) ?? readPositiveNumber(quoteRecord?.postMarketPrice) ?? readPositiveNumber(quoteRecord?.preMarketPrice);
@@ -838,7 +821,7 @@ async function fetchAiPriceFallback(asset) {
   if (!apiKey || !isAiPriceFallbackEnabled()) {
     return null;
   }
-  const symbol = normalizeYahooTicker(asset);
+  const symbol = toQuoteSymbol(asset);
   try {
     const response = await generateGroundedGeminiJson(
       buildAiPriceFallbackPrompt(asset, symbol),
@@ -913,7 +896,7 @@ async function fetchYahooPriceBatch(assets) {
   if (assets.length === 0) {
     return [];
   }
-  const symbols = assets.map((asset) => normalizeYahooTicker(asset));
+  const symbols = assets.map((asset) => toQuoteSymbol(asset));
   try {
     const quotes = await yahooFinanceClient.quote(
       symbols,

@@ -9,6 +9,7 @@ import {
   generateGroundedSearchSummary, getScheduledAnalysisModel, isAbortTimeoutError, normalizeSnapshotDocument,
   readAnalysisPromptSettings, REPORT_TEXT_FORMAT_RULES, sanitizeForFirestore, SCHEDULED_MODEL_TIMEOUT_MS,
 } from './scheduledAnalysis.js';
+import { readListingEvidence, type ListedAsset } from './publicListing.js';
 import { approveSearchTargets, selectSearchSecurities } from './searchPrivacy.js';
 import { buildReportAllocationSummaryFromHoldings } from '../src/lib/portfolio/reportAllocationSummary.js';
 import { buildMonthlyFactsV2 } from '../src/lib/reportV2/buildFacts.js';
@@ -20,7 +21,7 @@ import type { AssetType, AccountSource, ReportFactsPayload } from '../src/types/
 import type { PortfolioAnalysisRequest, PortfolioAnalysisResponse } from '../src/types/portfolioAnalysis';
 import type { ReportFactsV2, SnapshotInput } from '../src/types/reportV2';
 
-export const REPORT_V2_PROMPT_VERSION = '2026-12-phase1-2';
+export const REPORT_V2_PROMPT_VERSION = '2026-12-phase1-3';
 /** 現有搜尋只能查「過去一個月」；月結後超過一星期便會混入其他月份的消息。 */
 const SEARCH_WINDOW_MS = 7 * DAY_MS;
 const MODEL_BUDGET_MS = 270_000;
@@ -151,9 +152,9 @@ export interface GenerateDependencies extends ReportV2Dependencies {
   readPromptSettings?: typeof readAnalysisPromptSettings;
 }
 
-/** 交給外部搜尋的內容：只有部分公開股票或基金的代號及名稱；挑選規則與舊版月報及季報共用。 */
-export function buildSearchTargets(facts: ReportFactsV2) {
-  const targets = selectSearchSecurities(facts.holdings.map(({ ticker, name, assetType }) => ({ symbol: ticker, name, assetType })))
+/** 交給外部搜尋的內容：只有部分已核實的公開代號；挑選規則與舊版月報及季報共用。 */
+export function buildSearchTargets(facts: ReportFactsV2, listings: ListedAsset[] = []) {
+  const targets = selectSearchSecurities(facts.holdings.map(({ ticker, assetType, currency }) => ({ symbol: ticker, assetType, currency })), listings)
     .map((entry) => ({ ...entry, currency: 'HKD', quantity: 0, currentPrice: 0 }));
   return approveSearchTargets(targets) as unknown as Parameters<typeof generateGroundedSearchSummary>[0]['assets'];
 }
@@ -177,9 +178,10 @@ export async function runMonthlyReportV2(month: unknown, generationJobId: string
 
   const settings = await (dependencies.readPromptSettings ?? readAnalysisPromptSettings)();
   const closing = input.closing;
-  const assets = buildSearchTargets(facts);
   const deadline = startedAt + MODEL_BUDGET_MS;
   const searchAllowed = startedAt - hongKongMidnight(facts.period.nextStartDate)! <= SEARCH_WINDOW_MS;
+  // 只取報價來源作核實代號之用，不會以現時持倉改變歷史數字。
+  const assets = searchAllowed ? buildSearchTargets(facts, await readListingEvidence(db)) : [];
   const searched = searchAllowed ? await (dependencies.search ?? generateGroundedSearchSummary)({ assets, mode: 'monthly', deadline }) : null;
   const search = { summary: searched?.summary ?? '', available: Boolean(searched && !searched.error && searched.summary.trim()) };
   const request = buildRequest(closing, buildMonthlyQuestionV2(facts, search), settings.asset_analysis, facts.inputs.inputDigest);

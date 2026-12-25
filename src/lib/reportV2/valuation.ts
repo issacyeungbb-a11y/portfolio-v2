@@ -10,10 +10,10 @@ import { DAY_MS, hongKongDate, MINUTE_MS, parseInstant, toHongKongIso } from './
 
 /** 估值時間與月份界線相差不超過五分鐘才視為對齊。 */
 export const ALIGNMENT_TOLERANCE_MS = 5 * MINUTE_MS;
-/** 全天候資產，以及估值時正在交易的市場，報價時間須與界線相差一小時內。 */
-const CONTINUOUS_PRICE_TOLERANCE_MS = 60 * MINUTE_MS;
-/** 週末連同公眾假期內仍視為最後收市價的上限；超過者可能是漏抓價格。 */
-const LAST_CLOSE_MAX_AGE_MS = 5 * DAY_MS;
+/** 全天候資產、外匯，以及估值時正在交易的市場，最後報價不得早於界線一小時以上；界線之後的一律不用。 */
+const CONTINUOUS_PRICE_MAX_AGE_MS = 60 * MINUTE_MS;
+/** 即使來源證實市場休市，收市價亦不得早於界線十日以上。 */
+const LAST_CLOSE_MAX_AGE_MS = 10 * DAY_MS;
 const MONEY_TOLERANCE = decimal('0.01');
 
 export type FxTable = Record<string, Decimal>;
@@ -56,15 +56,76 @@ const SESSIONS: Record<string, { zone: string; open: number; close: number }> = 
   日本市場: { zone: 'Asia/Tokyo', open: 9 * 60, close: 15 * 60 + 30 },
 };
 
-/** 只按星期及時段判斷；沒有交易所假期表，假日會當作開市處理，寧可留空。 */
-function isTrading(market: string, instantMs: number): boolean {
-  const session = SESSIONS[market];
-  if (!session) return false;
+interface LocalTime { date: string; weekend: boolean; weekday: string; minutes: number }
+
+function localTime(zone: string, instantMs: number): LocalTime {
   const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
-    timeZone: session.zone, weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    timeZone: zone, weekday: 'short', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
   }).formatToParts(instantMs).map((part) => [part.type, part.value]));
-  const minutes = Number(parts.hour) * 60 + Number(parts.minute);
-  return !['Sat', 'Sun'].includes(parts.weekday) && minutes >= session.open && minutes < session.close;
+  return {
+    date: `${parts.year}-${parts.month}-${parts.day}`, weekday: parts.weekday, weekend: ['Sat', 'Sun'].includes(parts.weekday),
+    minutes: Number(parts.hour) * 60 + Number(parts.minute),
+  };
+}
+
+/** 估值時所屬或最近一個交易時段的當地日期。只按星期及時段推算，沒有交易所假期表。 */
+export function latestSession(market: string, instantMs: number): { date: string; open: boolean } | null {
+  const session = SESSIONS[market];
+  if (!session) return null;
+  const now = localTime(session.zone, instantMs);
+  if (!now.weekend && now.minutes >= session.open) return { date: now.date, open: now.minutes < session.close };
+  for (let days = 1; days <= 4; days += 1) {
+    const earlier = localTime(session.zone, instantMs - days * DAY_MS);
+    if (!earlier.weekend) return { date: earlier.date, open: false };
+  }
+  return null;
+}
+
+/** 外匯由紐約時間星期日下午五時交易至星期五下午五時；休市時以上一次收市時刻為準。 */
+function latestFxTime(instantMs: number): number {
+  const closed = (at: number) => {
+    const { weekday, minutes } = localTime('America/New_York', at);
+    return weekday === 'Sat' || (weekday === 'Fri' && minutes >= 17 * 60) || (weekday === 'Sun' && minutes < 17 * 60);
+  };
+  let at = instantMs;
+  while (closed(at)) at -= 15 * MINUTE_MS;
+  return at;
+}
+
+/**
+ * 報價能否代表界線當刻的價值；可以則回傳 null。
+ * 必須先排除界線之後的資料，然後才檢查是否過舊。區間價格以區間結束時間計算，未完成的區間因此不會被採用。
+ */
+function priceTimeProblem(row: SnapshotHoldingInput, market: string, boundaryMs: number): string | null {
+  const time = parseInstant(row.priceAsOf);
+  if (time === null) return 'price_time_unknown';
+  const evidence = row.priceEvidence ?? null;
+  const until = evidence?.coversUntil ? parseInstant(evidence.coversUntil) : time;
+  if (until === null) return 'price_time_unknown';
+  if (Math.max(time, until) > boundaryMs) return 'price_after_boundary';
+  const age = boundaryMs - time;
+  if (market === '全天候資產') return age > CONTINUOUS_PRICE_MAX_AGE_MS ? 'price_time_off_boundary' : null;
+  const session = SESSIONS[market];
+  const expected = latestSession(market, boundaryMs);
+  if (!session || !expected) return 'market_hours_unknown';
+  const proven = evidence?.lastSessionDate ?? null;
+  // 沒有來源證實休市時，一律當作最近一個平日有開市。
+  const sessionDate = proven !== null && proven <= expected.date ? proven : expected.date;
+  const quoted = localTime(session.zone, time);
+  if (quoted.date < sessionDate || age > LAST_CLOSE_MAX_AGE_MS) return 'price_time_off_boundary';
+  const open = expected.open && sessionDate === expected.date;
+  // 成交疏落或半日市時，須有來源證明那是截止前最後一宗成交或當日收市價；否則開市時只接受一小時內的報價，休市時只接受收市前一小時或之後的報價。
+  if (evidence && proven === sessionDate && (!open || evidence.basis === 'last_trade')) return null;
+  const recent = open ? age <= CONTINUOUS_PRICE_MAX_AGE_MS
+    : quoted.date > sessionDate || (quoted.minutes + 60) >= session.close;
+  return recent ? null : 'price_time_off_boundary';
+}
+
+function fxTimeProblem(asOf: string | null | undefined, boundaryMs: number): string | null {
+  const time = parseInstant(asOf);
+  if (time === null) return 'fx_time_unknown';
+  if (time > boundaryMs) return 'fx_after_boundary';
+  return latestFxTime(boundaryMs) - time > CONTINUOUS_PRICE_MAX_AGE_MS ? 'fx_time_off_boundary' : null;
 }
 
 /** 股票與基金同屬上市證券；同一代號在不同帳戶登記為不同類型時，仍是同一項資產。 */
@@ -260,13 +321,17 @@ export function valueSnapshot(snapshot: SnapshotInput, boundaryMs: number, label
     const time = parseInstant(row.priceAsOf);
     if (time === null) group.unknown += 1; else group.times.push(time);
     markets.set(market, group);
+    const problem = priceTimeProblem(row, market, boundaryMs);
+    if (problem) alignmentReasons.push(problem);
+    if (time !== null && valuationMs !== null && time > valuationMs) {
+      issue('price_after_valuation', 'valuation', 'review', `${row.name || row.ticker} 的報價時間遲於快照的估值時間，請核對資料來源。`, { accountSource: row.accountSource });
+    }
   }
-  for (const [market, group] of markets) {
-    if (group.unknown > 0) alignmentReasons.push('price_time_unknown');
-    const invalid = group.times.some((time) => market === '全天候資產' || isTrading(market, boundaryMs)
-      ? Math.abs(time - boundaryMs) > CONTINUOUS_PRICE_TOLERANCE_MS
-      : time > boundaryMs + ALIGNMENT_TOLERANCE_MS || time < boundaryMs - LAST_CLOSE_MAX_AGE_MS);
-    if (invalid) alignmentReasons.push('price_time_off_boundary');
+  // 匯率同樣只可用界線或之前的報價；港元項目不受影響。
+  const fxAsOf = Object.fromEntries(Object.entries(snapshot.fxAsOf ?? {}).map(([currency, at]) => [normalizeCurrencyCode(currency), at]));
+  for (const currency of new Set(rows.filter((entry) => entry.currency !== 'HKD' && entry.local !== ZERO).map((entry) => entry.currency))) {
+    const problem = fxTimeProblem(fxAsOf[currency], boundaryMs);
+    if (problem) alignmentReasons.push(problem);
   }
   if (valuationMs !== null && hongKongDate(valuationMs) !== snapshot.date) {
     alignmentReasons.push('snapshot_date_conflict');

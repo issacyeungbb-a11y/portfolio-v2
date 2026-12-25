@@ -1,8 +1,12 @@
 import { useEffect, useState, type FormEvent } from 'react';
 
 import { formatCurrencyRounded, getAccountSourceLabel, getAssetTypeLabel } from '../../data/mockPortfolio';
+import type { AssetTransactionDraft } from '../../hooks/useAssetTransactions';
 import { getHongKongDateKey } from '../../lib/dates';
+import { buildTradeExecution, executionDraft } from '../../lib/portfolio/tradeExecution';
+import { REPORT_V2_UI_ENABLED } from '../../lib/reportV2Flag';
 import type { AccountSource, AssetTransactionEntry, Holding } from '../../types/portfolio';
+import { TradeExecutionFields } from '../transactions/TradeExecutionFields';
 
 interface AssetTransactionFormProps {
   holding: Holding;
@@ -10,9 +14,7 @@ interface AssetTransactionFormProps {
   title?: string;
   submitLabel?: string;
   deleteLabel?: string;
-  onSubmit: (
-    payload: Omit<AssetTransactionEntry, 'id' | 'createdAt' | 'updatedAt' | 'realizedPnlHKD'>,
-  ) => Promise<void> | void;
+  onSubmit: (payload: AssetTransactionDraft) => Promise<void> | void;
   onDelete?: () => Promise<void> | void;
   onCancel: () => void;
   isSubmitting?: boolean;
@@ -46,6 +48,8 @@ export function AssetTransactionForm({
   const [fees, setFees] = useState(String(initialValue?.fees ?? 0));
   const [date, setDate] = useState(() => initialValue?.date ?? getHongKongDateKey());
   const [note, setNote] = useState(initialValue?.note ?? '');
+  const [execution, setExecution] = useState(() => executionDraft(initialValue?.execution));
+  const [executionError, setExecutionError] = useState<string | null>(null);
 
   useEffect(() => {
     setTransactionType(initialValue?.transactionType ?? 'buy');
@@ -57,6 +61,8 @@ export function AssetTransactionForm({
     setFees(String(initialValue?.fees ?? 0));
     setDate(initialValue?.date ?? getHongKongDateKey());
     setNote(initialValue?.note ?? '');
+    setExecution(executionDraft(initialValue?.execution));
+    setExecutionError(null);
   }, [
     holding.id,
     holding.currentPrice,
@@ -69,6 +75,9 @@ export function AssetTransactionForm({
     initialValue?.fees,
     initialValue?.date,
     initialValue?.note,
+    initialValue?.execution?.at,
+    initialValue?.execution?.timeZone,
+    initialValue?.execution?.source,
   ]);
 
   const quantityValue = Number(quantity) || 0;
@@ -79,6 +88,17 @@ export function AssetTransactionForm({
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+
+    let executionChange: Pick<AssetTransactionDraft, 'execution'> = {};
+    if (REPORT_V2_UI_ENABLED) {
+      try {
+        executionChange = { execution: buildTradeExecution({ ...execution, date }) };
+        setExecutionError(null);
+      } catch (reason) {
+        setExecutionError(reason instanceof Error ? reason.message : '成交資料無效。');
+        return;
+      }
+    }
 
     try {
       await onSubmit({
@@ -95,6 +115,7 @@ export function AssetTransactionForm({
         currency: holding.currency,
         date,
         note: note.trim() || undefined,
+        ...executionChange,
       });
     } catch {
       return;
@@ -200,6 +221,10 @@ export function AssetTransactionForm({
               disabled={isSubmitting}
             />
           </label>
+          {REPORT_V2_UI_ENABLED ? (
+            <TradeExecutionFields draft={execution} disabled={isSubmitting}
+              onChange={(field, value) => setExecution((current) => ({ ...current, [field]: value }))} />
+          ) : null}
         </div>
 
         <div className="derived-preview">
@@ -217,7 +242,7 @@ export function AssetTransactionForm({
           </div>
         </div>
 
-        {error ? <p className="status-message status-message-error">{error}</p> : null}
+        {executionError ?? error ? <p className="status-message status-message-error">{executionError ?? error}</p> : null}
 
         <div className="form-actions">
           <button className="button button-primary" type="submit" disabled={isSubmitting}>

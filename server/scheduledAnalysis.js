@@ -458,12 +458,9 @@ function buildAnalysisRequestFromAssets(params) {
     })).sort((left, right) => right.totalValueHKD - left.totalValueHKD)
   };
 }
-function getSearchTargets(assets) {
-  return selectSearchSecurities([...assets].sort((left, right) => getAssetMarketValueHKD(right) - getAssetMarketValueHKD(left)));
-}
 const SEARCH_SCOPE_NOTE = "\u6DB5\u84CB\u8CC7\u7522\u985E\u5225\uFF1A\u80A1\u7968\u3001\u57FA\u91D1\u3001\u50B5\u5238\u3001\u52A0\u5BC6\u8CA8\u5E63\u53CA\u73FE\u91D1\uFF08\u4EE5\u4E0A\u4EE3\u865F\u53EA\u5C6C\u90E8\u5206\u516C\u958B\u8B49\u5238\uFF0C\u6B21\u5E8F\u8207\u6BD4\u91CD\u7121\u95DC\uFF09";
 function getSearchSummaryPrompt(params) {
-  const tickers = describeSecurities(getSearchTargets(params.assets)) || "\u6C92\u6709\u6307\u5B9A\uFF0C\u8ACB\u53EA\u6574\u7406\u6574\u9AD4\u5E02\u5834\u80CC\u666F";
+  const tickers = describeSecurities(selectSearchSecurities(params.assets)) || "\u6C92\u6709\u6307\u5B9A\uFF0C\u8ACB\u53EA\u6574\u7406\u6574\u9AD4\u5E02\u5834\u80CC\u666F";
   if (params.mode === "quarterly") {
     return [
       "\u8ACB\u4F7F\u7528 Google Search \u5E6B\u6211\u6574\u7406\u6295\u8CC7\u7D44\u5408\u76F8\u95DC\u7684\u5916\u90E8\u5E02\u5834\u6458\u8981\uFF0C\u53EA\u8F38\u51FA\u6458\u8981\u6587\u5B57\uFF0C\u4E0D\u8981\u505A\u6295\u8CC7\u5206\u6790\u6216\u5EFA\u8B70\u3002",
@@ -703,7 +700,9 @@ function buildAssetsFromSnapshot(snapshot, liveAssets) {
       currency: holding.currency,
       quantity: holding.quantity,
       averageCost,
-      currentPrice: holding.currentPrice
+      currentPrice: holding.currentPrice,
+      priceSourceName: matchedAsset?.priceSourceName,
+      priceSourceUrl: matchedAsset?.priceSourceUrl
     };
   });
 }

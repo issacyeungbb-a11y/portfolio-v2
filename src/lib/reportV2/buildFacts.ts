@@ -9,7 +9,7 @@ import { describeOffset, formatHongKongTime } from './present.js';
 import { EXACT_VALUATION_GAP_MS, investmentResult, modifiedDietz, moneyWeighted, remainingWeight, timeWeighted, type ReturnResult } from './returns.js';
 import { valueSnapshot, type ValuationResult } from './valuation.js';
 
-export const REPORT_V2_ALGORITHM_VERSION = '2026-12-phase1-2';
+export const REPORT_V2_ALGORITHM_VERSION = '2026-12-phase1-3';
 
 /** 快照日期與月份界線相差超過一日，便不足以代表該自然月。 */
 const MONTH_PROXY_MAX_OFFSET_MS = 1.5 * DAY_MS;
@@ -84,6 +84,8 @@ export function buildMonthlyFactsV2(input: MonthlyFactsInput): ReportFactsV2 {
     ...(!closing ? ['closing_missing'] : end === null ? ['closing_incomplete'] : []),
     ...(opening && openingMs === null || closing && closingMs === null ? ['valuation_time_unknown'] : []),
     ...(orderInvalid ? ['endpoint_order_invalid'] : []),
+    // 日期與時間矛盾即無法確定估值屬於哪一刻，損益及各項回報全部停算；資產金額仍照列。
+    ...([opening, closing].some((entry) => entry?.balance.alignmentReasons.includes('snapshot_date_conflict')) ? ['snapshot_date_conflict'] : []),
   ];
   const ready = valuationReasons.length === 0;
   const resultReasons = [...valuationReasons, ...(verified ? [] : ['flows_not_verified'])];
@@ -115,6 +117,10 @@ export function buildMonthlyFactsV2(input: MonthlyFactsInput): ReportFactsV2 {
       const at = parseInstant(snapshot.valuationAt);
       if (at === null || at <= openingMs! || at >= closingMs!) continue;
       const interim = valueSnapshot(snapshot, at, '期內');
+      if (interim.balance.alignmentReasons.includes('snapshot_date_conflict')) {
+        issues.push(...interim.issues.filter((entry) => entry.code === 'snapshot_date_conflict').map((entry) => ({ ...entry, severity: 'review' as const })));
+        continue;
+      }
       const transit = reconciled.transitAt(at, snapshot.includedFlowEventIds);
       if (interim.net === null || transit === null) continue;
       points.push({ at, value: interim.net + transit });

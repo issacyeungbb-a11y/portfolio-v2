@@ -14,18 +14,24 @@ import { buildMonthlyFactsV2 } from '../../src/lib/reportV2/buildFacts.js';
 import { applyFlowAnnotations } from '../../src/lib/reportV2/flows.js';
 import { describeReason } from '../../src/lib/reportV2/present.js';
 import { evidenceOf, markInvalidated } from '../../src/lib/reportV2/review.js';
-import { describeSecurities, sanitizeSearchQuestion, selectSearchSecurities } from '../../server/searchPrivacy.js';
+import { midnightReasonText, type StateAction } from '../../src/lib/reportV2/midnight.js';
+import { buildTradeExecution, describeExecution } from '../../src/lib/portfolio/tradeExecution.js';
+import { TradeExecutionFields } from '../../src/components/transactions/TradeExecutionFields';
+import { verifiedPublicCode } from '../../server/publicListing.js';
+import { buildPublicSearchQuery, describeSecurities, mentionedSymbols, selectSearchSecurities } from '../../server/searchPrivacy.js';
 import type { AnalysisSession, DisplayCurrency } from '../../src/types/portfolio';
 import type { FlowAnnotation, FlowReviewHistoryEntry, MonthlyFactsInput, MonthlyFlowReview, ReportFactsV2 } from '../../src/types/reportV2';
-import { caseA, caseAMorning, caseAUnverified, caseB, incompleteScenario, normalScenario, reviewScenario, transitScenario } from './scenarios';
+import { caseA, caseAMorning, caseAUnverified, caseB, incompleteScenario, listed, normalScenario, reviewScenario, transitScenario } from './scenarios';
+import { demoTrades, demoTradesWithoutTime, midnightDemo } from './midnightScenario';
 import { legacySession, quarterlyReport, v2Session } from './sessions';
 
-type Tab = 'reports' | 'review' | 'quarterly' | 'privacy' | 'custom';
+type Tab = 'reports' | 'review' | 'quarterly' | 'privacy' | 'midnight' | 'custom';
 const tabs: Array<{ value: Tab; label: string }> = [
   { value: 'reports', label: '月報畫面' },
   { value: 'review', label: '流水核對示範' },
   { value: 'quarterly', label: '季報幣別修正' },
   { value: 'privacy', label: '外部搜尋私隱' },
+  { value: 'midnight', label: '零時估值模擬' },
   { value: 'custom', label: '自訂驗收個案' },
 ];
 const formatTime = (value: string) => value ? new Intl.DateTimeFormat('zh-HK', { timeZone: 'Asia/Hong_Kong', dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value)) : '尚未生成';
@@ -129,29 +135,88 @@ function Review({ currency }: { currency: DisplayCurrency }) {
 }
 
 const demoHoldings = [
-  { symbol: 'DEMO-US', name: 'Demo US Holdings', assetType: 'stock' },
-  { symbol: 'DEMO-HK', name: '示範港股（富途帳戶 300 股 成本 21.6 元）', assetType: 'stock' },
-  { symbol: 'DEMO-ETF', name: 'Demo Index Fund', assetType: 'etf' },
-  { symbol: 'DEMO-JP', name: 'Demo Japan Industries', assetType: 'stock' },
+  { symbol: 'DEMO-US', name: 'Demo US Holdings', assetType: 'stock', ...listed('DEMO-US') },
+  { symbol: 'DEMO-HK', name: '青松教育儲備（富途帳戶 300 股 成本 21.6 元）', assetType: 'stock', ...listed('DEMO-HK') },
+  { symbol: 'DEMO-ETF', name: 'Demo Index Fund', assetType: 'etf', ...listed('DEMO-ETF') },
+  { symbol: 'DEMO-JP', name: 'Demo Japan Industries', assetType: 'stock', ...listed('DEMO-JP') },
+  { symbol: 'DEMO-OWN', name: '自行輸入的代號，價格由人手填寫', assetType: 'stock', priceSourceName: 'manual' },
   { symbol: 'DEMO-COIN', name: '示範加密貨幣', assetType: 'crypto' },
   { symbol: 'CASH', name: '示範現金', assetType: 'cash' },
 ];
 
 /** 直接使用正式流程的篩選函數；只在瀏覽器內運算，不會進行任何搜尋。 */
 function Privacy() {
-  const [question, setQuestion] = useState('我在富途用八萬元買了 321 股 DEMO-US，成本 12.5 美元，最新業績如何？聯儲局 2026 年減息有何影響？');
-  const kept = sanitizeSearchQuestion(question, demoHoldings.map((holding) => holding.symbol));
+  const [question, setQuestion] = useState('我個仔叫小松。我在富途用八萬元買了 321 股 DEMO-US，成本 12.5 美元，2026 年第三季業績如何？聯儲局減息有何影響？');
+  const query = buildPublicSearchQuery({ question, assets: demoHoldings, mentioned: mentionedSymbols(question, demoHoldings.map((holding) => holding.symbol)) });
   return (
     <section className="card preview-case">
       <h2>外部搜尋私隱</h2>
       <p className="table-hint">本頁只顯示篩選結果，不會進行搜尋。新舊月報、季報及季報追問共用同一套規則。</p>
       <h3>月報及季報：模擬持倉（由大至小）</h3>
-      <ul className="report-v2-limitations">{demoHoldings.map((holding) => <li key={holding.symbol}>{holding.symbol}｜{holding.name}</li>)}</ul>
+      <ul className="report-v2-limitations">{demoHoldings.map((holding) => <li key={holding.symbol}>{holding.symbol}｜{holding.name}｜{verifiedPublicCode(holding) ? '代號已核實' : '不可送出'}</li>)}</ul>
       <p>實際送出：<strong data-testid="search-targets">{describeSecurities(selectSearchSecurities(demoHoldings)) || '沒有'}</strong></p>
       <h3>季報追問</h3>
       <label className="form-field"><span>輸入任何問題試驗</span><textarea value={question} rows={4} onChange={(event) => setQuestion(event.target.value)} /></label>
-      <p>實際送出：<strong data-testid="search-question">{kept || '（全句涉及私人資料，不送出問題內容）'}</strong></p>
-      <p className="table-hint">季報內文、金額及對話上下文一律不送出。</p>
+      <p>實際送出的主題：<strong data-testid="search-question">{query.topics.join('、')}</strong></p>
+      <p>實際送出的季度：<strong data-testid="search-period">{query.period || '沒有'}</strong></p>
+      <p>實際送出的代號：<strong data-testid="search-question-codes">{describeSecurities(query.securities) || '沒有'}</strong></p>
+      <p className="table-hint">查詢由固定主題重新組成，使用者原句、季報內文及金額一律不送出。</p>
+    </section>
+  );
+}
+
+const actionText: Record<StateAction, string> = { kept: '已正確反映，不變', added: '快照沒有，補上', reversed: '零時後發生，扣除', ignored: '零時後發生，快照亦沒有', unresolved: '未能判斷，留空' };
+const percent = (value: string | null) => (value === null ? '留空' : `${Number(value) >= 0 ? '+' : ''}${(Number(value) * 100).toFixed(4)}%`);
+const hkd = (value: string | null | undefined) => (value === null || value === undefined ? '留空' : `HKD ${Number(value).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
+
+function ExecutionDemo() {
+  const [draft, setDraft] = useState({ localTime: '2026-11-30T10:59:59', timeZone: 'America/New_York', source: '示範成交單' });
+  let result: string;
+  try {
+    const execution = buildTradeExecution({ ...draft, date: '2026-11-30' });
+    result = execution ? `${describeExecution(execution)}｜保存為 ${execution.at}` : '沒有填寫：不保存任何成交資料，維持不詳。';
+  } catch (reason) { result = reason instanceof Error ? reason.message : '成交資料無效。'; }
+  return (
+    <>
+      <h3>買賣紀錄的選填欄位（交易日期為 2026-11-30）</h3>
+      <div className="asset-form-grid"><TradeExecutionFields draft={draft} disabled={false} onChange={(field, value) => setDraft((current) => ({ ...current, [field]: value }))} /></div>
+      <p data-testid="execution-result">{result}</p>
+    </>
+  );
+}
+
+function Midnight() {
+  const [timed, setTimed] = useState(true);
+  const demo = useMemo(() => midnightDemo({ trades: timed ? demoTrades() : demoTradesWithoutTime() }), [timed]);
+  const [morning, rebuilt] = useMemo(() => [buildMonthlyFactsV2(demo.before), buildMonthlyFactsV2(demo.after)], [demo]);
+  const before = new Map(demo.before.closing!.holdings.map((row) => [row.assetId, row]));
+  const cell = (row: { assetType: string; quantity: unknown; price: unknown } | undefined) =>
+    !row ? '沒有' : row.quantity === null || row.price === null ? '留空' : row.assetType === 'cash' ? String(row.price) : `${row.quantity} × ${row.price}`;
+  return (
+    <section className="card preview-case">
+      <h2>零時估值隔離模擬</h2>
+      <p className="table-hint">由早上六時快照及事件紀錄，還原 2026 年 12 月 1 日零時的數量、現金、負債、價格及匯率。全部資料均為虛構；此功能未接入排程、資料庫或正式報告。</p>
+      <label><input type="checkbox" checked={timed} onChange={(event) => setTimed(event.target.checked)} /> 凌晨買入已填寫成交時間</label>
+      <h3>期末結果</h3>
+      <ul className="report-v2-limitations">
+        <li>六時快照淨資產：<strong data-testid="morning-net">{hkd(morning.balances.closing?.netAssetsHKD)}</strong></li>
+        <li>零時淨資產：<strong data-testid="midnight-net">{demo.usable ? hkd(rebuilt.balances.closing?.netAssetsHKD) : '留空'}</strong></li>
+        <li>正式自然月回報（只用六時快照）：<strong data-testid="morning-formal">{percent(morning.performance.formalMonth.value)}</strong></li>
+        <li>正式自然月回報（零時估值）：<strong data-testid="midnight-formal">{percent(rebuilt.performance.formalMonth.value)}</strong></li>
+      </ul>
+      <h3>持倉、現金及負債</h3>
+      <div className="preview-scroll"><table className="report-holdings-table"><thead><tr><th>項目</th><th>六時快照</th><th>零時還原</th><th>價格依據</th></tr></thead><tbody>
+        {demo.closing.snapshot.holdings.map((row) => (
+          <tr key={row.assetId}><td>{row.name}</td><td>{cell(before.get(row.assetId))}</td><td>{cell(row)}</td>
+            <td>{row.priceEvidence ? `${row.priceEvidence.basis === 'last_close' ? '最近收市' : '截止前最後成交'}｜${row.priceAsOf}` : '不適用'}</td></tr>))}
+        {Object.entries(demo.closing.snapshot.fxRates ?? {}).filter(([code]) => code !== 'HKD').map(([code, rate]) => (
+          <tr key={code}><td>{code} 匯率</td><td>{String(demo.before.closing!.fxRates?.[code])}</td><td>{String(rate)}</td><td>{demo.closing.snapshot.fxAsOf?.[code]}</td></tr>))}
+      </tbody></table></div>
+      <h3>逐項事件</h3>
+      <ul className="report-v2-limitations" data-testid="midnight-trace">
+        {demo.closing.trace.map((entry) => <li key={entry.id}>{entry.label}（{entry.id}）：{actionText[entry.action]}{entry.reason ? `｜${midnightReasonText[entry.reason]}` : ''}</li>)}
+      </ul>
+      <ExecutionDemo />
     </section>
   );
 }
@@ -238,7 +303,7 @@ function App() {
         </div>
       </header>
       {tab === 'reports' ? <Reports currency={currency} /> : tab === 'review' ? <Review currency={currency} />
-        : tab === 'quarterly' ? <Quarterly currency={currency} /> : tab === 'privacy' ? <Privacy /> : <Custom currency={currency} />}
+        : tab === 'quarterly' ? <Quarterly currency={currency} /> : tab === 'privacy' ? <Privacy /> : tab === 'midnight' ? <Midnight /> : <Custom currency={currency} />}
     </main>
   );
 }

@@ -12,6 +12,7 @@ import {
   SETTLEMENT_CURRENCY,
   calculateSettlementCashDelta,
 } from '../src/lib/portfolio/tradeSettlement.js';
+import { EXECUTION_SOURCE_MAX_LENGTH, executionMatchesDate, executionTimeZones, parseTradeExecution } from '../src/lib/portfolio/tradeExecution.js';
 import { credentialHash } from './portfolioOAuthProvider.js';
 
 const account = z.enum(['Futu', 'IB', 'Other']);
@@ -35,6 +36,11 @@ export const portfolioWriteInput = z.discriminatedUnion('action', [
     fees: z.number().nonnegative().max(Number.MAX_SAFE_INTEGER),
     currency,
     note: note.optional(),
+    execution: z.strictObject({
+      at: z.iso.datetime({ offset: true }),
+      timeZone: z.enum(executionTimeZones.map((entry) => entry.value)),
+      source: z.string().trim().max(EXECUTION_SOURCE_MAX_LENGTH).optional(),
+    }).optional().describe('Optional execution time, time zone and source, only when stated on the broker record. Never infer them.'),
   }),
   z.strictObject({
     action: z.literal('update_note'),
@@ -150,6 +156,10 @@ export class PortfolioMcpWrites {
     if (input.currency !== assetCurrency) {
       throw new PortfolioWriteError(`成交幣別同資產幣別不符，該資產使用 ${assetCurrency}。`);
     }
+    const execution = parseTradeExecution(input.execution);
+    if (input.execution && (!execution || !executionMatchesDate(execution, input.date))) {
+      throw new PortfolioWriteError('成交時間與交易日期不符，請核對日期及時區。');
+    }
     const settlementAccountSource = input.settlementAccountSource ?? input.accountSource;
     const trade = {
       assetId: asset.id,
@@ -166,6 +176,7 @@ export class PortfolioMcpWrites {
       currency: input.currency,
       date: input.date,
       note: input.note ?? '',
+      ...(execution ? { execution } : {}),
     };
     const cashDelta = calculateSettlementCashDelta(trade);
     if (!Number.isFinite(cashDelta) || Math.abs(cashDelta) > Number.MAX_SAFE_INTEGER) {

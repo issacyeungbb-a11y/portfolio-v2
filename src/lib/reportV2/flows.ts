@@ -43,14 +43,18 @@ export function applyFlowAnnotations(records: CashFlowRecord[], annotations: Rec
     if (annotation.classification) next.classification = annotation.classification;
     if (annotation.effectiveAt) next.effectiveAt = annotation.effectiveAt;
     if (annotation.transferGroupId) next.transferGroupId = annotation.transferGroupId;
-    if (annotation.fxRateToHKD) next.fxRateToHKD = annotation.fxRateToHKD;
+    if (annotation.fxRateToHKD) {
+      next.fxRateToHKD = annotation.fxRateToHKD;
+      next.fxRateSource = annotation.fxRateSource ?? null;
+      next.fxRateDate = annotation.fxRateDate ?? null;
+    }
     // 原始紀錄已有金額時不可改寫。
     if (annotation.amountHKD && record.amount === null) { next.amount = annotation.amountHKD; next.currency = 'HKD'; }
     return next;
   });
 }
 
-const flowDate = (record: CashFlowRecord) => {
+export const flowDate = (record: Pick<CashFlowRecord, 'date' | 'effectiveAt'>) => {
   const at = parseInstant(record.effectiveAt);
   if (at !== null) return hongKongDate(at);
   return record.date && hongKongMidnight(record.date) !== null ? record.date : null;
@@ -58,8 +62,11 @@ const flowDate = (record: CashFlowRecord) => {
 
 type SavedRates = MonthlyFactsInput['fxRatesByDate'];
 
-/** 入帳匯率：先用紀錄自身匯率，其次用當日快照已保存的匯率；不會套用即時或固定匯率。 */
-export function resolveFlowRate(record: CashFlowRecord, date: string, ratesByDate: SavedRates): { rate: Decimal | null; source: ReportV2Flow['fxSource'] } {
+/**
+ * 入帳匯率：先用紀錄明載的匯率，其次用同一日快照已保存的匯率；不會套用翌日、即時或固定匯率。
+ * 每日快照及月報核對共用這套規則。
+ */
+export function resolveFlowRate(record: Pick<CashFlowRecord, 'currency' | 'fxRateToHKD'>, date: string, ratesByDate: SavedRates): { rate: Decimal | null; source: ReportV2Flow['fxSource'] } {
   const currency = normalizeCurrencyCode(record.currency || '');
   if (currency === 'HKD') return { rate: ONE, source: 'fixed_hkd' };
   const recorded = parseDecimal(record.fxRateToHKD);
@@ -87,26 +94,30 @@ function sameDetails(left: CashFlowRecord, right: CashFlowRecord): boolean {
 
 /**
  * 每個帳戶的流水摘要，包括實際採用的入帳匯率。
- * 任何影響計算的改動均令舊有確認失效；只是寫法不同（例如 7.8 與 7.80）則不受影響。
+ * 任何影響計算的改動（包括匯率來源）均令舊有確認失效；只是寫法不同（例如 7.8 與 7.80）則不受影響。
  */
 export function flowDigests(records: CashFlowRecord[], accounts: string[], ratesByDate?: SavedRates): Record<string, string> {
-  const appliedRate = (record: CashFlowRecord) => {
+  const applied = (record: CashFlowRecord) => {
     const date = flowDate(record);
-    const rate = date === null || parseDecimal(record.amount) === null ? null : resolveFlowRate(record, date, ratesByDate).rate;
-    return rate === null ? null : toText(rate);
+    if (date === null || parseDecimal(record.amount) === null) return { appliedRate: null, rateSource: null };
+    const { rate, source } = resolveFlowRate(record, date, ratesByDate);
+    return {
+      appliedRate: rate === null ? null : toText(rate), rateSource: source,
+      ...(source === 'record' ? { rateEvidence: [record.fxRateSource || null, record.fxRateDate || null] } : {}),
+    };
   };
   return Object.fromEntries(accounts.map((account) => [account, digestOf(
     records.filter((record) => record.accountSource === account)
       .map((record) => ({
         ...signature(record), id: record.id, eventId: record.eventId, source: record.source,
         effectiveAt: parseInstant(record.effectiveAt), classification: record.classification ?? null,
-        transferGroupId: record.transferGroupId ?? null, appliedRate: appliedRate(record),
+        transferGroupId: record.transferGroupId ?? null, ...applied(record),
       }))
       .sort((left, right) => `${left.source}|${left.id}`.localeCompare(`${right.source}|${right.id}`)),
   )]));
 }
 
-function defaultClassification(record: CashFlowRecord): FlowClassification | null {
+export function defaultClassification(record: Pick<CashFlowRecord, 'classification' | 'transferGroupId' | 'type'>): FlowClassification | null {
   if (record.classification) return record.classification;
   if (record.transferGroupId) return 'internal_transfer';
   if (record.type === 'deposit' || record.type === 'withdrawal') return 'external';
@@ -212,6 +223,12 @@ export function reconcileFlows(params: {
     }
     const signed = record.type === 'withdrawal' ? -amount : amount;
     const { rate, source: fxSource } = resolveFlowRate(record, date, input.fxRatesByDate);
+    if (fxSource !== 'record' && fxSource !== 'fixed_hkd' && record.fxRateToHKD !== null && record.fxRateToHKD !== undefined && record.fxRateToHKD !== '') {
+      report('flow_fx_invalid', 'review', rate === null ? '紀錄明載的入帳匯率無效，請更正。' : `紀錄明載的入帳匯率無效，現改用 ${date} 快照保存的匯率，請更正。`, [record]);
+    }
+    if (fxSource === 'record' && record.fxRateDate && record.fxRateDate !== date) {
+      report('flow_fx_date_differs', 'review', `入帳匯率的報價日期為 ${record.fxRateDate}，與入帳日 ${date} 不同，請確認。`, [record]);
+    }
     if (rate === null) {
       report('flow_fx_missing', 'blocking', `缺少 ${date} 的 ${currency || '不明幣種'} 匯率，未能把資金換算為港元。`, [record]);
       excluded.add(record.id);
@@ -224,6 +241,7 @@ export function reconcileFlows(params: {
         id: record.id, eventId: record.eventId, source: record.source, accountSource: record.accountSource, date,
         effectiveAt: at === null ? null : toHongKongIso(at), classification,
         amountLocal: toText(signed), currency, fxRate: rate === null ? null : toText(rate), fxSource,
+        ...(fxSource === 'record' && (record.fxRateSource || record.fxRateDate) ? { fxEvidence: { source: record.fxRateSource || null, date: record.fxRateDate || null } } : {}),
         amountHKD: hkd === null ? null : toText(hkd),
         inCalendarMonth: instant >= monthStart && instant < monthEnd,
         inValuationWindow: null,

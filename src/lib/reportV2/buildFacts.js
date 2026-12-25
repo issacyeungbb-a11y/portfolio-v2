@@ -5,7 +5,7 @@ import { buildMonthPeriod, DAY_MS, hongKongMidnight, parseInstant, toHongKongIso
 import { describeOffset, formatHongKongTime } from "./present.js";
 import { EXACT_VALUATION_GAP_MS, investmentResult, modifiedDietz, moneyWeighted, remainingWeight, timeWeighted } from "./returns.js";
 import { valueSnapshot } from "./valuation.js";
-const REPORT_V2_ALGORITHM_VERSION = "2026-12-phase1-2";
+const REPORT_V2_ALGORITHM_VERSION = "2026-12-phase1-3";
 const MONTH_PROXY_MAX_OFFSET_MS = 1.5 * DAY_MS;
 const LARGE_FLOW_RATIO = decimal("0.1");
 const emptyReturn = (reasons) => ({
@@ -91,7 +91,9 @@ function buildMonthlyFactsV2(input) {
     ...!opening ? ["opening_missing"] : begin === null ? ["opening_incomplete"] : [],
     ...!closing ? ["closing_missing"] : end === null ? ["closing_incomplete"] : [],
     ...opening && openingMs === null || closing && closingMs === null ? ["valuation_time_unknown"] : [],
-    ...orderInvalid ? ["endpoint_order_invalid"] : []
+    ...orderInvalid ? ["endpoint_order_invalid"] : [],
+    // 日期與時間矛盾即無法確定估值屬於哪一刻，損益及各項回報全部停算；資產金額仍照列。
+    ...[opening, closing].some((entry) => entry?.balance.alignmentReasons.includes("snapshot_date_conflict")) ? ["snapshot_date_conflict"] : []
   ];
   const ready = valuationReasons.length === 0;
   const resultReasons = [...valuationReasons, ...verified ? [] : ["flows_not_verified"]];
@@ -118,6 +120,10 @@ function buildMonthlyFactsV2(input) {
       const at = parseInstant(snapshot.valuationAt);
       if (at === null || at <= openingMs || at >= closingMs) continue;
       const interim = valueSnapshot(snapshot, at, "\u671F\u5167");
+      if (interim.balance.alignmentReasons.includes("snapshot_date_conflict")) {
+        issues.push(...interim.issues.filter((entry) => entry.code === "snapshot_date_conflict").map((entry) => ({ ...entry, severity: "review" })));
+        continue;
+      }
       const transit = reconciled.transitAt(at, snapshot.includedFlowEventIds);
       if (interim.net === null || transit === null) continue;
       points.push({ at, value: interim.net + transit });

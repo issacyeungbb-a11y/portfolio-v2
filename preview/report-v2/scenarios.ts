@@ -38,6 +38,9 @@ export function monthInput(options: Partial<MonthlyFactsInput>): MonthlyFactsInp
   return { monthKey: MONTH, generatedAt: GENERATED_AT, opening: null, closing: null, cashFlows: [], ...options };
 }
 
+/** 模擬每日更新價格時保存的報價來源，即某代號已獲公開來源核實。 */
+export const listed = (symbol: string) => ({ priceSourceName: 'Yahoo Finance', priceSourceUrl: `https://finance.yahoo.com/quote/${encodeURIComponent(symbol)}` });
+
 /** 模擬使用者逐一確認所有帳戶的流水。 */
 export function confirmAll(input: MonthlyFactsInput): MonthlyFactsInput {
   const { digestByAccount } = buildMonthlyFactsV2(input).flows;

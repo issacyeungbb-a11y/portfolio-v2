@@ -56,6 +56,23 @@ function RecordRow({ record, initial, busy, onSave }: {
           <span>轉帳配對編號</span>
           <input value={draft.transferGroupId ?? ''} disabled={busy} placeholder="轉出及轉入填相同編號" onChange={(event) => set('transferGroupId', event.target.value.trim())} />
         </label>
+        {record.currency && record.currency.toUpperCase() !== 'HKD' ? (
+          <>
+            <label className="form-field">
+              <span>入帳匯率（一{record.currency}兌港元）</span>
+              <input type="number" min="0" step="any" value={draft.fxRateToHKD ?? ''} disabled={busy}
+                placeholder={record.fxRateToHKD ? String(record.fxRateToHKD) : '按結單填寫'} onChange={(event) => set('fxRateToHKD', event.target.value)} />
+            </label>
+            <label className="form-field">
+              <span>匯率來源</span>
+              <input value={draft.fxRateSource ?? ''} maxLength={80} disabled={busy} placeholder="例如銀行入帳通知" onChange={(event) => set('fxRateSource', event.target.value)} />
+            </label>
+            <label className="form-field">
+              <span>匯率日期</span>
+              <input type="date" value={draft.fxRateDate ?? ''} disabled={busy} onChange={(event) => set('fxRateDate', event.target.value)} />
+            </label>
+          </>
+        ) : null}
         {needsAmount ? (
           <label className="form-field">
             <span>當時港元價值</span>
@@ -71,9 +88,12 @@ function RecordRow({ record, initial, busy, onSave }: {
 const actionLabels: Record<FlowReviewHistoryEntry['action'], string> = {
   annotate: '改動註明', confirm: '確認流水', unconfirm: '取消確認', invalidate: '生成月報時發現資料已改動',
 };
+const rateSourceLabels = { fixed_hkd: '固定', record: '紀錄明載', snapshot_of_date: '當日快照', missing: '沒有來源' };
+const rateSourceText = ({ fxSource, fxEvidence }: FlowConfirmationEvidence['records'][number]) =>
+  [rateSourceLabels[fxSource], fxEvidence?.source, fxEvidence?.date].filter(Boolean).join('，');
 const evidenceText = (evidence: FlowConfirmationEvidence | undefined) => evidence
   ? `外部淨入金 ${formatAmount(evidence.netExternalHKD, 'HKD', { sign: true })}（${evidence.records
-      .map((record) => `${record.date} ${formatAmount(record.amountLocal, record.currency, { sign: true })}${record.currency !== 'HKD' ? `，匯率 ${record.fxRate ?? NOT_AVAILABLE}` : ''}`)
+      .map((record) => `${record.date} ${formatAmount(record.amountLocal, record.currency, { sign: true })}${record.currency !== 'HKD' ? `，匯率 ${record.fxRate ?? NOT_AVAILABLE}（${rateSourceText(record)}）` : ''}`)
       .join('；') || '沒有流水'}）`
   : '當時沒有保存明細';
 const timeText = (value: string) => {

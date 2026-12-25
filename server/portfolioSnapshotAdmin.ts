@@ -1,4 +1,4 @@
-import { FieldValue, Timestamp } from 'firebase-admin/firestore';
+import { FieldValue, Timestamp, type Firestore } from 'firebase-admin/firestore';
 
 import { getFirebaseAdminDb } from './firebaseAdmin.js';
 import { fetchLiveFxRates } from './updatePrices.js';
@@ -9,7 +9,7 @@ import {
   normalizeAccountValuationOverride,
 } from '../src/lib/portfolio/accountValuationOverride.js';
 import { buildFlowCapture, buildHoldingCaptureFields } from '../src/lib/reportV2/captureFields.js';
-import { shiftDate } from '../src/lib/reportV2/period.js';
+import { hongKongDate, parseInstant, shiftDate } from '../src/lib/reportV2/period.js';
 import type { FxRates } from '../src/types/fxRates';
 import type { AssetType, PortfolioAssetInput } from '../src/types/portfolio';
 
@@ -20,6 +20,9 @@ type AdminPortfolioAsset = PortfolioAssetInput & {
   priceAsOf?: string;
   lastPriceUpdatedAt?: string;
   archivedAt?: string;
+  /** 每日更新價格時保存的報價來源，用以核實代號是否公開。 */
+  priceSourceName?: string;
+  priceSourceUrl?: string;
 };
 
 function normalizeAssetType(value: unknown): AssetType {
@@ -90,6 +93,8 @@ function normalizeAssetInput(value: Record<string, unknown>): AdminPortfolioAsse
     priceAsOf,
     lastPriceUpdatedAt,
     archivedAt,
+    ...(typeof value.priceSourceName === 'string' ? { priceSourceName: value.priceSourceName } : {}),
+    ...(typeof value.priceSourceUrl === 'string' ? { priceSourceUrl: value.priceSourceUrl } : {}),
   };
 }
 
@@ -165,17 +170,30 @@ export async function readAdminPortfolioAssets(
 /** 投資月報 2.0 的向前改善：逐日保存流水狀態及報價時間。預設關閉，只增加欄位。 */
 const isReportDataCaptureEnabled = () => process.env.REPORT_V2_DATA_CAPTURE === 'true';
 
+/** 流水當日的匯率只取自當日的快照，並須確實在當日拍攝；不會以拍攝新快照時（即翌日）的匯率代替。 */
+function ratesOfSnapshotDate(date: string, snapshot: Record<string, unknown> | undefined): Record<string, unknown> | null {
+  const captured = snapshot?.capturedAt instanceof Timestamp ? snapshot.capturedAt.toMillis() : parseInstant(snapshot?.capturedAt);
+  const rates = snapshot?.fxRatesUsed;
+  return captured !== null && hongKongDate(captured) === date && rates && typeof rates === 'object' ? rates as Record<string, unknown> : null;
+}
+
 /** 讀取失敗只標示為未能取得，不可影響快照本身。 */
-async function readFlowCapture(snapshotDate: string, rates: FxRates) {
+export async function readFlowCapture(snapshotDate: string, db?: Firestore) {
   const date = shiftDate(snapshotDate, -1);
-  const rateTable = rates as unknown as Record<string, unknown>;
   try {
-    const query = await getFirebaseAdminDb().collection(SHARED_PORTFOLIO_COLLECTION).doc(SHARED_PORTFOLIO_DOC_ID)
-      .collection('accountCashFlows').where('date', '==', date).get();
-    return buildFlowCapture(date, query.docs.map((entry) => ({ ...entry.data(), id: entry.id })), rateTable);
+    const portfolio = (db ?? getFirebaseAdminDb()).collection(SHARED_PORTFOLIO_COLLECTION).doc(SHARED_PORTFOLIO_DOC_ID);
+    const ledger = portfolio.collection('accountCashFlows');
+    const [registered, effective, snapshotOfDate] = await Promise.all([
+      ledger.where('date', '==', date).get(),
+      // 登記在其他日期、但註明於當日生效的流水，同樣屬於當日。前後各多讀一日以涵蓋不同時區的寫法，歸日由 buildFlowCapture 判斷。
+      ledger.where('effectiveAt', '>=', shiftDate(date, -1)).where('effectiveAt', '<=', shiftDate(date, 2)).get(),
+      portfolio.collection('portfolioSnapshots').doc(`daily-${date}`).get(),
+    ]);
+    const records = new Map([...registered.docs, ...effective.docs].map((entry) => [entry.id, { ...entry.data(), id: entry.id }]));
+    return buildFlowCapture(date, [...records.values()], ratesOfSnapshotDate(date, snapshotOfDate.data()));
   } catch (error) {
     console.warn('[portfolioSnapshot] 未能讀取上一日流水', { error: error instanceof Error ? error.name : 'unknown_error' });
-    return buildFlowCapture(date, null, rateTable);
+    return buildFlowCapture(date, null, null);
   }
 }
 
@@ -287,7 +305,7 @@ export async function captureAdminPortfolioSnapshot(params: {
       HKD: fxRates.HKD ?? 1,
     },
     fxSource,
-    ...(captureReportData ? { externalFlowCapture: await readFlowCapture(snapshotDate, fxRates) } : {}),
+    ...(captureReportData ? { externalFlowCapture: await readFlowCapture(snapshotDate) } : {}),
     updatedAt: FieldValue.serverTimestamp(),
   });
 
