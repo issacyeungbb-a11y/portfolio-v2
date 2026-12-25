@@ -9,7 +9,7 @@ import {
   AI_PRICE_FALLBACK_INSTRUCTIONS, applyAiPriceFallbackForMissingYahooResults, buildAiPriceFallbackPrompt, checkAiPriceFallback,
 } from '../server/aiPriceFallback.js';
 import type { ListedAsset } from '../server/publicListing.ts';
-import { buildReviewResults, isStaleQuote } from '../server/updatePrices.js';
+import { buildReviewResults, createYahooMarketResult, isStaleQuote } from '../server/updatePrices.js';
 import { buildHoldingCaptureFields } from '../src/lib/reportV2/captureFields.js';
 import type { PriceUpdateRequestAsset } from '../src/types/priceUpdates.ts';
 
@@ -190,4 +190,16 @@ test('入口：只有共用的報價流程會呼叫後備查價，手動及排�
   const updatePrices = sources.find(([name]) => name === 'server/updatePrices.ts')![1];
   assert.equal(updatePrices.match(/applyAiPriceFallbackForMissingYahooResults\(/g)?.length, 1);
   assert.doesNotMatch(updatePrices, /generativelanguage/);
+});
+
+test('市場來源沒有列明幣別：不以持倉幣別代入，不自動採納，列為待核對；列明幣別者照常', async () => {
+  const quote = { regularMarketPrice: 7654.32, regularMarketTime: new Date(Date.now() - 60_000) };
+  const review = async (value: object) => (await buildReviewResults([asset()], [createYahooMarketResult(asset(), 'ALFA', value)]))[0];
+  for (const currency of [undefined, null, '']) {
+    assert.ok(!createYahooMarketResult(asset(), 'ALFA', { ...quote, currency }).currency);
+    const entry = await review({ ...quote, currency });
+    assert.deepEqual([entry.isValid, entry.status, entry.failureCategory, entry.invalidReason, entry.marketCurrency], [false, 'pending', 'source_missing', '市場來源沒有列明幣別，請核對後才採用', undefined]);
+  }
+  const normal = await review({ ...quote, currency: 'USD' });
+  assert.deepEqual([normal.isValid, normal.invalidReason, normal.marketCurrency], [true, '', 'USD']);
 });

@@ -918,7 +918,7 @@ async function fetchCoinGeckoPricePayload(coinIds: string[]): Promise<CoinGeckoP
   );
 }
 
-function createYahooMarketResult(
+export function createYahooMarketResult(
   asset: PriceUpdateRequestAsset,
   symbol: string,
   quote: unknown,
@@ -943,7 +943,8 @@ function createYahooMarketResult(
     ticker: asset.ticker,
     assetType: asset.assetType,
     price,
-    currency: (readStringValue(quoteRecord?.currency) ?? asset.currency).toUpperCase(),
+    // 來源沒有列明幣別即為不詳，不可用持倉幣別代入，否則可能把另一貨幣的價格當作本幣。
+    currency: readStringValue(quoteRecord?.currency)?.toUpperCase() ?? null,
     asOf:
       readDateValue(quoteRecord?.regularMarketTime) ??
       readDateValue(quoteRecord?.postMarketTime) ??
@@ -1324,7 +1325,7 @@ function detectFailureCategory(params: {
     return 'quote_time';
   }
 
-  if (!(matched?.sourceName || matched?.sourceUrl)) {
+  if (!matched?.currency || !(matched.sourceName || matched.sourceUrl)) {
     return 'source_missing';
   }
 
@@ -1363,9 +1364,11 @@ export async function buildReviewResults(
       nextPrice != null && comparisonCurrentPrice > 0
         ? Math.abs(nextPrice - comparisonCurrentPrice) / comparisonCurrentPrice
         : 0;
+    const currencyMissing = nextPrice != null && nextPrice > 0 && !matched.currency;
     let isValid =
       nextPrice != null &&
       nextPrice > 0 &&
+      !currencyMissing &&
       !staleQuote &&
       Boolean(matched.sourceName || matched.sourceUrl) &&
       diffPct < getReviewThresholdForAsset(asset.assetType);
@@ -1388,8 +1391,8 @@ export async function buildReviewResults(
       isValid,
       historicalAnomaly: blocksOnHistoricalAnomaly,
     });
-    const invalidReason =
-      blocksOnHistoricalAnomaly && historicalAnomaly?.reason
+    const invalidReason = currencyMissing && failureCategory !== 'quote_time' ? '市場來源沒有列明幣別，請核對後才採用'
+      : blocksOnHistoricalAnomaly && historicalAnomaly?.reason
         ? historicalAnomaly.reason
         : failureCategory === 'quote_time' && timeProblem
           ? QUOTE_TIME_REASONS[timeProblem]
@@ -1411,7 +1414,7 @@ export async function buildReviewResults(
       assetCurrency: assetCurrency || undefined,
       comparisonCurrentPrice,
       comparisonCurrency,
-      marketCurrency: matchedCurrency || undefined,
+      marketCurrency: currencyMissing ? undefined : matchedCurrency || undefined,
       currencyMismatch:
         Boolean(assetCurrency && matchedCurrency) && assetCurrency !== matchedCurrency,
       asOf: matched.asOf || '',

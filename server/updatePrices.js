@@ -657,7 +657,8 @@ function createYahooMarketResult(asset, symbol, quote, sourceName = YAHOO_SOURCE
     ticker: asset.ticker,
     assetType: asset.assetType,
     price,
-    currency: (readStringValue(quoteRecord?.currency) ?? asset.currency).toUpperCase(),
+    // 來源沒有列明幣別即為不詳，不可用持倉幣別代入，否則可能把另一貨幣的價格當作本幣。
+    currency: readStringValue(quoteRecord?.currency)?.toUpperCase() ?? null,
     asOf: readDateValue(quoteRecord?.regularMarketTime) ?? readDateValue(quoteRecord?.postMarketTime) ?? readDateValue(quoteRecord?.preMarketTime),
     sourceName,
     sourceUrl: `${YAHOO_SOURCE_URL}/quote/${encodeURIComponent(symbol)}`,
@@ -943,7 +944,7 @@ function detectFailureCategory(params) {
   if (staleQuote) {
     return "quote_time";
   }
-  if (!(matched?.sourceName || matched?.sourceUrl)) {
+  if (!matched?.currency || !(matched.sourceName || matched.sourceUrl)) {
     return "source_missing";
   }
   if (historicalAnomaly) {
@@ -965,7 +966,8 @@ async function buildReviewResults(requestedAssets, marketResults, fxRates = DEFA
     const timeProblem = getQuoteTimeProblem(matched.asOf, asset.assetType);
     const staleQuote = timeProblem !== null;
     const diffPct = nextPrice != null && comparisonCurrentPrice > 0 ? Math.abs(nextPrice - comparisonCurrentPrice) / comparisonCurrentPrice : 0;
-    let isValid = nextPrice != null && nextPrice > 0 && !staleQuote && Boolean(matched.sourceName || matched.sourceUrl) && diffPct < getReviewThresholdForAsset(asset.assetType);
+    const currencyMissing = nextPrice != null && nextPrice > 0 && !matched.currency;
+    let isValid = nextPrice != null && nextPrice > 0 && !currencyMissing && !staleQuote && Boolean(matched.sourceName || matched.sourceUrl) && diffPct < getReviewThresholdForAsset(asset.assetType);
     const historicalAnomaly = isValid && nextPrice != null ? await detectHistoricalAnomaly(asset.assetId, nextPrice, comparisonCurrentPrice) : null;
     const blocksOnHistoricalAnomaly = historicalAnomaly?.isAnomaly === true && diffPct >= getReviewThresholdForAsset(asset.assetType);
     if (blocksOnHistoricalAnomaly) {
@@ -980,7 +982,7 @@ async function buildReviewResults(requestedAssets, marketResults, fxRates = DEFA
       isValid,
       historicalAnomaly: blocksOnHistoricalAnomaly
     });
-    const invalidReason = blocksOnHistoricalAnomaly && historicalAnomaly?.reason ? historicalAnomaly.reason : failureCategory === "quote_time" && timeProblem ? QUOTE_TIME_REASONS[timeProblem] : failureCategory === "price_missing" && matched.fallbackEstimate ? "\u672A\u53D6\u5F97\u5E02\u5834\u50F9\u683C\uFF0C\u53E6\u6709\u672A\u6838\u5BE6\u4F30\u7B97" : failureCategory ? buildInvalidReason(failureCategory) : "";
+    const invalidReason = currencyMissing && failureCategory !== "quote_time" ? "\u5E02\u5834\u4F86\u6E90\u6C92\u6709\u5217\u660E\u5E63\u5225\uFF0C\u8ACB\u6838\u5C0D\u5F8C\u624D\u63A1\u7528" : blocksOnHistoricalAnomaly && historicalAnomaly?.reason ? historicalAnomaly.reason : failureCategory === "quote_time" && timeProblem ? QUOTE_TIME_REASONS[timeProblem] : failureCategory === "price_missing" && matched.fallbackEstimate ? "\u672A\u53D6\u5F97\u5E02\u5834\u50F9\u683C\uFF0C\u53E6\u6709\u672A\u6838\u5BE6\u4F30\u7B97" : failureCategory ? buildInvalidReason(failureCategory) : "";
     const review = {
       id: asset.assetId,
       assetId: asset.assetId,
@@ -993,7 +995,7 @@ async function buildReviewResults(requestedAssets, marketResults, fxRates = DEFA
       assetCurrency: assetCurrency || void 0,
       comparisonCurrentPrice,
       comparisonCurrency,
-      marketCurrency: matchedCurrency || void 0,
+      marketCurrency: currencyMissing ? void 0 : matchedCurrency || void 0,
       currencyMismatch: Boolean(assetCurrency && matchedCurrency) && assetCurrency !== matchedCurrency,
       asOf: matched.asOf || "",
       sourceName: matched.sourceName || "",
@@ -1066,6 +1068,7 @@ async function generatePriceUpdates(payload) {
 }
 export {
   buildReviewResults,
+  createYahooMarketResult,
   fetchLiveFxRates as fetchFxRates,
   fetchLiveFxRates,
   fetchLiveFxRatesWithStatus,
