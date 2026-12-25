@@ -12,7 +12,9 @@ export const DEMO_BODY = [
   '【下月行動建議】', '- 必須跟進：逐一確認各帳戶的流水是否齊全。',
 ].join('\n');
 
-function legacyPayload(snapshot: SnapshotInput, reportType: 'monthly' | 'quarterly', withRates: boolean): ReportFactsPayload {
+/** 示範日期須與報告月份或季度相符，不可沿用十一月個案的快照日期。 */
+function legacyPayload(source: SnapshotInput, reportType: 'monthly' | 'quarterly', withRates: boolean, [start, end]: [string, string]): ReportFactsPayload {
+  const snapshot = { ...source, date: end };
   const rates = snapshot.fxRates ?? {};
   const holdings = snapshot.holdings.map((holding) => {
     const local = Number(holding.quantity ?? 0) * Number(holding.price ?? 0);
@@ -25,8 +27,8 @@ function legacyPayload(snapshot: SnapshotInput, reportType: 'monthly' | 'quarter
   });
   const allocation = buildReportAllocationSummaryFromHoldings({ holdings, asOfDate: snapshot.date, basis: reportType });
   return {
-    generatedAt: '2026-12-01T00:10:00.000Z', reportType, periodStartDate: '2026-11-01', periodEndDate: snapshot.date,
-    baselineSnapshotDate: '2026-11-01', currentSnapshotDate: snapshot.date,
+    generatedAt: `${end}T00:10:00.000Z`, reportType, periodStartDate: start, periodEndDate: snapshot.date,
+    baselineSnapshotDate: start, currentSnapshotDate: snapshot.date,
     totalValueHKD: holdings.reduce((total, holding) => total + holding.marketValueHKD, 0), totalCostHKD: 0,
     ...(withRates ? { fxRatesUsed: rates as ReportFactsPayload['fxRatesUsed'] } : {}),
     dataQualitySummary: { status: 'ok', staleAssetCount: 0, warningMessages: [] },
@@ -46,13 +48,13 @@ export function v2Session(id: string, input: MonthlyFactsInput, revision: number
           assetType: holding.assetType, currency: holding.currency, quantity: Number(holding.quantity ?? 0), currentPrice: Number(holding.price ?? 0),
         })), asOfDate: closing.date, basis: 'monthly', snapshotFxRates: closing.fxRates,
       }),
-      reportFactsPayload: { ...legacyPayload(closing, 'monthly', true), v2: facts },
+      reportFactsPayload: { ...legacyPayload(closing, 'monthly', true, ['2026-11-01', closing.date]), v2: facts },
     } : {}),
   };
 }
 
 export function legacySession(id: string, input: MonthlyFactsInput, withRates = false): AnalysisSession {
-  const payload = legacyPayload(input.closing!, 'monthly', withRates);
+  const payload = legacyPayload(input.closing!, 'monthly', withRates, ['2026-10-01', '2026-11-01']);
   return {
     id, category: 'asset_analysis', title: '2026年10月每月資產分析', question: '', model: '示範', updatedAt: '2026-11-01T00:10:00.000Z',
     result: '【本月一句總結】\n（示範）這是一份沒有新版事實資料的舊月報。\n\n【本月資產變化摘要】\n- 舊版正文維持原狀，不會以現時持倉或匯率補寫。',
@@ -61,10 +63,10 @@ export function legacySession(id: string, input: MonthlyFactsInput, withRates = 
   };
 }
 
-export function quarterlyReport(id: string, quarter: string, input: MonthlyFactsInput, withRates: boolean) {
-  const payload = legacyPayload(input.closing!, 'quarterly', withRates);
+export function quarterlyReport(id: string, quarter: string, input: MonthlyFactsInput, withRates: boolean, dates: [string, string]) {
+  const payload = legacyPayload(input.closing!, 'quarterly', withRates, dates);
   return {
-    id, quarter, generatedAt: '2026-10-01T00:10:00.000Z', report: '【季度總結】\n（示範）季報正文維持原狀。', searchSummary: '', model: '示範', provider: 'anthropic',
+    id, quarter, generatedAt: `${dates[1]}T00:10:00.000Z`, report: '【季度總結】\n（示範）季報正文維持原狀。', searchSummary: '', model: '示範', provider: 'anthropic',
     allocationSummary: buildReportAllocationSummaryFromHoldings({ holdings: payload.currentHoldings!, asOfDate: payload.currentSnapshotDate, basis: 'quarterly' }),
     reportFactsPayload: payload,
   };

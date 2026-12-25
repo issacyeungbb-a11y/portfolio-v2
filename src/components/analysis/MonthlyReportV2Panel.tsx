@@ -26,7 +26,7 @@ function LegacyReport({ session, displayCurrency }: { session: AnalysisSession }
   const payload = session.reportFactsPayload;
   const rates = Object.fromEntries(Object.entries(getReportFxRates(payload) ?? {}).map(([code, rate]) => [code, String(rate)]));
   return (
-    <div data-testid="legacy-report">
+    <div className="report-v2-blocks" data-testid="legacy-report">
       <p className="table-hint report-v2-legacy-note">
         這是舊版月報，沒有保存資金流水核對、回報口徑、風險及宏觀資料，因此不顯示新版首頁及區塊，亦不以現時資料補寫。資金流水未經核對，正文的投資表現不可視為已核實。
         {displayCurrency === 'HKD' ? '' : '正文金額按生成當時的文字照錄，沒有換算。'}

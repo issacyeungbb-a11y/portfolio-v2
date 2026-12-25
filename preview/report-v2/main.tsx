@@ -291,8 +291,8 @@ function Midnight() {
 
 function Quarterly({ currency }: { currency: DisplayCurrency }) {
   const reports = useMemo(() => [
-    quarterlyReport('q3', '2026年Q3（已保存匯率）', normalScenario(), true),
-    quarterlyReport('q2', '2026年Q2（沒有保存匯率）', normalScenario(), false),
+    quarterlyReport('q3', '2026年Q3（已保存匯率）', normalScenario(), true, ['2026-07-01', '2026-10-01']),
+    quarterlyReport('q2', '2026年Q2（沒有保存匯率）', normalScenario(), false, ['2026-04-01', '2026-07-01']),
   ], []);
   const [selected, setSelected] = useState('q3');
   const report = reports.find((entry) => entry.id === selected)!;

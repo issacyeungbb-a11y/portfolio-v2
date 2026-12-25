@@ -585,6 +585,7 @@ async function reading() {
   const legacy = page.getByTestId('legacy-report');
   assert.equal(await page.getByTestId('report-home').count(), 0);
   assert.equal(await page.locator('[data-block]').count(), 0);
+  assert.match(await header.innerText(), /2026年10月[\s\S]*估值截止 2026-11-01/);
   const bodies = new Set();
   for (const currency of ['HKD', 'USD', 'JPY']) {
     await setCurrency(page, currency);
