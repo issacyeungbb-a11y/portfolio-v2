@@ -1,3 +1,4 @@
+import { decisionSections } from "./decisionPresentation.js";
 import { decimal, multiply, parseDecimal, toFixedText } from "./decimal.js";
 const assetLabel = ({ name, ticker }) => name === ticker || !ticker ? name : `${name}\uFF08${ticker}\uFF09`;
 const phase2ReasonLabels = {
@@ -227,7 +228,7 @@ function buildDecisionSections(facts, tools) {
   const { decisions } = facts;
   if (!decisions) return [];
   const { money, ratio, reasons, join } = tools;
-  const sections = [];
+  const sections = decisionSections(facts);
   if (decisions.trades.length) {
     sections.push({ key: "tradeReviews", title: "\u9010\u5B97\u6210\u4EA4\u8FFD\u8E64", lines: decisions.trades.map((trade) => ({
       key: trade.tradeId,

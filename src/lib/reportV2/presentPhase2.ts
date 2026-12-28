@@ -1,3 +1,4 @@
+import { decisionSections } from './decisionPresentation.js';
 import type { ReportFactsV2 } from '../../types/reportV2';
 import type { AssetTradeStatus, AttributionLineKey, PolicyComponentKey, ReportV2PolicyBenchmark, RebalanceFrequency, TrackingResult } from '../../types/reportV2Phase2';
 import type { ReportV2Section } from './present';
@@ -208,7 +209,7 @@ export function buildDecisionSections(facts: ReportFactsV2, tools: PresentTools)
   const { decisions } = facts;
   if (!decisions) return [];
   const { money, ratio, reasons, join } = tools;
-  const sections: ReportV2Section[] = [];
+  const sections: ReportV2Section[] = decisionSections(facts);
   if (decisions.trades.length) {
     sections.push({ key: 'tradeReviews', title: '逐宗成交追蹤', lines: decisions.trades.map((trade) => ({
       key: trade.tradeId, label: `${trade.date} ${trade.side === 'buy' ? '買入' : '賣出'} ${trade.name}`, value: `${trade.quantity} × ${trade.currency} ${trade.price}`,

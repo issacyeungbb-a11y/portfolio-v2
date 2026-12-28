@@ -1,9 +1,9 @@
 import type { AavePosition, AssetRiskProfile, DefencePolicy, FundComposition, LoanTerm, RiskInstrument, RiskRule, RiskSettings, RiskTheme, StressScenario } from './reportV2Phase3';
 import type { ActionUpdate, ResearchRecord, ResearchSettings, TrackedAction, UserAction } from './reportV2Phase4';
-import type { PolicyPortfolio, SwitchLink, TradeInput, TradeRationale } from './reportV2Phase2';
+import type { DecisionPlan, PolicyPortfolio, SwitchLink, TradeInput, TradeRationale } from './reportV2Phase2';
 
 /** 成交之前登記的理由；成交入帳後可與該宗成交連結，並保留原本的登記時間。 */
-export interface TradePlan { id: string; ticker: string; side: 'buy' | 'sell'; reason: string; invalidation?: string; recordedAt: string }
+export interface TradePlan { assessment?: DecisionPlan; id: string; ticker: string; side: 'buy' | 'sell'; reason: string; invalidation?: string; recordedAt: string }
 export interface PolicySettings { version: number; policies: PolicyPortfolio[] }
 export interface DecisionSettings { version: number; plans: TradePlan[]; switchLinks: SwitchLink[]; rationales: TradeRationale[] }
 export interface ReportSettingsView {
@@ -21,7 +21,7 @@ export interface ReportSettingsView {
 }
 export type ReportSettingsChange =
   | { action: 'policy-add'; policy: Pick<PolicyPortfolio, 'effectiveFrom' | 'rebalance' | 'components' | 'note'> }
-  | { action: 'plan-add'; ticker: string; side: 'buy' | 'sell'; reason: string; invalidation?: string }
+  | { action: 'plan-add'; assessment?: DecisionPlan; ticker: string; side: 'buy' | 'sell'; reason: string; invalidation?: string }
   | { action: 'rationale-set'; tradeId: string; planId?: string; reason?: string; invalidation?: string }
   | { action: 'switch-link'; sellTradeIds: string[]; buyTradeIds: string[] }
   | { action: 'switch-unlink'; linkId: string }

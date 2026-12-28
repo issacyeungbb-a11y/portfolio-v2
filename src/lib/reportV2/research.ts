@@ -26,7 +26,7 @@ export function scenarioValue(record: Pick<ResearchRecord, 'basis' | 'baseAmount
 }
 
 /** 研究紀錄未符合採用條件的原因；空陣列代表可採用。 */
-function problems(record: ResearchRecord): string[] {
+export function researchProblems(record: ResearchRecord): string[] {
   const reasons: string[] = [];
   const crypto = record.assetType === 'crypto';
   if (crypto !== (record.basis === 'network_value')) reasons.push(crypto ? 'research_crypto_basis' : 'research_equity_basis');
@@ -68,7 +68,7 @@ export function buildResearch(records: ResearchRecord[], facts: Pick<ReportFacts
     const record = known.at(-1);
     if (!record) { excluded.push({ ticker, reasons: ['research_not_published'] }); continue; }
     const published = parseInstant(record.report.publishedAt) ?? Date.parse(`${record.report.publishedAt}T00:00:00Z`);
-    const reasons = [...problems(record), ...(cutoffMs - published > MAX_REPORT_AGE_MS ? ['research_report_stale'] : [])];
+    const reasons = [...researchProblems(record), ...(cutoffMs - published > MAX_REPORT_AGE_MS ? ['research_report_stale'] : [])];
     const [price, value, units] = [parseDecimal(holding.price), parseDecimal(holding.valueHKD), parseDecimal(holding.valueLocal)];
     if (price === null || price <= ZERO || value === null || units === null || units <= ZERO) reasons.push('research_price_missing');
     if (reasons.length) { excluded.push({ ticker, reasons }); continue; }

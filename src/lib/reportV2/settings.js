@@ -1,3 +1,4 @@
+import { parseDecisionPlan } from "./decisionPlan.js";
 import { policyProblem } from "./benchmarks.js";
 import { parseDecimal, toText } from "./decimal.js";
 import { hongKongDate, hongKongMidnight } from "./period.js";
@@ -56,7 +57,8 @@ function changeDecisions(current, change, trades, now) {
     if (typeof change.ticker !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,19}$/.test(change.ticker.trim())) throw new SettingsError("\u8B49\u5238\u4EE3\u865F\u7121\u6548\u3002");
     if (change.side !== "buy" && change.side !== "sell") throw new SettingsError("\u8ACB\u9078\u64C7\u8CB7\u5165\u6216\u8CE3\u51FA\u3002");
     const invalidation = sentence(change.invalidation, "\u5931\u6548\u689D\u4EF6", false);
-    next.plans = [...next.plans, { id: globalThis.crypto.randomUUID(), ticker: change.ticker.trim().toUpperCase(), side: change.side, reason: sentence(change.reason, "\u4EA4\u6613\u7406\u7531", true), ...invalidation ? { invalidation } : {}, recordedAt: at }];
+    const assessment = parseDecisionPlan(change.assessment);
+    next.plans = [...next.plans, { id: globalThis.crypto.randomUUID(), ...assessment ? { assessment } : {}, ticker: change.ticker.trim().toUpperCase(), side: change.side, reason: sentence(change.reason, "\u4EA4\u6613\u7406\u7531", true), ...invalidation ? { invalidation } : {}, recordedAt: at }];
   } else if (change.action === "rationale-set") {
     const trade = tradeOf(change.tradeId);
     let rationale;
@@ -64,7 +66,8 @@ function changeDecisions(current, change, trades, now) {
       const plan = next.plans.find((entry) => entry.id === change.planId);
       if (!plan) throw new SettingsError("\u627E\u4E0D\u5230\u6240\u9078\u8A08\u5283\u3002", 404);
       if (plan.side !== trade.side || plan.ticker !== trade.ticker.toUpperCase()) throw new SettingsError("\u8A08\u5283\u8207\u6210\u4EA4\u7684\u4EE3\u865F\u6216\u8CB7\u8CE3\u65B9\u5411\u4E0D\u7B26\u3002");
-      rationale = { tradeId: trade.id, reason: plan.reason, ...plan.invalidation ? { invalidation: plan.invalidation } : {}, recordedAt: plan.recordedAt };
+      if (plan.assessment && plan.assessment.currency !== trade.currency.trim().toUpperCase()) throw new SettingsError("\u8A08\u5283\u8207\u6210\u4EA4\u5E63\u5225\u4E0D\u540C\uFF0C\u8ACB\u9078\u64C7\u76F8\u7B26\u7684\u8A08\u5283\u3002");
+      rationale = { tradeId: trade.id, reason: plan.reason, ...plan.assessment ? { assessment: plan.assessment, planTicker: plan.ticker, planSide: plan.side } : {}, ...plan.invalidation ? { invalidation: plan.invalidation } : {}, recordedAt: plan.recordedAt };
     } else {
       const invalidation = sentence(change.invalidation, "\u5931\u6548\u689D\u4EF6", false);
       rationale = { tradeId: trade.id, reason: sentence(change.reason, "\u4EA4\u6613\u7406\u7531", true), ...invalidation ? { invalidation } : {}, recordedAt: at };

@@ -2,7 +2,8 @@
   "fluid": true,
   "git": {
     "deploymentEnabled": {
-      "claude/happy-rubin-n6clk2": false
+      "claude/happy-rubin-n6clk2": false,
+      "codex/report-v2-decision-quality": false
     }
   },
   "headers": [{

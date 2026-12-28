@@ -1,3 +1,4 @@
+import { qualityPrompt, splitReview } from '../src/lib/reportV2/decisionQuality.js';
 import type { Firestore } from 'firebase-admin/firestore';
 import { getFirebaseAdminDb } from './firebaseAdmin.js';
 import { CLAUDE_ANALYZE_MODEL } from './analysisModels.js';
@@ -33,7 +34,7 @@ import type { ReportFactsV2, SnapshotInput } from '../src/types/reportV2';
 import type { ReportV2Narrative } from '../src/types/reportV2Phase4';
 
 export { buildDataOnlyReport };
-export const REPORT_V2_PROMPT_VERSION = '2026-12-launch-1';
+export const REPORT_V2_PROMPT_VERSION = '2026-12-decision-1';
 const MODEL_BUDGET_MS = 270_000;
 /** 少於此時限便不再重試，直接使用數據版。 */
 const MIN_RETRY_MS = 30_000;
@@ -121,7 +122,7 @@ function resultRules(facts: ReportFactsV2): string[] {
 }
 
 /** 只送出事實編號、數值、有日期的證據及限制；正文以編號引用，由系統填入數值。 */
-function buildStructuredQuestion(facts: ReportFactsV2, background: string): string {
+function buildStructuredQuestion(facts: ReportFactsV2, background: string, review = ''): string {
   const limitations = buildLimitations(facts);
   const { sections } = buildFactCatalog(facts, 'HKD');
   const external = new Set(['宏觀證據（只限截止前已公佈）', '公司及資產證據']);
@@ -131,7 +132,7 @@ function buildStructuredQuestion(facts: ReportFactsV2, background: string): stri
   return [
     `請撰寫${facts.period.label}的每月資產分析。所有金額、比率及核對狀態均由系統計算。`,
     '',
-    '輸出格式：只輸出一個 JSON 物件，不要加入其他文字或代碼圍欄。必須剛好有以下五個欄位，每個欄位為物件陣列：',
+    `輸出格式：只輸出一個 JSON 物件，不要加入其他文字或代碼圍欄。${review ? '除頂層 review 外，' : ''}必須剛好有以下五個欄位，每個欄位為物件陣列：`,
     ...NARRATIVE_FIELDS.map(({ field, title, min, max }) => `- ${field}：${title}，${min === max ? `剛好 ${max}` : `${min} 至 ${max}`} 項`),
     '每個物件剛好有 text（文字）、factIds（事實編號陣列）及 evidenceIds（證據編號陣列）三個欄位，不可加入其他欄位。',
     '每個數值均須引用事實編號，並把該編號列入 factIds。備註同樣可用其編號引用。text 內不可自行寫出任何阿拉伯數字、百分比、金額、日期或中文數量；只有持倉代號及「匿名證券A」一類標示可照寫；標示須照錄，不可猜測所指的資產。',
@@ -152,6 +153,7 @@ function buildStructuredQuestion(facts: ReportFactsV2, background: string): stri
     macroAttributionAllowed(facts.evidence) ? '市場歸因只可引用下列有日期的宏觀證據，並附證據編號。缺少證據的範圍不可作歸因。' : '本月沒有可用的宏觀證據。不可作宏觀或市場歸因，只須說明資料未取得。',
     limitations.length ? '下月行動建議的「必須跟進」須包括修復下列資料限制。' : '',
     '',
+    ...(review ? [review, ''] : []),
     '系統資料：',
     ...lines(false),
     '',
@@ -313,9 +315,11 @@ async function writeNarrative(facts: ReportFactsV2, model: ModelFacts, request: 
     }
     // 只供注入的測試替身：不含任何數字或結構的純文字照錄。正式模型一律須通過結構核對。
     if (options.analyze && !/[{}0-9０-９%％]/.test(response.answer)) return { response: finish(response, response.answer), narrative: { status: 'plain', attempts: attempt, problems: [], content: null } };
-    const checked = validateNarrative(model.identity.scrub(response.answer), model.facts);
+    const review = splitReview(response.answer, facts.decisions?.quality);
+    const checked = validateNarrative(model.identity.scrub(review.body), model.facts);
     if (checked.ok) {
       const content = model.restore(checked.narrative);
+      if (review.choices) facts.decisions?.quality?.rows.forEach((row, i) => { row.prompt = review.choices![i]; });
       return { response: finish(response, renderNarrative(content, facts, 'HKD')), narrative: { status: 'validated', attempts: attempt, problems, content } };
     }
     problems = 'problems' in checked ? checked.problems : [];
@@ -380,7 +384,8 @@ async function generateRevision(monthKey: string, generationJobId: string, depen
   const closing = input.closing;
   // 沒有逐項日期及來源的搜尋摘要不能證明屬於報告月份，一律不查詢，亦不送往模型；宏觀內容只用已按截止時間篩選的證據。
   const model = buildModelFacts(facts, await readNamedListings(db));
-  const question = buildMonthlyQuestionV2(model.facts, { summary: '', available: false }, model.identity.scrub(settings.asset_analysis ?? ''));
+  const extra = qualityPrompt(facts.decisions?.quality);
+  const question = buildStructuredQuestion(model.facts, model.identity.scrub(settings.asset_analysis ?? ''), extra);
   const request = buildRequest(closing, question, settings.asset_analysis, facts.inputs.inputDigest);
 
   const { response, narrative } = await writeNarrative(facts, model, request, { analyze: dependencies.analyze, skip, now, deadline });

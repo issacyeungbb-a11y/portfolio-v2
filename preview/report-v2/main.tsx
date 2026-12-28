@@ -15,6 +15,7 @@ import { CurrencyToggle } from '../../src/components/ui/CurrencyToggle';
 import type { FlowReviewChange } from '../../src/hooks/useMonthlyFlowReview';
 import { buildMonthlyCopyText } from '../../src/lib/portfolio/monthlyReportCopy';
 import { buildDataOnlyReport } from '../../src/lib/reportV2/dataOnly.js';
+import { attachPhase4, EMPTY_RESEARCH_SETTINGS } from '../../src/lib/reportV2/phase4.js';
 import { buildMonthlyFactsV2 } from '../../src/lib/reportV2/buildFacts.js';
 import { applyFlowAnnotations } from '../../src/lib/reportV2/flows.js';
 import { describeReason } from '../../src/lib/reportV2/present.js';
@@ -49,6 +50,19 @@ const formatTime = (value: string) => value ? new Intl.DateTimeFormat('zh-HK', {
 const label = (text: string) => (session: AnalysisSession): AnalysisSession => ({ ...session, title: `${session.title}｜${text}` });
 const nothing = () => undefined;
 
+// 在原有模擬個案上附加事前計劃，不改動其買賣、價格或損益。
+function decisionDemo() {
+  const input = caseC();
+  input.rationales = [{
+    tradeId: 'demo-c-buy', planTicker: 'DEMO-A', planSide: 'buy', recordedAt: '2026-11-03T08:00:00+08:00',
+    reason: '示範增持計劃', invalidation: '若毛利率跌破原定條件，重新檢討。',
+    assessment: { currency: 'HKD', metric: '毛利率（%）', actual: '32', required: '30', comparison: 'gte',
+      fair: '90', future: '150', years: '4', hurdle: '12', maxPercent: '15', limit: '80' },
+  }];
+  const facts = attachPhase4(buildMonthlyFactsV2(input), { raw: [], attempts: [], previous: null, settings: EMPTY_RESEARCH_SETTINGS });
+  return v2Session('case-c', input, 1, undefined, facts);
+}
+
 const initialSessions: AnalysisSession[] = [
   label('資料齊全')(v2Session('normal', normalScenario(), 1)),
   label('資料不全')(v2Session('incomplete', incompleteScenario(), 1)),
@@ -57,7 +71,7 @@ const initialSessions: AnalysisSession[] = [
   label('個案甲（流水未核實）')(v2Session('case-a-unverified', caseAUnverified(), 3)),
   label('個案乙')(v2Session('case-b', caseB(), 1)),
   label('轉帳途中跨月')(v2Session('transit', transitScenario(), 1)),
-  label('個案丙')(v2Session('case-c', caseC(), 1)),
+  label('個案丙・當月決策評估')(decisionDemo()),
   label('個案丁')(v2Session('case-d', caseD(), 1)),
   label('歸因、基準及交易檢討')(v2Session('decisions', decisionScenario(), 1)),
   label('比較基準（收市日一致）')(v2Session('decisions-aligned', alignedDecisionScenario(), 2)),
@@ -255,7 +269,8 @@ function ExecutionDemo() {
     <>
       <h3>買賣紀錄的選填欄位（交易日期為 2026-11-30）</h3>
       <div className="asset-form-grid"><TradeExecutionFields draft={draft} disabled={false} onChange={(field, value) => setDraft((current) => ({ ...current, [field]: value }))} /></div>
-      <p data-testid="execution-result">{result}</p>
+      <p data-testid="execution-result">{result.split(/(\d{4}-\d{2}-\d{2}T[^ ]+)/).map((part, i) =>
+        i % 2 ? <span key={i} style={{ whiteSpace: 'nowrap' }}>{part}</span> : part)}</p>
     </>
   );
 }
