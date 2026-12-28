@@ -1,4 +1,5 @@
 import type { MonthlyFactsInput } from '../../types/reportV2';
+import { parseDecisionPlan } from './decisionPlan.js';
 import type { ReportV2Decisions, SwitchLink, SwitchResult, SwitchReview, TrackingDays, TrackingResult, TradeReview } from '../../types/reportV2Phase2';
 import { decimal, divide, multiply, ONE, sum, toText, ZERO, type Decimal } from './decimal.js';
 import { resolveFlowRate } from './flows.js';
@@ -84,15 +85,32 @@ export function buildDecisions(input: MonthlyFactsInput, trades: ResolvedTrade[]
 
   const reviews = [...valid].reverse().map((trade): TradeReview => {
     const results = TRACKING_DAYS.map((days) => track(trade, days));
-    const record = rationales.get(trade.id);
+    const unique = byId.get(trade.id)?.length === 1;
+    const linked = unique ? rationales.get(trade.id) : undefined;
+    const matches = !linked?.assessment || (linked.planTicker === trade.input.ticker.toUpperCase() &&
+      linked.planSide === trade.input.side && linked.assessment.currency === trade.currency);
+    const record = matches ? linked : undefined;
     const recorded = parseInstant(record?.recordedAt);
     const tradeStart = hongKongMidnight(trade.date!)!;
     const beforeTrade = recorded === null ? null
       : trade.at !== null ? recorded < trade.at
       : recorded < tradeStart ? true : recorded >= tradeStart + DAY_MS ? false : null;
+    const day = trade.rateDate!;
+    let plan = null;
+    if (beforeTrade && record?.assessment) {
+      // 舊有或損壞的設定不得令整份月報失效，亦不可跨幣別套用價位。
+      try {
+        const checked = parseDecisionPlan(record.assessment);
+        if (checked?.currency === trade.currency) plan = checked;
+      } catch { /* 不採用無效假設 */ }
+    }
     const adverse = results.filter((entry) => entry.effectHKD !== null && decimal(entry.effectHKD) < ZERO);
     const missing = results.filter((entry) => entry.status === 'unavailable');
     return {
+      ...(day.startsWith(input.monthKey + '-') && unique ? { basis: {
+        day, at: trade.at ?? tradeStart, fees: toText(trade.fees), grossHKD: toText(trade.grossHKD),
+        assetType: trade.input.assetType, plan,
+      } } : {}),
       tradeId: trade.id, key: trade.key, ticker: trade.input.ticker, name: trade.input.name || trade.input.ticker, side: trade.sign === 1 ? 'buy' : 'sell',
       date: trade.date!, quantity: toText(trade.quantity), price: toText(trade.price), currency: trade.currency,
       switchId: links.find((link) => [...link.sellTradeIds, ...link.buyTradeIds].includes(trade.id))?.id ?? null, results,
@@ -153,6 +171,12 @@ export function buildDecisions(input: MonthlyFactsInput, trades: ResolvedTrade[]
 
   return {
     asOf: asOfMs === null ? null : toHongKongIso(asOfMs),
+    ...(asOfMs === null ? {} : { quality: {
+      version: 1 as const, rows: [],
+      invalid: dated.filter((trade) => trade.rateDate?.startsWith(input.monthKey + '-') && (trade.problem || byId.get(trade.id)?.length !== 1)).length,
+      omitted: reviews.slice(MAX_TRADES).filter((review) => review.basis).length,
+      uncertain: trades.filter((trade) => !trade.rateDate).length,
+    } }),
     trades: reviews.slice(0, MAX_TRADES), switches,
     summary: TRACKING_DAYS.map((days, index) => {
       const row = { days, favourable: 0, unfavourable: 0, flat: 0, tracking: 0, unavailable: 0 };

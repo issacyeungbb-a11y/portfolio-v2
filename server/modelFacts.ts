@@ -71,7 +71,10 @@ function neutralise(facts: ReportFactsV2, identity: ModelIdentity): void {
     action.release = null;
   }
   // 逐宗交易的理由及流水備註不屬分析所需資料。
-  facts.decisions = facts.decisions && { ...facts.decisions, trades: facts.decisions.trades.map((trade) => ({ ...trade, rationale: null, counterEvidence: [], improvements: [] })) };
+  if (facts.decisions) {
+    delete facts.decisions.quality;
+    facts.decisions.trades = facts.decisions.trades.map(({ basis, ...trade }) => ({ ...trade, rationale: null, counterEvidence: [], improvements: [] }));
+  }
 }
 
 export function buildModelFacts(source: ReportFactsV2, listings: NamedListing[]): ModelFacts {

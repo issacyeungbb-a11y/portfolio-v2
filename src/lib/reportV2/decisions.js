@@ -1,3 +1,4 @@
+import { parseDecisionPlan } from "./decisionPlan.js";
 import { decimal, divide, multiply, ONE, sum, toText, ZERO } from "./decimal.js";
 import { resolveFlowRate } from "./flows.js";
 import { isListedClass } from "./identity.js";
@@ -69,13 +70,33 @@ function buildDecisions(input, trades, asOfMs) {
   const rationales = new Map((input.rationales ?? []).map((entry) => [entry.tradeId, entry]));
   const reviews = [...valid].reverse().map((trade) => {
     const results = TRACKING_DAYS.map((days) => track(trade, days));
-    const record = rationales.get(trade.id);
+    const unique = byId.get(trade.id)?.length === 1;
+    const linked = unique ? rationales.get(trade.id) : void 0;
+    const matches = !linked?.assessment || linked.planTicker === trade.input.ticker.toUpperCase() && linked.planSide === trade.input.side && linked.assessment.currency === trade.currency;
+    const record = matches ? linked : void 0;
     const recorded = parseInstant(record?.recordedAt);
     const tradeStart = hongKongMidnight(trade.date);
     const beforeTrade = recorded === null ? null : trade.at !== null ? recorded < trade.at : recorded < tradeStart ? true : recorded >= tradeStart + DAY_MS ? false : null;
+    const day = trade.rateDate;
+    let plan = null;
+    if (beforeTrade && record?.assessment) {
+      try {
+        const checked = parseDecisionPlan(record.assessment);
+        if (checked?.currency === trade.currency) plan = checked;
+      } catch {
+      }
+    }
     const adverse = results.filter((entry) => entry.effectHKD !== null && decimal(entry.effectHKD) < ZERO);
     const missing = results.filter((entry) => entry.status === "unavailable");
     return {
+      ...day.startsWith(input.monthKey + "-") && unique ? { basis: {
+        day,
+        at: trade.at ?? tradeStart,
+        fees: toText(trade.fees),
+        grossHKD: toText(trade.grossHKD),
+        assetType: trade.input.assetType,
+        plan
+      } } : {},
       tradeId: trade.id,
       key: trade.key,
       ticker: trade.input.ticker,
@@ -142,6 +163,13 @@ function buildDecisions(input, trades, asOfMs) {
   }).map(reviewSwitch);
   return {
     asOf: asOfMs === null ? null : toHongKongIso(asOfMs),
+    ...asOfMs === null ? {} : { quality: {
+      version: 1,
+      rows: [],
+      invalid: dated.filter((trade) => trade.rateDate?.startsWith(input.monthKey + "-") && (trade.problem || byId.get(trade.id)?.length !== 1)).length,
+      omitted: reviews.slice(MAX_TRADES).filter((review) => review.basis).length,
+      uncertain: trades.filter((trade) => !trade.rateDate).length
+    } },
     trades: reviews.slice(0, MAX_TRADES),
     switches,
     summary: TRACKING_DAYS.map((days, index) => {

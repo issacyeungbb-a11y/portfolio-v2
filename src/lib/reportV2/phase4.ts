@@ -1,5 +1,6 @@
 import type { ReportFactsV2 } from '../../types/reportV2';
 import type { RawEvidence, ResearchSettings, SourceAttempt } from '../../types/reportV2Phase4';
+import { assessDecisions } from './decisionQuality.js';
 import { buildActions, type PreviousReport } from './actions.js';
 import { digestOf } from './digest.js';
 import { buildEvidence } from './evidence.js';
@@ -18,6 +19,8 @@ export function attachPhase4(base: ReportFactsV2, input: { raw: RawEvidence[]; a
   const evidence = buildEvidence({ startAt, cutoffAt: endAt, raw: [...input.raw, ...company], attempts: input.attempts, facts });
   const actions = buildActions({ facts, evidence, previous: input.previous, updates: input.settings.updates, userActions: input.settings.actions });
   // 擷取時間及重試次數不影響內容，不計入摘要，否則相同資料亦會產生新版本。
-  const contextDigest = digestOf({ items: evidence.items.map((entry) => entry.id), supplements: evidence.supplements.map((entry) => entry.id), research, actions });
-  return { ...facts, inputs: { ...facts.inputs, contextDigest }, evidence, research, actions };
+  const quality = assessDecisions(facts, input.settings.records);
+  const decisions = facts.decisions && quality ? { ...facts.decisions, quality } : facts.decisions;
+  const contextDigest = digestOf({ items: evidence.items.map((entry) => entry.id), supplements: evidence.supplements.map((entry) => entry.id), research, actions, ...(quality ? { quality } : {}) });
+  return { ...facts, decisions, inputs: { ...facts.inputs, contextDigest }, evidence, research, actions };
 }

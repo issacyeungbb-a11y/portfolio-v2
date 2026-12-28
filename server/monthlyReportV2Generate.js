@@ -1,3 +1,4 @@
+import { qualityPrompt, splitReview } from "../src/lib/reportV2/decisionQuality.js";
 import { getFirebaseAdminDb } from "./firebaseAdmin.js";
 import { CLAUDE_ANALYZE_MODEL } from "./analysisModels.js";
 import { runPortfolioAnalysisRequest } from "./analyzePortfolio.js";
@@ -39,7 +40,7 @@ import { buildChanges } from "../src/lib/reportV2/revisionDiff.js";
 import { buildAssetSections, buildLimitations, buildReportSections, describeReason, formatRatio, presentHKD } from "../src/lib/reportV2/present.js";
 import { parseDecimal, toNumber, ZERO } from "../src/lib/reportV2/decimal.js";
 import { convertStrict, normalizeFxRates } from "../src/lib/reportV2/valuation.js";
-const REPORT_V2_PROMPT_VERSION = "2026-12-launch-1";
+const REPORT_V2_PROMPT_VERSION = "2026-12-decision-1";
 const MODEL_BUDGET_MS = 27e4;
 const MIN_RETRY_MS = 3e4;
 const MAX_ROUNDS = 2;
@@ -107,7 +108,7 @@ function resultRules(facts) {
     "\u6301\u5009\u7684\u5E73\u5747\u6210\u672C\u5982\u70BA\u96F6\uFF0C\u4EE3\u8868\u6210\u672C\u4E0D\u8A73\uFF0C\u4E0D\u53EF\u8996\u70BA\u5168\u6578\u76C8\u5229\u3002"
   ];
 }
-function buildStructuredQuestion(facts, background) {
+function buildStructuredQuestion(facts, background, review = "") {
   const limitations = buildLimitations(facts);
   const { sections } = buildFactCatalog(facts, "HKD");
   const external = /* @__PURE__ */ new Set(["\u5B8F\u89C0\u8B49\u64DA\uFF08\u53EA\u9650\u622A\u6B62\u524D\u5DF2\u516C\u4F48\uFF09", "\u516C\u53F8\u53CA\u8CC7\u7522\u8B49\u64DA"]);
@@ -118,7 +119,7 @@ function buildStructuredQuestion(facts, background) {
   return [
     `\u8ACB\u64B0\u5BEB${facts.period.label}\u7684\u6BCF\u6708\u8CC7\u7522\u5206\u6790\u3002\u6240\u6709\u91D1\u984D\u3001\u6BD4\u7387\u53CA\u6838\u5C0D\u72C0\u614B\u5747\u7531\u7CFB\u7D71\u8A08\u7B97\u3002`,
     "",
-    "\u8F38\u51FA\u683C\u5F0F\uFF1A\u53EA\u8F38\u51FA\u4E00\u500B JSON \u7269\u4EF6\uFF0C\u4E0D\u8981\u52A0\u5165\u5176\u4ED6\u6587\u5B57\u6216\u4EE3\u78BC\u570D\u6B04\u3002\u5FC5\u9808\u525B\u597D\u6709\u4EE5\u4E0B\u4E94\u500B\u6B04\u4F4D\uFF0C\u6BCF\u500B\u6B04\u4F4D\u70BA\u7269\u4EF6\u9663\u5217\uFF1A",
+    `\u8F38\u51FA\u683C\u5F0F\uFF1A\u53EA\u8F38\u51FA\u4E00\u500B JSON \u7269\u4EF6\uFF0C\u4E0D\u8981\u52A0\u5165\u5176\u4ED6\u6587\u5B57\u6216\u4EE3\u78BC\u570D\u6B04\u3002${review ? "\u9664\u9802\u5C64 review \u5916\uFF0C" : ""}\u5FC5\u9808\u525B\u597D\u6709\u4EE5\u4E0B\u4E94\u500B\u6B04\u4F4D\uFF0C\u6BCF\u500B\u6B04\u4F4D\u70BA\u7269\u4EF6\u9663\u5217\uFF1A`,
     ...NARRATIVE_FIELDS.map(({ field, title, min, max }) => `- ${field}\uFF1A${title}\uFF0C${min === max ? `\u525B\u597D ${max}` : `${min} \u81F3 ${max}`} \u9805`),
     "\u6BCF\u500B\u7269\u4EF6\u525B\u597D\u6709 text\uFF08\u6587\u5B57\uFF09\u3001factIds\uFF08\u4E8B\u5BE6\u7DE8\u865F\u9663\u5217\uFF09\u53CA evidenceIds\uFF08\u8B49\u64DA\u7DE8\u865F\u9663\u5217\uFF09\u4E09\u500B\u6B04\u4F4D\uFF0C\u4E0D\u53EF\u52A0\u5165\u5176\u4ED6\u6B04\u4F4D\u3002",
     "\u6BCF\u500B\u6578\u503C\u5747\u9808\u5F15\u7528\u4E8B\u5BE6\u7DE8\u865F\uFF0C\u4E26\u628A\u8A72\u7DE8\u865F\u5217\u5165 factIds\u3002\u5099\u8A3B\u540C\u6A23\u53EF\u7528\u5176\u7DE8\u865F\u5F15\u7528\u3002text \u5167\u4E0D\u53EF\u81EA\u884C\u5BEB\u51FA\u4EFB\u4F55\u963F\u62C9\u4F2F\u6578\u5B57\u3001\u767E\u5206\u6BD4\u3001\u91D1\u984D\u3001\u65E5\u671F\u6216\u4E2D\u6587\u6578\u91CF\uFF1B\u53EA\u6709\u6301\u5009\u4EE3\u865F\u53CA\u300C\u533F\u540D\u8B49\u5238A\u300D\u4E00\u985E\u6A19\u793A\u53EF\u7167\u5BEB\uFF1B\u6A19\u793A\u9808\u7167\u9304\uFF0C\u4E0D\u53EF\u731C\u6E2C\u6240\u6307\u7684\u8CC7\u7522\u3002",
@@ -139,6 +140,7 @@ function buildStructuredQuestion(facts, background) {
     macroAttributionAllowed(facts.evidence) ? "\u5E02\u5834\u6B78\u56E0\u53EA\u53EF\u5F15\u7528\u4E0B\u5217\u6709\u65E5\u671F\u7684\u5B8F\u89C0\u8B49\u64DA\uFF0C\u4E26\u9644\u8B49\u64DA\u7DE8\u865F\u3002\u7F3A\u5C11\u8B49\u64DA\u7684\u7BC4\u570D\u4E0D\u53EF\u4F5C\u6B78\u56E0\u3002" : "\u672C\u6708\u6C92\u6709\u53EF\u7528\u7684\u5B8F\u89C0\u8B49\u64DA\u3002\u4E0D\u53EF\u4F5C\u5B8F\u89C0\u6216\u5E02\u5834\u6B78\u56E0\uFF0C\u53EA\u9808\u8AAA\u660E\u8CC7\u6599\u672A\u53D6\u5F97\u3002",
     limitations.length ? "\u4E0B\u6708\u884C\u52D5\u5EFA\u8B70\u7684\u300C\u5FC5\u9808\u8DDF\u9032\u300D\u9808\u5305\u62EC\u4FEE\u5FA9\u4E0B\u5217\u8CC7\u6599\u9650\u5236\u3002" : "",
     "",
+    ...review ? [review, ""] : [],
     "\u7CFB\u7D71\u8CC7\u6599\uFF1A",
     ...lines(false),
     "",
@@ -290,9 +292,13 @@ ${NO_RESULT_NOTICE}` : answer });
       return fallback({ status: reason === "model_timeout" ? "timeout" : "failed", attempts: attempt, problems: [reason], content: null });
     }
     if (options.analyze && !/[{}0-9０-９%％]/.test(response.answer)) return { response: finish(response, response.answer), narrative: { status: "plain", attempts: attempt, problems: [], content: null } };
-    const checked = validateNarrative(model.identity.scrub(response.answer), model.facts);
+    const review = splitReview(response.answer, facts.decisions?.quality);
+    const checked = validateNarrative(model.identity.scrub(review.body), model.facts);
     if (checked.ok) {
       const content = model.restore(checked.narrative);
+      if (review.choices) facts.decisions?.quality?.rows.forEach((row, i) => {
+        row.prompt = review.choices[i];
+      });
       return { response: finish(response, renderNarrative(content, facts, "HKD")), narrative: { status: "validated", attempts: attempt, problems, content } };
     }
     problems = "problems" in checked ? checked.problems : [];
@@ -342,7 +348,8 @@ async function generateRevision(monthKey, generationJobId, dependencies, options
   const settings = await (dependencies.readPromptSettings ?? readAnalysisPromptSettings)();
   const closing = input.closing;
   const model = buildModelFacts(facts, await readNamedListings(db));
-  const question = buildMonthlyQuestionV2(model.facts, { summary: "", available: false }, model.identity.scrub(settings.asset_analysis ?? ""));
+  const extra = qualityPrompt(facts.decisions?.quality);
+  const question = buildStructuredQuestion(model.facts, model.identity.scrub(settings.asset_analysis ?? ""), extra);
   const request = buildRequest(closing, question, settings.asset_analysis, facts.inputs.inputDigest);
   const { response, narrative } = await writeNarrative(facts, model, request, { analyze: dependencies.analyze, skip, now, deadline });
   const closingSnapshot = strictSnapshot(normalizeSnapshotDocument(closingDocument, closingDocument.id), closing.fxRates);

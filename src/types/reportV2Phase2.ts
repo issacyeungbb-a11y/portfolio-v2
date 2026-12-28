@@ -130,7 +130,24 @@ export interface SwitchLink {
 }
 
 /** 使用者自行填寫的交易理由；登記時間由系統記錄，用以分辨事前與事後。 */
+export interface DecisionPlan {
+  currency: string;
+  metric?: string;
+  actual?: string;
+  required?: string;
+  comparison?: 'gte' | 'lte';
+  fair?: string;
+  future?: string;
+  years?: '3' | '4' | '5';
+  hurdle?: string;
+  maxPercent?: string;
+  limit?: string;
+}
+
 export interface TradeRationale {
+  assessment?: DecisionPlan;
+  planTicker?: string;
+  planSide?: 'buy' | 'sell';
   tradeId: string;
   reason: string;
   /** 出現甚麼情況即代表判斷有誤。 */
@@ -315,6 +332,11 @@ export interface TrackingResult {
 }
 
 export interface TradeReview {
+  /** 僅用於本月評估，不外送。 */
+  basis?: {
+    day: string; at: number; grossHKD: string; fees: string;
+    assetType: string; plan: DecisionPlan | null;
+  };
   tradeId: string;
   key: string;
   ticker: string;
@@ -360,7 +382,25 @@ export interface SwitchReview {
   reasons: string[];
 }
 
+export interface DecisionGrade {
+  index: number;
+  parts: Array<{ points: number | null; note: string }>;
+  total: number | null;
+  size: string | null;
+  cost: string;
+  reversal: boolean;
+  prompt?: number;
+}
+export interface DecisionQuality {
+  ready?: true;
+  version: 1;
+  rows: DecisionGrade[];
+  invalid: number;
+  omitted: number;
+  uncertain: number;
+}
 export interface ReportV2Decisions {
+  quality?: DecisionQuality;
   /** 評估截止時間；其後的價格一律不用。 */
   asOf: string | null;
   trades: TradeReview[];

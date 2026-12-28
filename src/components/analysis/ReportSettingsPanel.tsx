@@ -5,7 +5,7 @@ import { hongKongDate, parseInstant, toHongKongIso } from '../../lib/reportV2/pe
 import { formatHongKongTime, formatRatio } from '../../lib/reportV2/present.js';
 import { ResearchSettingsForms } from './ResearchSettingsForms';
 import { RiskSettingsForms } from './RiskSettingsForms';
-import type { PolicyComponentKey, RebalanceFrequency } from '../../types/reportV2Phase2';
+import type { DecisionPlan, PolicyComponentKey, RebalanceFrequency } from '../../types/reportV2Phase2';
 import type { ReportSettingsChange, ReportSettingsView } from '../../types/reportV2Settings';
 
 interface ReportSettingsPanelProps {
@@ -70,16 +70,58 @@ function PolicyForm({ view, busy, onChange }: FormProps) {
   );
 }
 
+function AssessmentFields({ value, update, busy, buy }: {
+  value: DecisionPlan; update: (value: DecisionPlan) => void; busy: boolean; buy: boolean;
+}) {
+  const field = (key: keyof DecisionPlan, label: string, text = false) => (
+    <label className="form-field"><span>{label}</span>
+      <input value={value[key] ?? ''} maxLength={text ? 60 : 30} inputMode={text ? 'text' : 'decimal'} disabled={busy}
+        onChange={event => update({ ...value, [key]: event.target.value })} />
+    </label>
+  );
+  return (
+    <details className="analysis-report-section-block" data-assessment>
+      <summary>事前決策評估（選填）</summary>
+      <p className="table-hint">請在成交前填寫，再把計劃連結到成交。每組可獨立填寫。只按已登記的假設評分，缺資料不會扣分。所有價位均以成交幣別計。</p>
+      <div className="flow-review-fields">
+        {field('currency', '成交幣別代碼', true)}
+        {field('metric', '營運指標及單位', true)}
+        {field('actual', '已公布的指標現值')}
+        <label className="form-field"><span>支持這次操作的條件</span>
+          <select disabled={busy} value={value.comparison} onChange={e => update({ ...value, comparison: e.target.value as DecisionPlan['comparison'] })}>
+            <option value="gte">現值至少達到門檻</option><option value="lte">現值不高於門檻</option>
+          </select>
+        </label>
+        {field('required', '指標門檻')}
+        {field('fair', '現時每單位合理價')}
+        <label className="form-field"><span>情境年期</span>
+          <select disabled={busy} value={value.years} onChange={e => update({ ...value, years: e.target.value as DecisionPlan['years'] })}>
+            <option value="3">三年</option><option value="4">四年</option><option value="5">五年</option>
+          </select>
+        </label>
+        {field('future', '期末每單位情境價')}
+        {field('hurdle', '最低年回報要求（%）')}
+        {field('maxPercent', '單筆成交額佔月初淨資產上限（%）')}
+        {field('limit', buy ? '最高買入價（未計費）' : '最低賣出價（未計費）')}
+      </div>
+      <p className="table-hint">未填指標或情境價時，可沿用成交前合資格的研究及其年期。賣出時會比較繼續持有的情境回報與最低要求。私人文字不交給模型。</p>
+    </details>
+  );
+}
+
+const blankAssessment: DecisionPlan = { currency: '', years: '3', comparison: 'gte' };
+
 function RationaleForms({ view, busy, onChange }: FormProps) {
   const [plan, setPlan] = useState({ ticker: '', side: 'buy' as 'buy' | 'sell', reason: '', invalidation: '' });
+  const [assessment, setAssessment] = useState<DecisionPlan>(blankAssessment);
   const [entry, setEntry] = useState({ tradeId: '', planId: '', reason: '', invalidation: '' });
   const { plans, rationales } = view.decisions;
   const trade = view.trades.find((item) => item.id === entry.tradeId);
-  const usable = plans.filter((item) => trade && item.side === trade.side && item.ticker === trade.ticker.toUpperCase());
+  const usable = plans.filter((item) => trade && item.side === trade.side && item.ticker === trade.ticker.toUpperCase() && (!item.assessment || item.assessment.currency === trade.currency.toUpperCase()));
   return (
     <section data-settings="rationale">
       <h3>交易理由</h3>
-      <p className="table-hint">在成交之前登記計劃，成交後再連結，才可證明理由在事前已存在。成交後才填寫的理由會標示為事後補記。內容只在月報畫面顯示，不會送往模型或外部搜尋。</p>
+      <p className="table-hint">在成交之前登記計劃，成交後再連結，才可證明理由在事前已存在。成交後才填寫的理由會標示為事後補記。理由及價位留在系統內。啟用正文分析時，模型只按匿名評估狀態選出覆核問題。</p>
       <div className="flow-review-fields">
         <label className="form-field"><span>計劃代號</span><input value={plan.ticker} maxLength={20} disabled={busy} onChange={(event) => setPlan({ ...plan, ticker: event.target.value })} /></label>
         <label className="form-field"><span>計劃方向</span>
@@ -87,9 +129,12 @@ function RationaleForms({ view, busy, onChange }: FormProps) {
         </label>
         <label className="form-field"><span>計劃理由</span><input value={plan.reason} maxLength={500} disabled={busy} onChange={(event) => setPlan({ ...plan, reason: event.target.value })} /></label>
         <label className="form-field"><span>失效條件（選填）</span><input value={plan.invalidation} maxLength={500} disabled={busy} onChange={(event) => setPlan({ ...plan, invalidation: event.target.value })} /></label>
-        <button className="button button-secondary" type="button" disabled={busy || !plan.ticker.trim() || !plan.reason.trim()} onClick={() => onChange({ action: 'plan-add', ...plan })}>登記計劃</button>
       </div>
-      {plans.length ? <ul className="report-v2-limitations">{[...plans].reverse().map((item) => <li key={item.id}>{timeText(item.recordedAt)} 登記｜{sideText(item.side)} {item.ticker}｜{item.reason}{item.invalidation ? `｜失效條件：${item.invalidation}` : ''}</li>)}</ul> : null}
+      <AssessmentFields value={assessment} update={setAssessment} busy={busy} buy={plan.side === 'buy'} />
+      <div className="flow-review-fields">
+        <button className="button button-secondary" type="button" disabled={busy || !plan.ticker.trim() || !plan.reason.trim()} onClick={() => onChange({ action: 'plan-add', ...plan, assessment })}>登記計劃</button>
+      </div>
+      {plans.length ? <ul className="report-v2-limitations">{[...plans].reverse().map((item) => <li key={item.id}>{timeText(item.recordedAt)} 登記｜{sideText(item.side)} {item.ticker}｜{item.reason}{item.assessment ? `｜已設定評估（${item.assessment.currency}）` : null}{item.invalidation ? `｜失效條件：${item.invalidation}` : ''}</li>)}</ul> : null}
       <div className="flow-review-fields">
         <label className="form-field"><span>成交</span>
           <select value={entry.tradeId} disabled={busy} onChange={(event) => setEntry({ ...entry, tradeId: event.target.value, planId: '' })}>

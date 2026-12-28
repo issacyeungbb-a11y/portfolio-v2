@@ -21,7 +21,7 @@ function scenarioValue(record, scenario) {
   if (amount <= ZERO || shares <= ZERO || multiple < ZERO || growth <= -ONE || dilution <= -ONE) return null;
   return multiply(divide(multiply(amount, power(ONE + growth, record.years)), multiply(shares, power(ONE + dilution, record.years))), multiple);
 }
-function problems(record) {
+function researchProblems(record) {
   const reasons = [];
   const crypto = record.assetType === "crypto";
   if (crypto !== (record.basis === "network_value")) reasons.push(crypto ? "research_crypto_basis" : "research_equity_basis");
@@ -69,7 +69,7 @@ function buildResearch(records, facts, startMs, cutoffMs) {
       continue;
     }
     const published = parseInstant(record.report.publishedAt) ?? Date.parse(`${record.report.publishedAt}T00:00:00Z`);
-    const reasons = [...problems(record), ...cutoffMs - published > MAX_REPORT_AGE_MS ? ["research_report_stale"] : []];
+    const reasons = [...researchProblems(record), ...cutoffMs - published > MAX_REPORT_AGE_MS ? ["research_report_stale"] : []];
     const [price, value, units] = [parseDecimal(holding.price), parseDecimal(holding.valueHKD), parseDecimal(holding.valueLocal)];
     if (price === null || price <= ZERO || value === null || units === null || units <= ZERO) reasons.push("research_price_missing");
     if (reasons.length) {
@@ -127,5 +127,6 @@ export {
   SCENARIOS,
   buildResearch,
   researchEvidence,
+  researchProblems,
   scenarioValue
 };

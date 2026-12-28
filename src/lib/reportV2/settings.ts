@@ -1,3 +1,4 @@
+import { parseDecisionPlan } from './decisionPlan.js';
 import { policyProblem } from './benchmarks.js';
 import { parseDecimal, toText } from './decimal.js';
 import { hongKongDate, hongKongMidnight } from './period.js';
@@ -42,7 +43,7 @@ function parsePolicy(value: unknown, version: number, now: number): PolicyPortfo
 /** 未經驗證的設定要求。 */
 export type SettingsChange =
   | { action: 'policy-add'; policy: unknown }
-  | { action: 'plan-add'; ticker: unknown; side: unknown; reason: unknown; invalidation?: unknown }
+  | { action: 'plan-add'; assessment?: unknown; ticker: unknown; side: unknown; reason: unknown; invalidation?: unknown }
   | { action: 'rationale-set'; tradeId: unknown; planId?: unknown; reason?: unknown; invalidation?: unknown }
   | { action: 'switch-link'; sellTradeIds: unknown; buyTradeIds: unknown }
   | { action: 'switch-unlink'; linkId: unknown }
@@ -67,7 +68,8 @@ export function changeDecisions(current: DecisionSettings, change: SettingsChang
     if (typeof change.ticker !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,19}$/.test(change.ticker.trim())) throw new SettingsError('證券代號無效。');
     if (change.side !== 'buy' && change.side !== 'sell') throw new SettingsError('請選擇買入或賣出。');
     const invalidation = sentence(change.invalidation, '失效條件', false);
-    next.plans = [...next.plans, { id: globalThis.crypto.randomUUID(), ticker: change.ticker.trim().toUpperCase(), side: change.side, reason: sentence(change.reason, '交易理由', true)!, ...(invalidation ? { invalidation } : {}), recordedAt: at }];
+    const assessment = parseDecisionPlan(change.assessment);
+    next.plans = [...next.plans, { id: globalThis.crypto.randomUUID(), ...(assessment ? { assessment } : {}), ticker: change.ticker.trim().toUpperCase(), side: change.side, reason: sentence(change.reason, '交易理由', true)!, ...(invalidation ? { invalidation } : {}), recordedAt: at }];
   } else if (change.action === 'rationale-set') {
     const trade = tradeOf(change.tradeId);
     let rationale: TradeRationale;
@@ -75,8 +77,9 @@ export function changeDecisions(current: DecisionSettings, change: SettingsChang
       const plan = next.plans.find((entry) => entry.id === change.planId);
       if (!plan) throw new SettingsError('找不到所選計劃。', 404);
       if (plan.side !== trade.side || plan.ticker !== trade.ticker.toUpperCase()) throw new SettingsError('計劃與成交的代號或買賣方向不符。');
+      if (plan.assessment && plan.assessment.currency !== trade.currency.trim().toUpperCase()) throw new SettingsError('計劃與成交幣別不同，請選擇相符的計劃。');
       // 沿用計劃原本的登記時間，才可證明是在成交之前。
-      rationale = { tradeId: trade.id, reason: plan.reason, ...(plan.invalidation ? { invalidation: plan.invalidation } : {}), recordedAt: plan.recordedAt };
+      rationale = { tradeId: trade.id, reason: plan.reason, ...(plan.assessment ? { assessment: plan.assessment, planTicker: plan.ticker, planSide: plan.side } : {}), ...(plan.invalidation ? { invalidation: plan.invalidation } : {}), recordedAt: plan.recordedAt };
     } else {
       const invalidation = sentence(change.invalidation, '失效條件', false);
       rationale = { tradeId: trade.id, reason: sentence(change.reason, '交易理由', true)!, ...(invalidation ? { invalidation } : {}), recordedAt: at };

@@ -47,7 +47,7 @@ const BLOCKS: Array<{ number: string; title: string; field?: NarrativeField; sec
   { number: '05', title: '回報來源', sections: ['attribution', 'contributors', 'attributionAssets'] },
   { number: '06', title: '真實風險', field: 'health', sections: ['riskRules', 'riskThemes', 'riskUnderlyings', 'riskDirect', 'defence', 'collateral', 'riskSensitivity', 'riskFunds', 'riskLoans', 'riskAave', 'riskPolicies'] },
   { number: '07', title: '壓力測試', sections: ['stress', 'stressItems'] },
-  { number: '08', title: '操作檢討', sections: ['operations', 'tradeReviews', 'switchReviews', 'reviewCoverage'] },
+  { number: '08', title: '操作檢討', sections: ['decisionQuality', 'decisionItem', 'operations', 'tradeReviews', 'switchReviews', 'reviewCoverage'] },
   { number: '09', title: '投資機會', field: 'observations', sections: ['research', 'company', 'researchNotes', 'researchExcluded'] },
   { number: '10', title: '上月追蹤', sections: ['tracking', 'trackingNotes'] },
   { number: '11', title: '下月行動', field: 'actions', sections: [] },
@@ -57,7 +57,7 @@ export const APPENDIX = '12';
 
 const lineText = (line: ReportV2Line) => `${line.label}：${line.value}${line.note ? `（${line.note}）` : ''}`;
 const copyLine = (line: ReportV2Line) => `${lineText(line)}${line.href ? ` ${line.href}` : ''}`;
-const blockOf = (key: string) => BLOCKS.find((block) => block.sections.includes(key.startsWith('stressItems-') ? 'stressItems' : key))?.number ?? APPENDIX;
+const blockOf = (key: string) => BLOCKS.find((block) => block.sections.includes(key.startsWith('decisionItem-') ? 'decisionItem' : key.startsWith('stressItems-') ? 'stressItems' : key))?.number ?? APPENDIX;
 
 /** 按五個固定標題拆開正文；標題以外的文字不會遺失，未能歸類者留在第 01 區。 */
 export function splitBody(body: string): { parts: Record<NarrativeField, string>; notices: string[] } {
@@ -165,6 +165,12 @@ export function buildReportLayout(facts: ReportFactsV2, body: string, currency: 
   const limitations = buildLimitations(facts);
   const home = buildHome(facts, currency);
   const keyLines = buildKeyLines(facts, currency, home, limitations);
+  const quality = facts.decisions?.quality;
+  if (quality?.ready && quality.rows.length) {
+    const lead = keyLines['08'];
+    lead.keyLine = `本月檢討 ${quality.rows.length} 筆，完整評分 ${quality.rows.filter(r => r.total !== null).length} 筆。` + lead.keyLine;
+    lead.counter = lead.counter?.replace('未有到期結果，不評定決策優劣。', '事後表現仍在追蹤，事前決策另列評估。');
+  }
   const { parts, notices } = splitBody(body);
   // 未能按幣別填寫的正文均以港元寫成，因此與港元版表格比對。
   const direct = facts.risk?.status === 'available' ? facts.allocation.map((slice) => `${typeLabels[slice.assetType] ?? slice.assetType}：佔正值資產 ${formatRatio(slice.share, {})}`) : [];

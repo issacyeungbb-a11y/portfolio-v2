@@ -15,7 +15,7 @@ const BLOCKS = [
   { number: "05", title: "\u56DE\u5831\u4F86\u6E90", sections: ["attribution", "contributors", "attributionAssets"] },
   { number: "06", title: "\u771F\u5BE6\u98A8\u96AA", field: "health", sections: ["riskRules", "riskThemes", "riskUnderlyings", "riskDirect", "defence", "collateral", "riskSensitivity", "riskFunds", "riskLoans", "riskAave", "riskPolicies"] },
   { number: "07", title: "\u58D3\u529B\u6E2C\u8A66", sections: ["stress", "stressItems"] },
-  { number: "08", title: "\u64CD\u4F5C\u6AA2\u8A0E", sections: ["operations", "tradeReviews", "switchReviews", "reviewCoverage"] },
+  { number: "08", title: "\u64CD\u4F5C\u6AA2\u8A0E", sections: ["decisionQuality", "decisionItem", "operations", "tradeReviews", "switchReviews", "reviewCoverage"] },
   { number: "09", title: "\u6295\u8CC7\u6A5F\u6703", field: "observations", sections: ["research", "company", "researchNotes", "researchExcluded"] },
   { number: "10", title: "\u4E0A\u6708\u8FFD\u8E64", sections: ["tracking", "trackingNotes"] },
   { number: "11", title: "\u4E0B\u6708\u884C\u52D5", field: "actions", sections: [] },
@@ -24,7 +24,7 @@ const BLOCKS = [
 const APPENDIX = "12";
 const lineText = (line) => `${line.label}\uFF1A${line.value}${line.note ? `\uFF08${line.note}\uFF09` : ""}`;
 const copyLine = (line) => `${lineText(line)}${line.href ? ` ${line.href}` : ""}`;
-const blockOf = (key) => BLOCKS.find((block) => block.sections.includes(key.startsWith("stressItems-") ? "stressItems" : key))?.number ?? APPENDIX;
+const blockOf = (key) => BLOCKS.find((block) => block.sections.includes(key.startsWith("decisionItem-") ? "decisionItem" : key.startsWith("stressItems-") ? "stressItems" : key))?.number ?? APPENDIX;
 function splitBody(body) {
   const parts = Object.fromEntries(NARRATIVE_FIELDS.map(({ field }) => [field, []]));
   const notices = [];
@@ -127,6 +127,12 @@ function buildReportLayout(facts, body, currency) {
   const limitations = buildLimitations(facts);
   const home = buildHome(facts, currency);
   const keyLines = buildKeyLines(facts, currency, home, limitations);
+  const quality = facts.decisions?.quality;
+  if (quality?.ready && quality.rows.length) {
+    const lead = keyLines["08"];
+    lead.keyLine = `\u672C\u6708\u6AA2\u8A0E ${quality.rows.length} \u7B46\uFF0C\u5B8C\u6574\u8A55\u5206 ${quality.rows.filter((r) => r.total !== null).length} \u7B46\u3002` + lead.keyLine;
+    lead.counter = lead.counter?.replace("\u672A\u6709\u5230\u671F\u7D50\u679C\uFF0C\u4E0D\u8A55\u5B9A\u6C7A\u7B56\u512A\u52A3\u3002", "\u4E8B\u5F8C\u8868\u73FE\u4ECD\u5728\u8FFD\u8E64\uFF0C\u4E8B\u524D\u6C7A\u7B56\u53E6\u5217\u8A55\u4F30\u3002");
+  }
   const { parts, notices } = splitBody(body);
   const direct = facts.risk?.status === "available" ? facts.allocation.map((slice) => `${typeLabels[slice.assetType] ?? slice.assetType}\uFF1A\u4F54\u6B63\u503C\u8CC7\u7522 ${formatRatio(slice.share, {})}`) : [];
   const known = /* @__PURE__ */ new Set([...all("HKD").flatMap((section) => section.lines.map(lineText)), ...limitations.map((line) => `\u5FC5\u9808\u8DDF\u9032\uFF1A${line}`), ...direct]);
